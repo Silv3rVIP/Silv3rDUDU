@@ -210,7 +210,7 @@
       <div class="row" style="justify-content:space-between;margin-bottom:8px">
         <h2 style="margin:0">Interactive 3D Passat B7 Web Viewer (Three.js + Cloud .GLB) &amp; Gallery</h2>
         <div class="row">
-          <button type="button" class="sec" id="btn3dDoors">Doors: Closed</button>
+          <button type="button" class="sec" id="btn3dFinish">Paint: Dark Pearl</button>
           <button type="button" class="sec" id="btn3dSpin">Spin: ON</button>
           <button type="button" class="sec" id="btn3dCam34">3/4</button>
           <button type="button" class="sec" id="btn3dCamFront">Front</button>
@@ -1035,8 +1035,25 @@
     }));
 
     let threeInit = false, scene = null, carGroup = null, activeGltf = null, gltfLoaderCtor = null;
-    let doorsOpen3D = false, doorTargetAng = 0, doorCurAng = 0;
-    const doorNodes = {};
+    const finishPresets = [
+      { label: 'Paint: Dark Pearl', color: 0x101620, metal: 0.78, rough: 0.22 },
+      { label: 'Paint: Silver Studio', color: 0xcbd5e1, metal: 0.62, rough: 0.28 },
+      { label: 'Paint: Deep Navy', color: 0x1e3a5f, metal: 0.80, rough: 0.20 },
+    ];
+    let finishIdx = 0;
+
+    function applyFinishPreset() {
+      if (!activeGltf) return;
+      const f = finishPresets[finishIdx];
+      activeGltf.traverse((obj) => {
+        if (obj.isMesh && obj.material) {
+          obj.material.color.setHex(f.color);
+          obj.material.metalness = f.metal;
+          obj.material.roughness = f.rough;
+          obj.material.needsUpdate = true;
+        }
+      });
+    }
 
     function loadGlbIntoScene(url) {
       if (!gltfLoaderCtor || !scene) return;
@@ -1044,10 +1061,7 @@
         if (carGroup) carGroup.visible = false;
         if (activeGltf) scene.remove(activeGltf);
         activeGltf = gltf.scene;
-        Object.keys(doorNodes).forEach(k => delete doorNodes[k]);
-        activeGltf.traverse((obj) => {
-          if (obj.name && obj.name.startsWith('Door_')) doorNodes[obj.name] = obj;
-        });
+        applyFinishPreset();
         scene.add(activeGltf);
       }, undefined, (err) => console.warn('GLB load fallback:', err));
     }
@@ -1114,10 +1128,10 @@
           ren.setSize(nw, h);
         });
 
-        $('btn3dDoors').onclick = () => {
-          doorsOpen3D = !doorsOpen3D;
-          doorTargetAng = doorsOpen3D ? 0.92 : 0;
-          $('btn3dDoors').textContent = doorsOpen3D ? 'Doors: Open' : 'Doors: Closed';
+        $('btn3dFinish').onclick = () => {
+          finishIdx = (finishIdx + 1) % finishPresets.length;
+          $('btn3dFinish').textContent = finishPresets[finishIdx].label;
+          applyFinishPreset();
         };
         $('btn3dSpin').onclick = () => {
           ctrl.autoRotate = !ctrl.autoRotate;
@@ -1138,13 +1152,6 @@
 
         (function anim() {
           requestAnimationFrame(anim);
-          if (Math.abs(doorCurAng - doorTargetAng) > 0.002) {
-            doorCurAng += (doorTargetAng - doorCurAng) * 0.14;
-            if (doorNodes.Door_FL) doorNodes.Door_FL.rotation.y = -doorCurAng;
-            if (doorNodes.Door_FR) doorNodes.Door_FR.rotation.y = doorCurAng;
-            if (doorNodes.Door_RL) doorNodes.Door_RL.rotation.y = -doorCurAng * 0.92;
-            if (doorNodes.Door_RR) doorNodes.Door_RR.rotation.y = doorCurAng * 0.92;
-          }
           ctrl.update();
           ren.render(scene, cam);
         })();
@@ -1155,7 +1162,7 @@
     }
     initThreeShowroom();
     const sel = $('modelSelect');
-    sel.innerHTML = '<option value="car/passat_b7.glb">VW Passat B7 J78-E-684 (.GLB)</option>';
+    sel.innerHTML = '<option value="car/passat_b7.glb">VW Passat B7 STL (.GLB)</option>';
     sel.onchange = () => {
       if (sel.value) loadGlbIntoScene(sel.value);
     };
