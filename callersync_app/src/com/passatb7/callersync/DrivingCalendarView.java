@@ -33,6 +33,10 @@ public final class DrivingCalendarView extends LinearLayout {
         void onTripClick(JSONObject trip);
     }
 
+    public interface OnDaySelectedListener {
+        void onDaySelected(String dayKey, List<JSONObject> dayTrips, List<JSONObject> dayRefs, List<JSONObject> dayExps, double dayOdoKm);
+    }
+
     private static final class OdoAnchor {
         final long ts;
         final double odoKm;
@@ -63,7 +67,12 @@ public final class DrivingCalendarView extends LinearLayout {
     private int calMonth; // 0-based
     private String selectedDayKey;
     private boolean autoFocused = false;
+    private double totalCalcOdoKm = 0.0;
     private OnTripClickListener tripClickListener;
+    private OnDaySelectedListener daySelectedListener;
+    private final Map<String, List<JSONObject>> lastByDayTrips = new HashMap<>();
+    private final Map<String, List<JSONObject>> lastByDayRefs = new HashMap<>();
+    private final Map<String, List<JSONObject>> lastByDayExps = new HashMap<>();
 
     public DrivingCalendarView(Context ctx) {
         super(ctx);
@@ -78,7 +87,7 @@ public final class DrivingCalendarView extends LinearLayout {
         Calendar now = Calendar.getInstance();
         calYear = now.get(Calendar.YEAR);
         calMonth = now.get(Calendar.MONTH);
-        selectedDayKey = dayKeyOf(now);
+        selectedDayKey = null;
 
         LinearLayout hdrRow = new LinearLayout(ctx);
         hdrRow.setOrientation(HORIZONTAL);
@@ -127,6 +136,7 @@ public final class DrivingCalendarView extends LinearLayout {
                 calMonth = c.get(Calendar.MONTH);
                 selectedDayKey = dayKeyOf(c);
                 render();
+                notifyDaySelected();
             }
         });
         Button btnNext = navBtn("Next >", 0xFF1E293B);
@@ -175,6 +185,40 @@ public final class DrivingCalendarView extends LinearLayout {
 
     public void setOnTripClickListener(OnTripClickListener listener) {
         this.tripClickListener = listener;
+    }
+
+    public void setOnDaySelectedListener(OnDaySelectedListener listener) {
+        this.daySelectedListener = listener;
+    }
+
+    public String getSelectedDayKey() {
+        return selectedDayKey;
+    }
+
+    public double getTotalCalcOdoKm() {
+        return totalCalcOdoKm;
+    }
+
+    public void clearSelection() {
+        if (selectedDayKey != null) {
+            selectedDayKey = null;
+            render();
+            notifyDaySelected();
+        }
+    }
+
+    private void notifyDaySelected() {
+        if (daySelectedListener == null) return;
+        if (selectedDayKey == null) {
+            daySelectedListener.onDaySelected(null, null, null, null, totalCalcOdoKm);
+        } else {
+            daySelectedListener.onDaySelected(
+                    selectedDayKey,
+                    lastByDayTrips.get(selectedDayKey),
+                    lastByDayRefs.get(selectedDayKey),
+                    lastByDayExps.get(selectedDayKey),
+                    calcOdoAt(dayEndMsFromKey(selectedDayKey)));
+        }
     }
 
     public void setData(JSONArray tripsArr, JSONArray refuelsArr) {
@@ -229,12 +273,12 @@ public final class DrivingCalendarView extends LinearLayout {
                     try {
                         calYear = Integer.parseInt(parts[0]);
                         calMonth = Integer.parseInt(parts[1]) - 1;
-                        selectedDayKey = latest;
                     } catch (Throwable ignored) {}
                 }
             }
         }
         render();
+        notifyDaySelected();
     }
 
     private void rebuildOdoModel() {
@@ -404,30 +448,33 @@ public final class DrivingCalendarView extends LinearLayout {
 
         long headTs = Math.max(System.currentTimeMillis(),
                 ascStartMs.length > 0 ? ascStartMs[ascStartMs.length - 1] : 0L);
-        double totalCalcOdo = Math.max(latestOdoKm, calcOdoAt(headTs));
-        tvOdoTotal.setText(totalCalcOdo > 0.0 ? String.format(Locale.US, "Odo %.0f km", totalCalcOdo) : "Odo -- km");
+        totalCalcOdoKm = Math.max(latestOdoKm, calcOdoAt(headTs));
+        tvOdoTotal.setText(totalCalcOdoKm > 0.0 ? String.format(Locale.US, "Odo %.0f km", totalCalcOdoKm) : "Odo -- km");
 
-        Map<String, List<JSONObject>> byDayTrips = new HashMap<>();
+        lastByDayTrips.clear();
         for (JSONObject t : trips) {
             String k = dayKeyOfMs(t.optLong("startMs", 0L));
-            List<JSONObject> list = byDayTrips.get(k);
-            if (list == null) { list = new ArrayList<>(); byDayTrips.put(k, list); }
+            List<JSONObject> list = lastByDayTrips.get(k);
+            if (list == null) { list = new ArrayList<>(); lastByDayTrips.put(k, list); }
             list.add(t);
         }
-        Map<String, List<JSONObject>> byDayRefs = new HashMap<>();
+        lastByDayRefs.clear();
         for (JSONObject r : refuels) {
             String k = dayKeyOfMs(r.optLong("ts", 0L));
-            List<JSONObject> list = byDayRefs.get(k);
-            if (list == null) { list = new ArrayList<>(); byDayRefs.put(k, list); }
+            List<JSONObject> list = lastByDayRefs.get(k);
+            if (list == null) { list = new ArrayList<>(); lastByDayRefs.put(k, list); }
             list.add(r);
         }
-        Map<String, List<JSONObject>> byDayExps = new HashMap<>();
+        lastByDayExps.clear();
         for (JSONObject e : expenses) {
             String k = dayKeyOfMs(e.optLong("ts", 0L));
-            List<JSONObject> list = byDayExps.get(k);
-            if (list == null) { list = new ArrayList<>(); byDayExps.put(k, list); }
+            List<JSONObject> list = lastByDayExps.get(k);
+            if (list == null) { list = new ArrayList<>(); lastByDayExps.put(k, list); }
             list.add(e);
         }
+        Map<String, List<JSONObject>> byDayTrips = lastByDayTrips;
+        Map<String, List<JSONObject>> byDayRefs = lastByDayRefs;
+        Map<String, List<JSONObject>> byDayExps = lastByDayExps;
 
         int daysInMonth = mStart.getActualMaximum(Calendar.DAY_OF_MONTH);
         String monthPrefix = String.format(Locale.US, "%04d-%02d", calYear, calMonth + 1);
@@ -559,8 +606,9 @@ public final class DrivingCalendarView extends LinearLayout {
 
                 cell.setOnClickListener(new OnClickListener() {
                     @Override public void onClick(View v) {
-                        selectedDayKey = k;
+                        selectedDayKey = k.equals(selectedDayKey) ? null : k;
                         render();
+                        notifyDaySelected();
                     }
                 });
                 row.addView(cell, clp);
@@ -568,11 +616,23 @@ public final class DrivingCalendarView extends LinearLayout {
             gridContainer.addView(row, rlp);
         }
 
-        renderDayDetails(byDayTrips.get(selectedDayKey), byDayRefs.get(selectedDayKey), byDayExps.get(selectedDayKey));
+        if (selectedDayKey == null) {
+            renderDayDetails(null, null, null);
+        } else {
+            renderDayDetails(byDayTrips.get(selectedDayKey), byDayRefs.get(selectedDayKey), byDayExps.get(selectedDayKey));
+        }
     }
 
     private void renderDayDetails(List<JSONObject> dayTrips, List<JSONObject> dayRefs, List<JSONObject> dayExps) {
         dayDetailsContainer.removeAllViews();
+        if (selectedDayKey == null) {
+            TextView hint = new TextView(getContext());
+            hint.setText("Tap a day to plot routes (1A/1B) on map & filter KPIs · Showing whole period.");
+            hint.setTextColor(0xFF94A3B8);
+            hint.setTextSize(11);
+            dayDetailsContainer.addView(hint);
+            return;
+        }
         int tCnt = dayTrips != null ? dayTrips.size() : 0;
         double kmSum = 0.0, lSum = 0.0;
         if (dayTrips != null) {
@@ -627,7 +687,14 @@ public final class DrivingCalendarView extends LinearLayout {
             }
         }
         if (dayTrips != null && !dayTrips.isEmpty()) {
-            for (final JSONObject t : dayTrips) {
+            List<JSONObject> ascDay = new ArrayList<>(dayTrips);
+            Collections.sort(ascDay, new Comparator<JSONObject>() {
+                @Override public int compare(JSONObject a, JSONObject b) {
+                    return Long.compare(a.optLong("startMs", 0L), b.optLong("startMs", 0L));
+                }
+            });
+            int badgeIdx = 0;
+            for (final JSONObject t : ascDay) {
                 TextView tv = new TextView(getContext());
                 double dist = t.optDouble("distanceKm", 0.0);
                 double fl = t.optDouble("fuelLiters", 0.0);
@@ -636,7 +703,9 @@ public final class DrivingCalendarView extends LinearLayout {
                 String l100 = (dist > 0.1 && fl > 0.0)
                         ? String.format(Locale.US, " (%.1f L/100)", (fl / dist) * 100.0) : "";
                 String tag = t.optString("tag", "");
-                String prefix = imported ? "📅 Daily Log" : ("🚗 " + timeFmt.format(new Date(t.optLong("startMs"))));
+                String badge = imported ? "📅 Daily Log"
+                        : (String.format(Locale.US, "%dA→%dB · %s", ++badgeIdx, badgeIdx, timeFmt.format(new Date(t.optLong("startMs")))));
+                String prefix = badge;
                 String meta = imported
                         ? String.format(Locale.US, " · %.1f km [Imported]", dist)
                         : String.format(Locale.US, " · %.2f km · %.2f L%s · Max %.0f km/h%s",

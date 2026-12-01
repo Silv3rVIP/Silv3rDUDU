@@ -28,6 +28,7 @@ import android.provider.Settings;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.MenuItem;
 import android.view.View;
 import android.webkit.WebView;
 import android.widget.ArrayAdapter;
@@ -38,6 +39,7 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Spinner;
@@ -105,15 +107,18 @@ public class MainActivity extends Activity {
 
     // Map & Trips
     private WebView mapWeb;
-    private TextView tvMapCoords, tvReplayHud, tvTripsHeader;
+    private TextView tvMapCoords, tvReplayHud, tvMapScopeTitle;
+    private TextView tvMapKpiDist, tvMapKpiFuel, tvMapKpiTime, tvMapKpiSpend;
     private DrivingCalendarView drivingCalendar;
-    private LinearLayout tripsContainer, replayBar;
+    private LinearLayout replayBar;
     private boolean otaCheckedThisRun = false;
-    private Button btnPlayPause, btnPlaySpeed;
+    private Button btnPlayPause, btnPlaySpeed, btnClearDayFilter;
     private SeekBar seekReplay;
     private int replayMult = 2;
     private boolean userSeeking = false;
     private JSONObject activeLoadedTrip;
+    private String activeCalDayKey = null;
+    private long dayLoadSeq = 0L;
     private double lastParkedLat = 0.0, lastParkedLon = 0.0, lastCarLat = 0.0, lastCarLon = 0.0;
 
     // 360 Cam
@@ -352,7 +357,24 @@ public class MainActivity extends Activity {
         top.addView(tvHeaderVolt, vlp);
 
         tvHeaderConn = pill("CONNECTING", 0xFF1E293B, 0xFF94A3B8);
-        top.addView(tvHeaderConn);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
+        clp.rightMargin = dp(6);
+        top.addView(tvHeaderConn, clp);
+
+        Button btnHeaderMenu = new Button(this);
+        btnHeaderMenu.setText("⋮");
+        btnHeaderMenu.setTextColor(Color.WHITE);
+        btnHeaderMenu.setTextSize(17);
+        btnHeaderMenu.setTypeface(Typeface.DEFAULT_BOLD);
+        btnHeaderMenu.setPadding(dp(8), 0, dp(8), 0);
+        GradientDrawable mbg = new GradientDrawable();
+        mbg.setColor(0xFF1E293B);
+        mbg.setCornerRadius(dp(10));
+        btnHeaderMenu.setBackground(mbg);
+        btnHeaderMenu.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showHeaderMenu(v); }
+        });
+        top.addView(btnHeaderMenu, new LinearLayout.LayoutParams(dp(34), dp(32)));
         root.addView(top);
 
         FrameLayout contentFrame = new FrameLayout(this);
@@ -648,8 +670,13 @@ public class MainActivity extends Activity {
                             idx + 1, Math.max(1, total), speedKmh, rpm, distKm, tm));
                 }
             }
+
+            @Override
+            public void onSelectTrip(long tripId) {
+                if (tripId > 0L) loadTripRouteAsync(tripId);
+            }
         });
-        col.addView(mapWeb, new LinearLayout.LayoutParams(-1, dp(235)));
+        col.addView(mapWeb, new LinearLayout.LayoutParams(-1, dp(245)));
 
         tvMapCoords = new TextView(this);
         tvMapCoords.setText("GPS: Waiting...");
@@ -660,32 +687,6 @@ public class MainActivity extends Activity {
         tvMapCoords.setBackgroundColor(0xFF0B1322);
         tvMapCoords.setPadding(dp(12), dp(5), dp(12), dp(5));
         col.addView(tvMapCoords, new LinearLayout.LayoutParams(-1, -2));
-
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(10), dp(6), dp(10), dp(6));
-        bar.setBackgroundColor(0xFF0F172A);
-
-        Button bCenter = actionBtn("Car", ACCENT_BLUE, new View.OnClickListener() {
-            @Override public void onClick(View v) { MapWebHelper.centerCar(mapWeb); }
-        });
-        Button bNav = actionBtn("Parked", ACCENT_GREEN, new View.OnClickListener() {
-            @Override public void onClick(View v) { openParkedNavigation(); }
-        });
-        Button bShare = actionBtn("Live 🔗", 0xFF1D4ED8, new View.OnClickListener() {
-            @Override public void onClick(View v) { shareLiveDriveHtml(); }
-        });
-        Button bTools = actionBtn("Tools ▾", 0xFF334155, new View.OnClickListener() {
-            @Override public void onClick(View v) { showMapToolsMenu(); }
-        });
-        bar.addView(bCenter, new LinearLayout.LayoutParams(0, dp(34), 1f));
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(34), 1f);
-        blp.leftMargin = dp(6);
-        bar.addView(bNav, blp);
-        bar.addView(bShare, blp);
-        bar.addView(bTools, blp);
-        col.addView(bar, new LinearLayout.LayoutParams(-1, -2));
 
         // Drive Replay Simulation Controls (shown whenever a trip route is loaded)
         replayBar = new LinearLayout(this);
@@ -738,47 +739,40 @@ public class MainActivity extends Activity {
         replayBar.addView(tvReplayHud);
         col.addView(replayBar);
 
-        LinearLayout tripsBar = new LinearLayout(this);
-        tripsBar.setOrientation(LinearLayout.HORIZONTAL);
-        tripsBar.setGravity(Gravity.CENTER_VERTICAL);
-        tripsBar.setBackgroundColor(0xFF0B111E);
-        tripsBar.setPadding(dp(12), dp(5), dp(12), dp(5));
-
-        tvTripsHeader = new TextView(this);
-        tvTripsHeader.setText("TRIPS LOG");
-        tvTripsHeader.setTextColor(ACCENT_CYAN);
-        tvTripsHeader.setTextSize(11);
-        tvTripsHeader.setTypeface(Typeface.DEFAULT_BOLD);
-        tripsBar.addView(tvTripsHeader, new LinearLayout.LayoutParams(0, -2, 1f));
-
-        Button bExpTrips = actionBtn("+ All", 0xFF1E293B, new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                List<JSONObject> list = jsonArrayToList(lastTripsArr);
-                expandedGroups.addAll(LogGroupHelper.collectAllGroupKeys(list, "T:", "startMs"));
-                renderTrips(lastTripsArr);
-            }
-        });
-        tripsBar.addView(bExpTrips, new LinearLayout.LayoutParams(-2, dp(26)));
-
-        Button bColTrips = actionBtn("- Fold", 0xFF1E293B, new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                removeKeysWithPrefix("T:");
-                renderTrips(lastTripsArr);
-            }
-        });
-        LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(-2, dp(26));
-        colLp.leftMargin = dp(6);
-        tripsBar.addView(bColTrips, colLp);
-        tripsBar.addView(actionBtn("💼 CSV", 0xFF047857, new View.OnClickListener() {
-            @Override public void onClick(View v) { exportReimburseCsv(); }
-        }), colLp);
-        col.addView(tripsBar, new LinearLayout.LayoutParams(-1, -2));
-
         ScrollView listScroll = new ScrollView(this);
         listScroll.setFillViewport(true);
         LinearLayout listBody = new LinearLayout(this);
         listBody.setOrientation(LinearLayout.VERTICAL);
         listBody.setPadding(dp(12), dp(8), dp(12), dp(14));
+
+        LinearLayout kpiHdr = new LinearLayout(this);
+        kpiHdr.setOrientation(LinearLayout.HORIZONTAL);
+        kpiHdr.setGravity(Gravity.CENTER_VERTICAL);
+        tvMapScopeTitle = new TextView(this);
+        tvMapScopeTitle.setText("STATISTICS · WHOLE PERIOD");
+        tvMapScopeTitle.setTextColor(ACCENT_CYAN);
+        tvMapScopeTitle.setTextSize(11);
+        tvMapScopeTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        kpiHdr.addView(tvMapScopeTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        btnClearDayFilter = actionBtn("All Period", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (drivingCalendar != null) drivingCalendar.clearSelection();
+            }
+        });
+        btnClearDayFilter.setVisibility(View.GONE);
+        kpiHdr.addView(btnClearDayFilter, new LinearLayout.LayoutParams(-2, dp(26)));
+        listBody.addView(kpiHdr, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout kRow1 = row2();
+        tvMapKpiDist = addStatCard(kRow1, "DISTANCE · TRIPS", "-- km · 0", ACCENT_CYAN);
+        tvMapKpiFuel = addStatCard(kRow1, "FUEL · ECONOMY", "-- L · --", ACCENT_GREEN);
+        listBody.addView(kRow1, cardLp(dp(6)));
+
+        LinearLayout kRow2 = row2();
+        tvMapKpiTime = addStatCard(kRow2, "DRIVE / IDLE · MAX", "-- / --", Color.WHITE);
+        tvMapKpiSpend = addStatCard(kRow2, "ODOMETER · SPEND", "-- km", ACCENT_AMBER);
+        listBody.addView(kRow2, cardLp(dp(8)));
 
         drivingCalendar = new DrivingCalendarView(this);
         drivingCalendar.setOnTripClickListener(new DrivingCalendarView.OnTripClickListener() {
@@ -793,11 +787,14 @@ public class MainActivity extends Activity {
                 loadTripRouteAsync(trip.optLong("id"));
             }
         });
+        drivingCalendar.setOnDaySelectedListener(new DrivingCalendarView.OnDaySelectedListener() {
+            @Override
+            public void onDaySelected(String dayKey, List<JSONObject> dayTrips, List<JSONObject> dayRefs,
+                                      List<JSONObject> dayExps, double dayOdoKm) {
+                onCalendarDaySelected(dayKey, dayTrips, dayRefs, dayExps, dayOdoKm);
+            }
+        });
         listBody.addView(drivingCalendar, cardLp(dp(10)));
-
-        tripsContainer = new LinearLayout(this);
-        tripsContainer.setOrientation(LinearLayout.VERTICAL);
-        listBody.addView(tripsContainer, new LinearLayout.LayoutParams(-1, -2));
 
         listScroll.addView(listBody, new FrameLayout.LayoutParams(-1, -2));
         col.addView(listScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
@@ -1893,7 +1890,7 @@ public class MainActivity extends Activity {
             MapWebHelper.updateCar(mapWeb, lat, lon, (float) d.optDouble("bearing", 0.0), pValid, lastParkedLat, lastParkedLon);
             tvMapCoords.setText(String.format(Locale.US, "GPS %.5f, %.5f · %.0f km/h", lat, lon, spd));
         }
-        if (currentTab == 1 && tripsContainer != null && tripsContainer.getChildCount() <= 1 && d.optInt("totalTrips", 0) > 0) {
+        if (currentTab == 1 && lastTripsArr.length() == 0 && d.optInt("totalTrips", 0) > 0) {
             refreshTripsAsync();
         }
 
@@ -1932,11 +1929,36 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private void showHeaderMenu(View anchor) {
+        PopupMenu pm = new PopupMenu(this, anchor);
+        pm.getMenu().add(0, 1, 0, "Center Car on Map");
+        pm.getMenu().add(0, 2, 1, "Navigate to Parked Car");
+        pm.getMenu().add(0, 3, 2, "Share Live Drive Link");
+        pm.getMenu().add(0, 4, 3, "Set Geofence Zone Here");
+        pm.getMenu().add(0, 5, 4, "View Geofence Zones");
+        pm.getMenu().add(0, 6, 5, "Last-Park 360° Snapshot");
+        pm.getMenu().add(0, 7, 6, "Export Reimburse CSV");
+        pm.getMenu().add(0, 8, 7, "Refresh Trips & Routes");
+        pm.setOnMenuItemClickListener(new PopupMenu.OnMenuItemClickListener() {
+            @Override public boolean onMenuItemClick(MenuItem item) {
+                switch (item.getItemId()) {
+                    case 1: switchTab(1); MapWebHelper.centerCar(mapWeb); return true;
+                    case 2: openParkedNavigation(); return true;
+                    case 3: shareLiveDriveHtml(); return true;
+                    case 4: showAddGeofenceDialog(); return true;
+                    case 5: showGeofencesDialog(); return true;
+                    case 6: showLastParkSnapDialog(); return true;
+                    case 7: exportReimburseCsv(); return true;
+                    case 8: refreshTripsAsync(); return true;
+                    default: return false;
+                }
+            }
+        });
+        pm.show();
+    }
+
     private void renderTrips(JSONArray arr) {
         lastTripsArr = arr != null ? arr : new JSONArray();
-        if (tvTripsHeader != null) {
-            tvTripsHeader.setText("TRIPS LOG (" + lastTripsArr.length() + ")");
-        }
         if (drivingCalendar != null) {
             JSONObject gar = lastGarageObj != null ? lastGarageObj : (cacheDb != null ? cacheDb.getCachedGarage() : null);
             double calOdo = Math.max(latestOdometerKm, gar != null
@@ -1947,90 +1969,204 @@ public class MainActivity extends Activity {
                     gar != null ? gar.optJSONArray("expenses") : null,
                     calOdo,
                     curSym);
+        } else {
+            updateMapKpis(null, null, null, null, latestOdometerKm);
         }
-        tripsContainer.removeAllViews();
-        if (lastTripsArr.length() == 0) {
-            TextView tv = new TextView(this);
-            tv.setText("No recorded trips yet. Works over Wi-Fi OR Bluetooth!");
-            tv.setTextColor(TEXT_MUTED);
-            tripsContainer.addView(tv);
-            return;
-        }
-        LogGroupHelper.renderGrouped(this, tripsContainer, jsonArrayToList(lastTripsArr),
-                LogGroupHelper.MODE_TRIPS, "T:", "startMs", expandedGroups, curFuelPrice, curSym,
-                new LogGroupHelper.ItemBinder() {
-                    @Override public void bindItem(LinearLayout parent, JSONObject o) {
-                        addTripCardTo(parent, o);
-                    }
-                });
     }
 
-    private void addTripCardTo(LinearLayout parent, JSONObject o) {
-        final long id = o.optLong("id");
-        LinearLayout card = cardLayout();
-        card.setPadding(dp(12), dp(10), dp(12), dp(10));
-        TextView t1 = new TextView(this);
-        String tag = o.optString("tag", "");
-        boolean isImport = "Import".equalsIgnoreCase(o.optString("odoSource", ""));
-        t1.setText((isImport ? dfDate.format(new Date(o.optLong("startMs"))) : dfShort.format(new Date(o.optLong("startMs"))))
-                + (o.optBoolean("active") ? " (LIVE)" : "")
-                + String.format(Locale.US, " · %.2f km", o.optDouble("distanceKm", 0.0))
-                + (isImport ? "  [Daily Import]" : (tag.isEmpty() ? "" : ("  [" + tag + "]"))));
-        t1.setTextColor(o.optBoolean("active") ? ACCENT_CYAN : Color.WHITE);
-        t1.setTextSize(14);
-        t1.setTypeface(Typeface.DEFAULT_BOLD);
-        card.addView(t1);
-
-        TextView t2 = new TextView(this);
-        if (isImport) {
-            t2.setText("Historical daily mileage summary (Firestore Cloud)");
-        } else {
-            double sOdo = o.optDouble("startOdoKm", 0.0);
-            double eOdo = o.optDouble("endOdoKm", 0.0);
-            double fl = o.optDouble("fuelLiters", 0.0);
-            double dl = o.optDouble("driveFuelL", fl);
-            double il = o.optDouble("idleFuelL", 0.0);
-            double elevM = o.optDouble("elevGainM", 0.0);
-            long ds = o.optLong("driveSec", o.optLong("durationSec", 0L));
-            long is = o.optLong("idleSec", 0L);
-            int score = o.optInt("drivingScore", 100);
-            String grade = score >= 95 ? "A+" : (score >= 88 ? "A" : (score >= 78 ? "B" : (score >= 65 ? "C" : "D")));
-            double pHp = o.optDouble("peakHp", 0.0);
-            double pNm = o.optDouble("peakNm", 0.0);
-            String dynoTxt = pHp >= 25.0 ? String.format(Locale.US, " · Peak %.0fHP/%.0fNm", pHp, pNm) : "";
-            String odoTxt = (sOdo > 0 || eOdo > 0)
-                    ? String.format(Locale.US, "\nOdo: %.0f -> %.0f km (%s) · Elev +%.0fm · Eco %s (%d/100)%s",
-                    sOdo, eOdo, o.optString("odoSource", "Est"), elevM, grade, score, dynoTxt)
-                    : String.format(Locale.US, " · Elev +%.0fm · Eco %s (%d/100)%s", elevM, grade, score, dynoTxt);
-            t2.setText(String.format(Locale.US,
-                    "Fuel: %.2f L (%.2f %s · Drv %.2fL + Idl %.2fL · %.1f L/100) · Drv %s / Idl %s · Max %.0f km/h%s",
-                    fl, fl * curFuelPrice, curSym, dl, il, o.optDouble("avgFuel", 0.0),
-                    formatDuration(ds), formatDuration(is),
-                    o.optDouble("maxSpeed", 0.0), odoTxt));
+    private void updateMapKpis(String dayKey, List<JSONObject> dayTrips, List<JSONObject> dayRefs,
+                               List<JSONObject> dayExps, double dayOdoKm) {
+        if (tvMapScopeTitle == null) return;
+        boolean isDay = !TextUtils.isEmpty(dayKey);
+        if (btnClearDayFilter != null) {
+            btnClearDayFilter.setVisibility(isDay ? View.VISIBLE : View.GONE);
         }
-        t2.setTextColor(TEXT_MUTED);
-        t2.setTextSize(12);
-        card.addView(t2);
+        tvMapScopeTitle.setText(isDay ? ("STATISTICS · " + dayKey) : "STATISTICS · WHOLE PERIOD");
 
-        card.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                if ("Import".equalsIgnoreCase(o.optString("odoSource", ""))) {
-                    Toast.makeText(MainActivity.this,
-                            String.format(Locale.US, "Imported daily summary: %.1f km", o.optDouble("distanceKm", 0.0)),
-                            Toast.LENGTH_SHORT).show();
-                    return;
+        int tripCnt = 0;
+        double kmSum = 0.0, fuelSum = 0.0, maxSpd = 0.0;
+        long drvSec = 0L, idlSec = 0L;
+        if (isDay) {
+            if (dayTrips != null) {
+                tripCnt = dayTrips.size();
+                for (JSONObject t : dayTrips) {
+                    kmSum += t.optDouble("distanceKm", 0.0);
+                    fuelSum += t.optDouble("fuelLiters", 0.0);
+                    drvSec += t.optLong("driveSec", t.optLong("durationSec", 0L));
+                    idlSec += t.optLong("idleSec", 0L);
+                    double ms = t.optDouble("maxSpeed", 0.0);
+                    if (ms > maxSpd) maxSpd = ms;
                 }
-                loadTripRouteAsync(id);
+            }
+        } else {
+            tripCnt = lastTripsArr.length();
+            for (int i = 0; i < lastTripsArr.length(); i++) {
+                JSONObject t = lastTripsArr.optJSONObject(i);
+                if (t == null) continue;
+                kmSum += t.optDouble("distanceKm", 0.0);
+                fuelSum += t.optDouble("fuelLiters", 0.0);
+                drvSec += t.optLong("driveSec", t.optLong("durationSec", 0L));
+                idlSec += t.optLong("idleSec", 0L);
+                double ms = t.optDouble("maxSpeed", 0.0);
+                if (ms > maxSpd) maxSpd = ms;
+            }
+        }
+
+        double refCost = 0.0, svcCost = 0.0;
+        if (isDay) {
+            if (dayRefs != null) for (JSONObject r : dayRefs) refCost += r.optDouble("totalCost", 0.0);
+            if (dayExps != null) for (JSONObject e : dayExps) svcCost += e.optDouble("cost", 0.0);
+        } else {
+            JSONObject gar = lastGarageObj != null ? lastGarageObj : (cacheDb != null ? cacheDb.getCachedGarage() : null);
+            if (gar != null) {
+                refCost = gar.optDouble("totalFuelCost", 0.0);
+                svcCost = gar.optDouble("totalServiceCost", 0.0);
+                if (refCost <= 0.0) {
+                    JSONArray rs = gar.optJSONArray("refuels");
+                    if (rs != null) for (int i = 0; i < rs.length(); i++) {
+                        JSONObject r = rs.optJSONObject(i);
+                        if (r != null) refCost += r.optDouble("totalCost", 0.0);
+                    }
+                }
+                if (svcCost <= 0.0) {
+                    JSONArray es = gar.optJSONArray("expenses");
+                    if (es != null) for (int i = 0; i < es.length(); i++) {
+                        JSONObject e = es.optJSONObject(i);
+                        if (e != null) svcCost += e.optDouble("cost", 0.0);
+                    }
+                }
+            }
+        }
+
+        double avgL100 = (kmSum > 0.1 && fuelSum > 0.0) ? (fuelSum / kmSum) * 100.0 : 0.0;
+        double odoShown = dayOdoKm > 0.0 ? dayOdoKm : (drivingCalendar != null ? drivingCalendar.getTotalCalcOdoKm() : latestOdometerKm);
+        double spend = refCost + svcCost;
+
+        tvMapKpiDist.setText(String.format(Locale.US, "%.1f km · %d trip%s", kmSum, tripCnt, tripCnt == 1 ? "" : "s"));
+        tvMapKpiFuel.setText(fuelSum > 0.0
+                ? String.format(Locale.US, "%.2f L%s", fuelSum, avgL100 > 0.0 ? String.format(Locale.US, " (%.1f L/100)", avgL100) : "")
+                : "-- L");
+        tvMapKpiTime.setText(String.format(Locale.US, "%s / %s · %.0f km/h", formatDuration(drvSec), formatDuration(idlSec), maxSpd));
+        tvMapKpiSpend.setText(String.format(Locale.US, "%s · %.0f %s",
+                odoShown > 0.0 ? String.format(Locale.US, "%.0f km", odoShown) : "-- km", spend, curSym));
+    }
+
+    private void onCalendarDaySelected(String dayKey, List<JSONObject> dayTrips, List<JSONObject> dayRefs,
+                                       List<JSONObject> dayExps, double dayOdoKm) {
+        activeCalDayKey = dayKey;
+        updateMapKpis(dayKey, dayTrips, dayRefs, dayExps, dayOdoKm);
+        if (replayBar != null) replayBar.setVisibility(View.GONE);
+        if (TextUtils.isEmpty(dayKey) || dayTrips == null || dayTrips.isEmpty()) {
+            dayLoadSeq++;
+            MapWebHelper.clearDayTrips(mapWeb);
+            return;
+        }
+        final List<JSONObject> sorted = new ArrayList<>();
+        for (JSONObject t : dayTrips) {
+            if (t == null || "Import".equalsIgnoreCase(t.optString("odoSource", ""))) continue;
+            sorted.add(t);
+        }
+        if (sorted.isEmpty()) {
+            dayLoadSeq++;
+            MapWebHelper.clearDayTrips(mapWeb);
+            return;
+        }
+        java.util.Collections.sort(sorted, new java.util.Comparator<JSONObject>() {
+            @Override public int compare(JSONObject a, JSONObject b) {
+                return Long.compare(a.optLong("startMs", 0L), b.optLong("startMs", 0L));
             }
         });
-        final String curTag = tag;
-        card.setOnLongClickListener(new View.OnLongClickListener() {
-            @Override public boolean onLongClick(View v) {
-                showTripTagPicker(id, curTag);
-                return true;
+
+        final long seq = ++dayLoadSeq;
+        final List<Long> missingIds = new ArrayList<>();
+        JSONArray initialPayload = buildDayTripsMapPayload(sorted, missingIds);
+        MapWebHelper.showDayTrips(mapWeb, initialPayload);
+        if (missingIds.isEmpty()) return;
+
+        new Thread(new Runnable() {
+            @Override public void run() {
+                boolean anyLoaded = false;
+                for (Long tid : missingIds) {
+                    if (seq != dayLoadSeq) return;
+                    JSONObject detail = fetchTripDetailWithCloudFallback(tid);
+                    if (detail != null && detail.optJSONArray("points") != null && detail.optJSONArray("points").length() > 0) {
+                        anyLoaded = true;
+                    }
+                }
+                if (anyLoaded && seq == dayLoadSeq) {
+                    final JSONArray fullPayload = buildDayTripsMapPayload(sorted, null);
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            if (seq == dayLoadSeq) MapWebHelper.showDayTrips(mapWeb, fullPayload);
+                        }
+                    });
+                }
             }
-        });
-        parent.addView(card, cardLp(dp(6)));
+        }).start();
+    }
+
+    private JSONArray buildDayTripsMapPayload(List<JSONObject> ascTrips, List<Long> missingOut) {
+        JSONArray out = new JSONArray();
+        int num = 0;
+        for (JSONObject t : ascTrips) {
+            num++;
+            long id = t.optLong("id", 0L);
+            JSONObject item = new JSONObject();
+            try {
+                item.put("num", num);
+                item.put("id", id);
+                item.put("time", new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(t.optLong("startMs", 0L))));
+                item.put("distanceKm", t.optDouble("distanceKm", 0.0));
+                item.put("fuelLiters", t.optDouble("fuelLiters", 0.0));
+                item.put("maxSpeed", t.optDouble("maxSpeed", 0.0));
+                item.put("startLat", t.optDouble("startLat", 0.0));
+                item.put("startLon", t.optDouble("startLon", 0.0));
+                item.put("endLat", t.optDouble("endLat", 0.0));
+                item.put("endLon", t.optDouble("endLon", 0.0));
+                JSONObject cached = id > 0L ? cacheDb.getCachedTripDetail(id) : null;
+                if (cached != null && cached.optJSONArray("points") != null && cached.optJSONArray("points").length() > 0) {
+                    item.put("points", cached.optJSONArray("points"));
+                } else if (missingOut != null && id > 0L) {
+                    missingOut.add(id);
+                }
+                out.put(item);
+            } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    private JSONObject fetchTripDetailWithCloudFallback(long id) {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        JSONObject detail = AssistantApiClient.fetchTripDetail(this, host, id);
+        if (detail == null && FirebaseCloudClient.isSignedIn(this)) {
+            JSONObject rDoc = FirebaseCloudClient.getUserDoc(this, "trip_routes/r_" + id);
+            if (rDoc != null && rDoc.has("pointsJson")) {
+                try {
+                    JSONArray compact = new JSONArray(rDoc.optString("pointsJson", "[]"));
+                    JSONArray pts = new JSONArray();
+                    for (int i = 0; i < compact.length(); i++) {
+                        JSONArray p = compact.optJSONArray(i);
+                        if (p == null || p.length() < 3) continue;
+                        JSONObject o = new JSONObject();
+                        o.put("ts", p.optLong(0, 0L));
+                        o.put("lat", p.optDouble(1, 0.0));
+                        o.put("lon", p.optDouble(2, 0.0));
+                        o.put("speed", p.length() > 3 ? p.optDouble(3, 0.0) : 0.0);
+                        o.put("rpm", p.length() > 4 ? p.optInt(4, 0) : 0);
+                        pts.put(o);
+                    }
+                    if (pts.length() > 0) {
+                        detail = new JSONObject();
+                        detail.put("id", id);
+                        detail.put("points", pts);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        if (detail != null) {
+            cacheDb.cacheTripDetail(id, detail);
+        }
+        return detail;
     }
 
     private void loadTripRouteAsync(final long id) {
@@ -2040,12 +2176,10 @@ public class MainActivity extends Activity {
         } else {
             Toast.makeText(this, "Loading route #" + id + "...", Toast.LENGTH_SHORT).show();
         }
-        final String host = AssistantApiClient.getEffectiveHost(this);
         new Thread(new Runnable() {
             @Override public void run() {
-                final JSONObject detail = AssistantApiClient.fetchTripDetail(MainActivity.this, host, id);
+                final JSONObject detail = fetchTripDetailWithCloudFallback(id);
                 if (detail != null) {
-                    cacheDb.cacheTripDetail(id, detail);
                     handler.post(new Runnable() {
                         @Override public void run() { applyLoadedTripRoute(id, detail); }
                     });

@@ -18,6 +18,7 @@ import org.json.JSONArray;
 public final class MapWebHelper {
     public interface ReplayListener {
         void onReplayState(boolean playing, int idx, int total, float speedKmh, int rpm, long tsMs, double distKm);
+        void onSelectTrip(long tripId);
     }
 
     private MapWebHelper() {}
@@ -41,6 +42,15 @@ public final class MapWebHelper {
                         }
                     });
                 }
+
+                @JavascriptInterface
+                public void onSelectTrip(final long tripId) {
+                    main.post(new Runnable() {
+                        @Override public void run() {
+                            listener.onSelectTrip(tripId);
+                        }
+                    });
+                }
             }, "AndroidReplay");
         }
         wv.loadDataWithBaseURL("https://unpkg.com/", HTML, "text/html", "utf-8", null);
@@ -56,6 +66,15 @@ public final class MapWebHelper {
     public static void showTripPoints(WebView wv, JSONArray pts) {
         if (pts == null) return;
         wv.evaluateJavascript("if(window.showTrip)showTrip(" + pts.toString() + ");", null);
+    }
+
+    public static void showDayTrips(WebView wv, JSONArray dayTrips) {
+        if (dayTrips == null) return;
+        wv.evaluateJavascript("if(window.showDayTrips)showDayTrips(" + dayTrips.toString() + ");", null);
+    }
+
+    public static void clearDayTrips(WebView wv) {
+        wv.evaluateJavascript("if(window.clearDayTrips)clearDayTrips();", null);
     }
 
     public static void togglePlay(WebView wv) {
@@ -91,6 +110,8 @@ public final class MapWebHelper {
             + ".leaflet-tile-pane{filter:invert(92%) hue-rotate(180deg) brightness(95%) contrast(90%)}"
             + ".legend{position:fixed;top:8px;right:8px;z-index:999;background:rgba(12,19,32,0.88);"
             + "color:#e2e8f0;padding:4px 8px;border-radius:8px;font:600 10px sans-serif;border:1px solid #334155}"
+            + ".tbadge{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:18px;"
+            + "padding:0 4px;border-radius:99px;font:800 10px/16px sans-serif;color:#fff;box-shadow:0 1px 4px rgba(0,0,0,.65);white-space:nowrap}"
             + "</style></head><body>"
             + "<div id='map'></div>"
             + "<div id='leg' class='legend' style='display:none'>"
@@ -132,6 +153,33 @@ public final class MapWebHelper {
             + "if(haversineKm(p,raw[1])>Math.max(0.35,dt0*0.075)&&haversineKm(raw[1],raw[2])<=Math.max(0.35,dt1*0.075))continue;}out.push(p);continue;}"
             + "const prev=out[out.length-1];const dtS=p.ts&&prev.ts?Math.max(0.5,(p.ts-prev.ts)/1000):2;"
             + "if(haversineKm(prev,p)>Math.max(0.35,dtS*0.075))continue;out.push(p);}return out;}"
+            + "window.clearDayTrips=function(){if(!map||!routeGroup)return;pauseTrip();routeGroup.clearLayers();playPts=[];playCumDist=[];"
+            + "document.getElementById('leg').style.display='none';follow=true;if(lastPos)map.setView(lastPos,15);};"
+            + "function makeBadge(label,bg,ring){return L.divIcon({className:'',iconSize:[24,18],iconAnchor:[12,9],"
+            + "html:\"<div class='tbadge' style='background:\"+bg+\";border:2px solid \"+ring+\"'>\"+label+\"</div>\"});}"
+            + "window.showDayTrips=function(trips){if(!map||!routeGroup)return;follow=false;pauseTrip();"
+            + "routeGroup.clearLayers();playPts=[];playCumDist=[];document.getElementById('leg').style.display='none';"
+            + "if(!trips||!trips.length){clearDayTrips();return;}"
+            + "const palette=['#38bdf8','#10b981','#f59e0b','#f472b6','#a855f7','#fb7185'];"
+            + "const bounds=[];"
+            + "for(let i=0;i<trips.length;i++){const tr=trips[i];const num=tr.num||(i+1);"
+            + "const col=palette[(num-1)%palette.length];"
+            + "const pts=Array.isArray(tr.points)?cleanPts(tr.points):[];"
+            + "const sOk=validCoord({lat:tr.startLat,lon:tr.startLon});"
+            + "const eOk=validCoord({lat:tr.endLat,lon:tr.endLon});"
+            + "let sPt=pts.length?pts[0]:(sOk?{lat:tr.startLat,lon:tr.startLon}:null);"
+            + "let ePt=pts.length?pts[pts.length-1]:(eOk?{lat:tr.endLat,lon:tr.endLon}:null);"
+            + "if(!sPt&&ePt)sPt=ePt;if(!ePt&&sPt)ePt=sPt;if(!sPt)continue;"
+            + "const pop='<b>Trip #'+num+' ('+(tr.time||'')+')</b><br>'+(tr.distanceKm||0).toFixed(2)+' km · '+(tr.fuelLiters||0).toFixed(2)+' L · Max '+Math.round(tr.maxSpeed||0)+' km/h'"
+            + "+((tr.id>0&&pts.length>1)?\"<br><a href='#' onclick='if(window.AndroidReplay)AndroidReplay.onSelectTrip(\"+tr.id+\");return false;' style='color:#38bdf8;font-weight:700'>▶ Replay Route</a>\":'');"
+            + "if(pts.length>=2){const ll=[];for(let j=0;j<pts.length;j++){const pt=pts[j];bounds.push([pt.lat,pt.lon]);"
+            + "if(j===0||haversineKm(pts[j-1],pt)<=2.5){ll.push([pt.lat,pt.lon]);}else{if(ll.length>1)L.polyline(ll,{color:col,weight:4.5,opacity:0.92}).addTo(routeGroup).bindPopup(pop);ll.length=0;ll.push([pt.lat,pt.lon]);}}"
+            + "if(ll.length>1)L.polyline(ll,{color:col,weight:4.5,opacity:0.92}).addTo(routeGroup).bindPopup(pop);"
+            + "}else{bounds.push([sPt.lat,sPt.lon]);bounds.push([ePt.lat,ePt.lon]);"
+            + "if(sPt!==ePt&&haversineKm(sPt,ePt)>0.01)L.polyline([[sPt.lat,sPt.lon],[ePt.lat,ePt.lon]],{color:col,weight:3,opacity:0.75,dashArray:'6,6'}).addTo(routeGroup).bindPopup(pop);}"
+            + "L.marker([sPt.lat,sPt.lon],{icon:makeBadge(num+'A','#16a34a',col),zIndexOffset:200}).addTo(routeGroup).bindPopup(pop);"
+            + "L.marker([ePt.lat,ePt.lon],{icon:makeBadge(num+'B','#dc2626',col),zIndexOffset:200}).addTo(routeGroup).bindPopup(pop);}"
+            + "if(bounds.length)map.fitBounds(L.latLngBounds(bounds),{padding:[26,26]});else clearDayTrips();};"
             + "window.showTrip=function(pts){if(!map||!pts||!pts.length)return;follow=false;pauseTrip();"
             + "routeGroup.clearLayers();playPts=[];playCumDist=[];"
             + "const valid=cleanPts(pts);if(!valid.length)return;"
