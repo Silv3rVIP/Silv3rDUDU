@@ -25,15 +25,33 @@ import org.json.JSONObject;
 
 /**
  * Interactive monthly Driving Calendar widget for K4811 Headunit Trips screen.
- * Displays daily distance intensity cells, refuel badges, and selected-day breakdown.
+ * Displays daily distance intensity cells, middle refuel badges, upper-right service/expense badges,
+ * calculated daily & total odometer km, and selected-day breakdown.
  */
 public final class DrivingCalendarView extends LinearLayout {
+    private static final class OdoAnchor {
+        final long ts;
+        final double odoKm;
+        OdoAnchor(long ts, double odoKm) {
+            this.ts = ts;
+            this.odoKm = odoKm;
+        }
+    }
+
     private final TextView tvTitle;
+    private final TextView tvOdoTotal;
     private final TextView tvMonthSummary;
     private final LinearLayout gridContainer;
     private final LinearLayout dayDetailsContainer;
     private final List<JSONObject> trips = new ArrayList<>();
     private final List<JSONObject> refuels = new ArrayList<>();
+    private final List<JSONObject> expenses = new ArrayList<>();
+    private final List<JSONObject> ascTrips = new ArrayList<>();
+    private final List<OdoAnchor> odoAnchors = new ArrayList<>();
+    private double[] ascCumDist = new double[0];
+    private long[] ascStartMs = new long[0];
+    private double latestOdoKm = 0.0;
+    private String currencySym = "KM";
     private final SimpleDateFormat monthFmt = new SimpleDateFormat("MMMM yyyy", Locale.US);
     private final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm", Locale.getDefault());
 
@@ -62,12 +80,20 @@ public final class DrivingCalendarView extends LinearLayout {
         tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
         hdrRow.addView(tvTitle, new LayoutParams(0, -2, 1f));
 
+        tvOdoTotal = new TextView(ctx);
+        tvOdoTotal.setTextColor(UiKit.ACCENT_AMBER);
+        tvOdoTotal.setTextSize(13);
+        tvOdoTotal.setTypeface(Typeface.DEFAULT_BOLD);
+        hdrRow.addView(tvOdoTotal);
+        addView(hdrRow);
+
         tvMonthSummary = new TextView(ctx);
         tvMonthSummary.setTextColor(UiKit.TEXT_SECONDARY);
         tvMonthSummary.setTextSize(12);
         tvMonthSummary.setTypeface(Typeface.DEFAULT_BOLD);
-        hdrRow.addView(tvMonthSummary);
-        addView(hdrRow);
+        LayoutParams sumLp = new LayoutParams(-1, -2);
+        sumLp.topMargin = UiKit.dp(ctx, 2);
+        addView(tvMonthSummary, sumLp);
 
         LinearLayout navRow = new LinearLayout(ctx);
         navRow.setOrientation(HORIZONTAL);
@@ -139,6 +165,10 @@ public final class DrivingCalendarView extends LinearLayout {
     }
 
     public void setData(JSONArray tripsArr, JSONArray refuelsArr) {
+        setData(tripsArr, refuelsArr, null, 0.0, "KM");
+    }
+
+    public void setData(JSONArray tripsArr, JSONArray refuelsArr, JSONArray expensesArr, double latestOdometerKm, String curSym) {
         trips.clear();
         if (tripsArr != null) {
             for (int i = 0; i < tripsArr.length(); i++) {
@@ -158,6 +188,17 @@ public final class DrivingCalendarView extends LinearLayout {
                 if (r != null && r.optLong("ts", 0L) > 0L) refuels.add(r);
             }
         }
+        expenses.clear();
+        if (expensesArr != null) {
+            for (int i = 0; i < expensesArr.length(); i++) {
+                JSONObject e = expensesArr.optJSONObject(i);
+                if (e != null && e.optLong("ts", 0L) > 0L) expenses.add(e);
+            }
+        }
+        this.latestOdoKm = Math.max(0.0, latestOdometerKm);
+        this.currencySym = TextUtils.isEmpty(curSym) ? "KM" : curSym;
+        rebuildOdoModel();
+
         if (!autoFocused && !trips.isEmpty()) {
             autoFocused = true;
             String curPrefix = String.format(Locale.US, "%04d-%02d", calYear, calMonth + 1);
@@ -183,12 +224,175 @@ public final class DrivingCalendarView extends LinearLayout {
         render();
     }
 
+    private void rebuildOdoModel() {
+        ascTrips.clear();
+        ascTrips.addAll(trips);
+        Collections.sort(ascTrips, new Comparator<JSONObject>() {
+            @Override public int compare(JSONObject a, JSONObject b) {
+                return Long.compare(a.optLong("startMs", 0L), b.optLong("startMs", 0L));
+            }
+        });
+        int n = ascTrips.size();
+        ascStartMs = new long[n];
+        ascCumDist = new double[n];
+        double cum = 0.0;
+        for (int i = 0; i < n; i++) {
+            JSONObject t = ascTrips.get(i);
+            ascStartMs[i] = t.optLong("startMs", 0L);
+            cum += Math.max(0.0, t.optDouble("distanceKm", 0.0));
+            ascCumDist[i] = cum;
+        }
+
+        odoAnchors.clear();
+        double maxTrustedOdo = 0.0;
+        for (JSONObject r : refuels) {
+            double odo = r.optDouble("odometerKm", 0.0);
+            long ts = r.optLong("ts", 0L);
+            if (odo > 0.0 && ts > 0L) {
+                odoAnchors.add(new OdoAnchor(ts, odo));
+                if (odo > maxTrustedOdo) maxTrustedOdo = odo;
+            }
+        }
+        for (JSONObject e : expenses) {
+            double odo = e.optDouble("odometerKm", 0.0);
+            long ts = e.optLong("ts", 0L);
+            if (odo > 0.0 && ts > 0L) {
+                odoAnchors.add(new OdoAnchor(ts, odo));
+                if (odo > maxTrustedOdo) maxTrustedOdo = odo;
+            }
+        }
+        for (JSONObject t : ascTrips) {
+            double endOdo = t.optDouble("endOdoKm", 0.0);
+            String src = t.optString("odoSource", "");
+            if (endOdo > 0.0 && ("CAN".equalsIgnoreCase(src) || "OBD".equalsIgnoreCase(src))) {
+                long ts = t.optLong("endMs", 0L);
+                if (ts <= 0L) ts = t.optLong("startMs", 0L);
+                odoAnchors.add(new OdoAnchor(ts, endOdo));
+                if (endOdo > maxTrustedOdo) maxTrustedOdo = endOdo;
+            }
+        }
+        if (latestOdoKm > maxTrustedOdo + 0.5) {
+            long lastTripTs = n > 0 ? Math.max(ascTrips.get(n - 1).optLong("endMs", 0L), ascStartMs[n - 1]) : 0L;
+            odoAnchors.add(new OdoAnchor(Math.max(System.currentTimeMillis(), lastTripTs), latestOdoKm));
+        }
+        if (odoAnchors.isEmpty()) {
+            for (JSONObject t : ascTrips) {
+                double endOdo = t.optDouble("endOdoKm", 0.0);
+                if (endOdo > 0.0) {
+                    long ts = t.optLong("endMs", 0L);
+                    if (ts <= 0L) ts = t.optLong("startMs", 0L);
+                    odoAnchors.add(new OdoAnchor(ts, endOdo));
+                }
+            }
+            if (odoAnchors.isEmpty() && latestOdoKm > 0.0) {
+                odoAnchors.add(new OdoAnchor(System.currentTimeMillis(), latestOdoKm));
+            }
+        }
+
+        Collections.sort(odoAnchors, new Comparator<OdoAnchor>() {
+            @Override public int compare(OdoAnchor a, OdoAnchor b) {
+                int c = Long.compare(a.ts, b.ts);
+                return c != 0 ? c : Double.compare(a.odoKm, b.odoKm);
+            }
+        });
+
+        List<OdoAnchor> clean = new ArrayList<>();
+        double peak = 0.0;
+        for (OdoAnchor a : odoAnchors) {
+            if (a.odoKm > peak) peak = a.odoKm;
+        }
+        double runningFloor = 0.0;
+        for (int i = 0; i < odoAnchors.size(); i++) {
+            OdoAnchor a = odoAnchors.get(i);
+            if (peak > 5000.0 && a.odoKm < 50.0) continue;
+            if (a.odoKm + 5.0 < runningFloor) continue;
+            if (!clean.isEmpty() && clean.get(clean.size() - 1).ts == a.ts) {
+                if (a.odoKm > clean.get(clean.size() - 1).odoKm) {
+                    clean.set(clean.size() - 1, a);
+                }
+            } else {
+                clean.add(a);
+            }
+            if (a.odoKm > runningFloor) runningFloor = a.odoKm;
+        }
+        odoAnchors.clear();
+        odoAnchors.addAll(clean);
+    }
+
+    private double cumDistAt(long ts) {
+        int n = ascStartMs.length;
+        if (n == 0 || ts < ascStartMs[0]) return 0.0;
+        int lo = 0, hi = n - 1, ans = -1;
+        while (lo <= hi) {
+            int mid = (lo + hi) >>> 1;
+            if (ascStartMs[mid] <= ts) {
+                ans = mid;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        return ans >= 0 ? ascCumDist[ans] : 0.0;
+    }
+
+    private double calcOdoAt(long ts) {
+        int m = odoAnchors.size();
+        if (m == 0) return cumDistAt(ts);
+        OdoAnchor first = odoAnchors.get(0);
+        if (ts <= first.ts) {
+            double delta = cumDistAt(first.ts) - cumDistAt(ts);
+            return Math.max(0.0, first.odoKm - delta);
+        }
+        OdoAnchor last = odoAnchors.get(m - 1);
+        if (ts >= last.ts) {
+            double delta = cumDistAt(ts) - cumDistAt(last.ts);
+            return last.odoKm + delta;
+        }
+        for (int i = 0; i < m - 1; i++) {
+            OdoAnchor a = odoAnchors.get(i);
+            OdoAnchor b = odoAnchors.get(i + 1);
+            if (ts <= b.ts) {
+                double odoSpan = Math.max(0.0, b.odoKm - a.odoKm);
+                double tripSpan = cumDistAt(b.ts) - cumDistAt(a.ts);
+                double tripPart = cumDistAt(ts) - cumDistAt(a.ts);
+                if (tripSpan > 0.1) {
+                    return a.odoKm + odoSpan * (tripPart / tripSpan);
+                }
+                return a.odoKm;
+            }
+        }
+        return last.odoKm;
+    }
+
+    private static long dayEndMs(int year, int month0, int day) {
+        Calendar c = Calendar.getInstance();
+        c.set(year, month0, day, 23, 59, 59);
+        c.set(Calendar.MILLISECOND, 999);
+        return c.getTimeInMillis();
+    }
+
+    private static long dayEndMsFromKey(String key) {
+        if (TextUtils.isEmpty(key)) return System.currentTimeMillis();
+        String[] parts = key.split("-");
+        if (parts.length == 3) {
+            try {
+                return dayEndMs(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]) - 1, Integer.parseInt(parts[2]));
+            } catch (Throwable ignored) {}
+        }
+        return System.currentTimeMillis();
+    }
+
     private void render() {
         Context ctx = getContext();
         Calendar mStart = Calendar.getInstance();
         mStart.set(calYear, calMonth, 1, 12, 0, 0);
         mStart.set(Calendar.MILLISECOND, 0);
         tvTitle.setText("Driving Calendar · " + monthFmt.format(mStart.getTime()));
+
+        long headTs = Math.max(System.currentTimeMillis(),
+                ascStartMs.length > 0 ? ascStartMs[ascStartMs.length - 1] : 0L);
+        double totalCalcOdo = Math.max(latestOdoKm, calcOdoAt(headTs));
+        tvOdoTotal.setText(totalCalcOdo > 0.0 ? String.format(Locale.US, "Odo %.0f km", totalCalcOdo) : "Odo -- km");
 
         Map<String, List<JSONObject>> byDayTrips = new HashMap<>();
         for (JSONObject t : trips) {
@@ -204,27 +408,42 @@ public final class DrivingCalendarView extends LinearLayout {
             if (list == null) { list = new ArrayList<>(); byDayRefs.put(k, list); }
             list.add(r);
         }
+        Map<String, List<JSONObject>> byDayExps = new HashMap<>();
+        for (JSONObject e : expenses) {
+            String k = dayKeyOfMs(e.optLong("ts", 0L));
+            List<JSONObject> list = byDayExps.get(k);
+            if (list == null) { list = new ArrayList<>(); byDayExps.put(k, list); }
+            list.add(e);
+        }
 
         int daysInMonth = mStart.getActualMaximum(Calendar.DAY_OF_MONTH);
         String monthPrefix = String.format(Locale.US, "%04d-%02d", calYear, calMonth + 1);
         double monthKm = 0.0, monthL = 0.0, maxDayKm = 1.0;
-        int monthTrips = 0;
+        int monthTrips = 0, monthRefs = 0, monthExps = 0;
         for (int day = 1; day <= daysInMonth; day++) {
             String k = monthPrefix + "-" + String.format(Locale.US, "%02d", day);
             List<JSONObject> ts = byDayTrips.get(k);
-            if (ts == null) continue;
-            double dKm = 0.0;
-            for (JSONObject t : ts) {
-                dKm += t.optDouble("distanceKm", 0.0);
-                monthL += t.optDouble("fuelLiters", 0.0);
+            if (ts != null) {
+                double dKm = 0.0;
+                for (JSONObject t : ts) {
+                    dKm += t.optDouble("distanceKm", 0.0);
+                    monthL += t.optDouble("fuelLiters", 0.0);
+                }
+                monthKm += dKm;
+                monthTrips += ts.size();
+                if (dKm > maxDayKm) maxDayKm = dKm;
             }
-            monthKm += dKm;
-            monthTrips += ts.size();
-            if (dKm > maxDayKm) maxDayKm = dKm;
+            List<JSONObject> rs = byDayRefs.get(k);
+            if (rs != null) monthRefs += rs.size();
+            List<JSONObject> es = byDayExps.get(k);
+            if (es != null) monthExps += es.size();
         }
         String avgTxt = (monthKm > 0.1 && monthL > 0.0)
                 ? String.format(Locale.US, " · %.1f L/100", (monthL / monthKm) * 100.0) : "";
-        tvMonthSummary.setText(String.format(Locale.US, "%.1f km · %d trips%s", monthKm, monthTrips, avgTxt));
+        String refTxt = monthRefs > 0 ? (" · ⛽ " + monthRefs) : "";
+        String expTxt = monthExps > 0 ? (" · 🔧 " + monthExps) : "";
+        tvMonthSummary.setText(String.format(Locale.US, "%.1f km · %d trips%s%s%s",
+                monthKm, monthTrips, avgTxt, refTxt, expTxt));
 
         int dow = mStart.get(Calendar.DAY_OF_WEEK);
         int startPad = (dow + 5) % 7;
@@ -241,7 +460,7 @@ public final class DrivingCalendarView extends LinearLayout {
             for (int c = 0; c < 7; c++) {
                 int idx = r * 7 + c;
                 int day = idx - startPad + 1;
-                LayoutParams clp = new LayoutParams(0, UiKit.dp(ctx, 42), 1f);
+                LayoutParams clp = new LayoutParams(0, UiKit.dp(ctx, 54), 1f);
                 if (c > 0) clp.leftMargin = UiKit.dp(ctx, 4);
                 if (day < 1 || day > daysInMonth) {
                     View pad = new View(ctx);
@@ -252,16 +471,21 @@ public final class DrivingCalendarView extends LinearLayout {
                 final String k = monthPrefix + "-" + String.format(Locale.US, "%02d", day);
                 List<JSONObject> ts = byDayTrips.get(k);
                 List<JSONObject> rs = byDayRefs.get(k);
+                List<JSONObject> es = byDayExps.get(k);
                 double dKm = 0.0;
                 if (ts != null) {
                     for (JSONObject t : ts) dKm += t.optDouble("distanceKm", 0.0);
                 }
+                boolean hasRef = rs != null && !rs.isEmpty();
+                boolean hasExp = es != null && !es.isEmpty();
                 boolean isSelected = k.equals(selectedDayKey);
                 boolean isToday = k.equals(todayKey);
+                double dayOdo = calcOdoAt(dayEndMs(calYear, calMonth, day));
+                boolean showDayOdo = dayOdo > 0.0 && (dKm > 0.0 || hasRef || hasExp || isToday);
 
                 LinearLayout cell = new LinearLayout(ctx);
                 cell.setOrientation(VERTICAL);
-                cell.setPadding(UiKit.dp(ctx, 5), UiKit.dp(ctx, 3), UiKit.dp(ctx, 5), UiKit.dp(ctx, 3));
+                cell.setPadding(UiKit.dp(ctx, 4), UiKit.dp(ctx, 2), UiKit.dp(ctx, 4), UiKit.dp(ctx, 2));
                 cell.setGravity(Gravity.CENTER_VERTICAL);
 
                 int alphaInt = dKm > 0.0 ? Math.min(140, (int) (32 + 100 * Math.min(1.0, dKm / maxDayKm))) : 12;
@@ -269,12 +493,33 @@ public final class DrivingCalendarView extends LinearLayout {
                 int stroke = isSelected ? UiKit.ACCENT_CYAN : (isToday ? UiKit.ACCENT_GREEN : UiKit.BORDER_SUBTLE);
                 cell.setBackground(UiKit.roundRect(ctx, fill, 6f, stroke, (isSelected || isToday) ? 1.5f : 1f));
 
+                LinearLayout topRow = new LinearLayout(ctx);
+                topRow.setOrientation(HORIZONTAL);
+                topRow.setGravity(Gravity.CENTER_VERTICAL);
+
                 TextView tvD = new TextView(ctx);
-                tvD.setText(day + (rs != null && !rs.isEmpty() ? "⛽" : ""));
+                tvD.setText(String.valueOf(day));
                 tvD.setTextColor(UiKit.TEXT_PRIMARY);
                 tvD.setTextSize(10);
                 tvD.setTypeface(Typeface.DEFAULT_BOLD);
-                cell.addView(tvD);
+                topRow.addView(tvD);
+
+                TextView tvFuel = new TextView(ctx);
+                tvFuel.setText(hasRef ? "⛽" : "");
+                tvFuel.setTextColor(UiKit.ACCENT_GREEN);
+                tvFuel.setTextSize(10);
+                tvFuel.setGravity(Gravity.CENTER);
+                tvFuel.setSingleLine(true);
+                topRow.addView(tvFuel, new LayoutParams(0, -2, 1f));
+
+                TextView tvSvc = new TextView(ctx);
+                tvSvc.setText(hasExp ? "🔧" : "");
+                tvSvc.setTextColor(0xFFF472B6);
+                tvSvc.setTextSize(10);
+                tvSvc.setGravity(Gravity.END);
+                tvSvc.setSingleLine(true);
+                topRow.addView(tvSvc);
+                cell.addView(topRow, new LayoutParams(-1, -2));
 
                 TextView tvKm = new TextView(ctx);
                 tvKm.setText(dKm > 0.0 ? String.format(Locale.US, dKm >= 100.0 ? "%.0f km" : "%.1f km", dKm) : "—");
@@ -283,6 +528,14 @@ public final class DrivingCalendarView extends LinearLayout {
                 tvKm.setTypeface(Typeface.DEFAULT_BOLD);
                 tvKm.setSingleLine(true);
                 cell.addView(tvKm);
+
+                TextView tvOdo = new TextView(ctx);
+                tvOdo.setText(showDayOdo ? String.format(Locale.US, "%.0f km", dayOdo) : "");
+                tvOdo.setTextColor(UiKit.ACCENT_AMBER);
+                tvOdo.setTextSize(9);
+                tvOdo.setTypeface(Typeface.DEFAULT_BOLD);
+                tvOdo.setSingleLine(true);
+                cell.addView(tvOdo);
 
                 cell.setOnClickListener(new OnClickListener() {
                     @Override public void onClick(View v) {
@@ -295,10 +548,10 @@ public final class DrivingCalendarView extends LinearLayout {
             gridContainer.addView(row, rlp);
         }
 
-        renderDayDetails(byDayTrips.get(selectedDayKey), byDayRefs.get(selectedDayKey));
+        renderDayDetails(byDayTrips.get(selectedDayKey), byDayRefs.get(selectedDayKey), byDayExps.get(selectedDayKey));
     }
 
-    private void renderDayDetails(List<JSONObject> dayTrips, List<JSONObject> dayRefs) {
+    private void renderDayDetails(List<JSONObject> dayTrips, List<JSONObject> dayRefs, List<JSONObject> dayExps) {
         Context ctx = getContext();
         dayDetailsContainer.removeAllViews();
         int tCnt = dayTrips != null ? dayTrips.size() : 0;
@@ -309,12 +562,15 @@ public final class DrivingCalendarView extends LinearLayout {
                 lSum += t.optDouble("fuelLiters", 0.0);
             }
         }
+        double selOdo = calcOdoAt(dayEndMsFromKey(selectedDayKey));
         String avg = (kmSum > 0.1 && lSum > 0.0)
                 ? String.format(Locale.US, " (%.2f L/100)", (lSum / kmSum) * 100.0) : "";
+        String odoTxt = selOdo > 0.0 ? String.format(Locale.US, " · Odo %.0f km", selOdo) : "";
         TextView hdr = new TextView(ctx);
-        hdr.setText(String.format(Locale.US, "%s · %d trip%s · %.1f km · %.2f L%s%s",
-                selectedDayKey, tCnt, tCnt == 1 ? "" : "s", kmSum, lSum, avg,
-                (dayRefs != null && !dayRefs.isEmpty()) ? (" · ⛽ " + dayRefs.size()) : ""));
+        hdr.setText(String.format(Locale.US, "%s · %d trip%s · %.1f km · %.2f L%s%s%s%s",
+                selectedDayKey, tCnt, tCnt == 1 ? "" : "s", kmSum, lSum, avg, odoTxt,
+                (dayRefs != null && !dayRefs.isEmpty()) ? (" · ⛽ " + dayRefs.size()) : "",
+                (dayExps != null && !dayExps.isEmpty()) ? (" · 🔧 " + dayExps.size()) : ""));
         hdr.setTextColor(UiKit.TEXT_PRIMARY);
         hdr.setTextSize(12);
         hdr.setTypeface(Typeface.DEFAULT_BOLD);
@@ -323,14 +579,32 @@ public final class DrivingCalendarView extends LinearLayout {
         if (dayRefs != null) {
             for (JSONObject r : dayRefs) {
                 TextView rv = new TextView(ctx);
-                rv.setText(String.format(Locale.US, "⛽ %s · +%.2f L (%.2f) @ %.0f km · %s",
+                rv.setText(String.format(Locale.US, "⛽ %s · +%.2f L (%.2f %s) @ %.0f km · %s",
                         timeFmt.format(new Date(r.optLong("ts"))),
-                        r.optDouble("liters", 0.0), r.optDouble("totalCost", 0.0),
+                        r.optDouble("liters", 0.0), r.optDouble("totalCost", 0.0), currencySym,
                         r.optDouble("odometerKm", 0.0), r.optString("station", "Station")));
                 rv.setTextColor(UiKit.ACCENT_GREEN);
                 rv.setTextSize(11);
                 rv.setPadding(0, UiKit.dp(ctx, 2), 0, UiKit.dp(ctx, 2));
                 dayDetailsContainer.addView(rv);
+            }
+        }
+        if (dayExps != null) {
+            for (JSONObject e : dayExps) {
+                TextView ev = new TextView(ctx);
+                double eOdo = e.optDouble("odometerKm", 0.0);
+                String notes = e.optString("notes", "").trim();
+                ev.setText(String.format(Locale.US, "🔧 %s · [%s] %s · %.2f %s%s%s",
+                        timeFmt.format(new Date(e.optLong("ts"))),
+                        e.optString("category", "Service"),
+                        e.optString("title", "Service"),
+                        e.optDouble("cost", 0.0), currencySym,
+                        eOdo > 0.0 ? String.format(Locale.US, " @ %.0f km", eOdo) : "",
+                        notes.isEmpty() ? "" : (" · " + notes)));
+                ev.setTextColor(0xFFF472B6);
+                ev.setTextSize(11);
+                ev.setPadding(0, UiKit.dp(ctx, 2), 0, UiKit.dp(ctx, 2));
+                dayDetailsContainer.addView(ev);
             }
         }
         if (dayTrips != null && !dayTrips.isEmpty()) {
@@ -354,9 +628,9 @@ public final class DrivingCalendarView extends LinearLayout {
                 tv.setPadding(0, UiKit.dp(ctx, 2), 0, 0);
                 dayDetailsContainer.addView(tv);
             }
-        } else if (dayRefs == null || dayRefs.isEmpty()) {
+        } else if ((dayRefs == null || dayRefs.isEmpty()) && (dayExps == null || dayExps.isEmpty())) {
             TextView empty = new TextView(ctx);
-            empty.setText("No drives or refuels logged on this day.");
+            empty.setText("No drives, refuels, or services logged on this day.");
             empty.setTextColor(UiKit.TEXT_MUTED);
             empty.setTextSize(11);
             empty.setPadding(0, UiKit.dp(ctx, 2), 0, 0);

@@ -1477,6 +1477,7 @@ public class MainActivity extends Activity {
         }
         if (idx == 1) {
             refreshTripsAsync();
+            if (lastGarageObj == null) refreshGarageAsync();
             refreshGeofencesAsync();
         } else if (mapWeb != null) {
             MapWebHelper.pausePlay(mapWeb);
@@ -1558,8 +1559,10 @@ public class MainActivity extends Activity {
                         FirebaseCloudClient.syncGarageAndTripsToCloud(MainActivity.this, cacheDb);
                         handler.post(new Runnable() {
                             @Override public void run() {
+                                JSONObject latestGar = cacheDb.getCachedGarage();
+                                if (latestGar != null) lastGarageObj = latestGar;
                                 if (currentTab == 1) renderTrips(cacheDb.getCachedTrips());
-                                if (currentTab == 3) renderGarage(cacheDb.getCachedGarage());
+                                if (currentTab == 3) renderGarage(latestGar);
                                 if (currentTab == 4) refreshSyncStatus();
                                 if (showToast) {
                                     int n = sync.optJSONArray("trips") != null ? sync.optJSONArray("trips").length() : 0;
@@ -1935,7 +1938,14 @@ public class MainActivity extends Activity {
             tvTripsHeader.setText("TRIPS LOG (" + lastTripsArr.length() + ")");
         }
         if (drivingCalendar != null) {
-            drivingCalendar.setData(lastTripsArr, lastGarageObj != null ? lastGarageObj.optJSONArray("refuels") : null);
+            JSONObject gar = lastGarageObj != null ? lastGarageObj : (cacheDb != null ? cacheDb.getCachedGarage() : null);
+            double calOdo = Math.max(latestOdometerKm, gar != null ? gar.optDouble("latestOdometerKm", 0.0) : 0.0);
+            drivingCalendar.setData(
+                    lastTripsArr,
+                    gar != null ? gar.optJSONArray("refuels") : null,
+                    gar != null ? gar.optJSONArray("expenses") : null,
+                    calOdo,
+                    curSym);
         }
         tripsContainer.removeAllViews();
         if (lastTripsArr.length() == 0) {
@@ -2154,7 +2164,8 @@ public class MainActivity extends Activity {
         JSONArray refuels = g.optJSONArray("refuels");
         fuelChart.setRefuels(refuels);
         if (drivingCalendar != null) {
-            drivingCalendar.setData(lastTripsArr, refuels);
+            double calOdo = Math.max(latestOdometerKm, g.optDouble("latestOdometerKm", 0.0));
+            drivingCalendar.setData(lastTripsArr, refuels, g.optJSONArray("expenses"), calOdo, curSym);
         }
 
         List<JSONObject> combined = combineGarageItems(g);

@@ -1293,7 +1293,16 @@ public class MainActivity extends Activity {
         JSONArray arr = db.listTripsJson(5000);
         if (drivingCalendar != null) {
             JSONObject gar = db.getGarageJson(HeadunitMasterService.TELEMETRY);
-            drivingCalendar.setData(arr, gar != null ? gar.optJSONArray("refuels") : null);
+            double calOdo = g.latestOdometerKm;
+            TripDatabase.ActiveTripSummary liveS = db.getSummary(HeadunitMasterService.TELEMETRY);
+            if (liveS != null && liveS.bestOdoKm > calOdo) calOdo = liveS.bestOdoKm;
+            if (HeadunitMasterService.TELEMETRY.canTotalMileageKm > calOdo) calOdo = HeadunitMasterService.TELEMETRY.canTotalMileageKm;
+            drivingCalendar.setData(
+                    arr,
+                    gar != null ? gar.optJSONArray("refuels") : null,
+                    gar != null ? gar.optJSONArray("expenses") : null,
+                    calOdo,
+                    sym);
         }
         java.text.SimpleDateFormat ymFmt = new java.text.SimpleDateFormat("yyyy · MMMM", Locale.US);
         java.text.SimpleDateFormat dayFmt = new java.text.SimpleDateFormat("yyyy-MM-dd (EEE)", Locale.US);
