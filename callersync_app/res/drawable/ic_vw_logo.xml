@@ -1,0 +1,38 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Deep Midnight Sapphire Circle -->
+    <path
+        android:fillColor="#0B1629"
+        android:pathData="M54,4A50,50 0 1,1 53.99,4Z" />
+    <!-- Metallic Outer Ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#E2E8F0"
+        android:strokeWidth="5.5"
+        android:pathData="M54,13A41,41 0 1,1 53.99,13Z" />
+    <!-- Inner Sapphire Accent Ring -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#2563EB"
+        android:strokeWidth="2"
+        android:pathData="M54,17A37,37 0 1,1 53.99,17Z" />
+    <!-- Upper V -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F8FAFC"
+        android:strokeWidth="6.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M34.5,24.5 L54,60 L73.5,24.5" />
+    <!-- Lower W -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F8FAFC"
+        android:strokeWidth="6.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M21.5,35.5 L40.5,83.5 L54,57 L67.5,83.5 L86.5,35.5" />
+</vector>

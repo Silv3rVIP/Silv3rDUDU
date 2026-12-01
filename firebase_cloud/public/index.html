@@ -1,0 +1,896 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>VW Passat B7 2.0 TDI · Firebase Car Cloud</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    :root { --bg:#070b12; --card:#111827; --border:#1f2d42; --blue:#2563eb; --cyan:#38bdf8; --green:#10b981; --amber:#f59e0b; --muted:#94a3b8; }
+    *{box-sizing:border-box} body{margin:0;background:var(--bg);color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif}
+    header{background:#0b1220;border-bottom:1px solid var(--border);padding:14px 20px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+    .brand h1{margin:0;font-size:18px;letter-spacing:.3px} .brand small{color:var(--cyan);font-size:11px;font-weight:700}
+    .wrap{max-width:1240px;margin:0 auto;padding:18px}
+    .card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:16px;margin-bottom:16px}
+    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
+    .stat{background:#0b1322;border:1px solid #1b2940;border-radius:12px;padding:12px}
+    .stat label{display:block;font-size:11px;color:var(--muted);font-weight:700;text-transform:uppercase}
+    .stat b{display:block;font-size:20px;margin-top:4px;color:#fff}
+    .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+    input,button{border-radius:10px;border:1px solid #2b3e5b;background:#0b1322;color:#f1f5f9;padding:9px 12px;font-size:13px}
+    button{cursor:pointer;font-weight:700;background:var(--blue);border-color:#3b82f6} button.sec{background:#1e293b;border-color:#334155}
+    h2{margin:0 0 12px;font-size:13px;letter-spacing:.6px;text-transform:uppercase;color:var(--cyan)}
+    #map{height:300px;border-radius:12px;background:#090d14}
+    .gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px}
+    .thumb{background:#0b1322;border:1px solid var(--border);border-radius:12px;padding:8px;text-align:center}
+    .thumb img{width:100%;height:110px;object-fit:contain;border-radius:8px}
+    .grp-hdr{background:#152238;border:1px solid #263a5a;border-radius:10px;padding:9px 12px;margin-top:6px;cursor:pointer}
+    .grp-hdr b{color:var(--cyan)} .grp-hdr small{display:block;color:var(--muted);margin-top:2px}
+    .grp-body{padding-left:14px;border-left:2px solid #1e2d42;margin-left:8px}
+    .item{background:#0b1322;border:1px solid #1a273d;border-radius:10px;padding:9px 12px;margin-top:6px;font-size:12px}
+    .pill{display:inline-block;padding:4px 10px;border-radius:99px;font-size:11px;font-weight:700;background:#1e293b;color:var(--cyan)}
+    .hero-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-bottom:16px}
+    .kpi{container-type:inline-size;background:linear-gradient(180deg,#131e31 0%,#0b1322 100%);border:1px solid #223451;border-radius:16px;padding:14px 16px;display:grid;gap:8px}
+    .kpi header{background:none;border:0;padding:0;display:flex;align-items:center;justify-content:space-between;gap:8px}
+    .kpi header span{font-size:11px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--muted)}
+    .kpi-val{margin:0;font-size:26px;font-weight:800;line-height:1.15;color:#fff;font-variant-numeric:tabular-nums}
+    .kpi footer{font-size:12px;color:var(--muted);line-height:1.4}
+    .tank-bar{width:100%;height:7px;border-radius:99px;overflow:hidden;appearance:none;background:#1e293b;border:0}
+    .tank-bar::-webkit-progress-bar{background:#1e293b;border-radius:99px}
+    .tank-bar::-webkit-progress-value{background:linear-gradient(90deg,#f59e0b,#10b981);border-radius:99px}
+    .tank-bar::-moz-progress-bar{background:linear-gradient(90deg,#f59e0b,#10b981);border-radius:99px}
+    .cal-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:12px}
+    .cal-weekdays,.cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
+    .cal-weekdays span{text-align:center;font-size:11px;font-weight:700;color:var(--muted);padding:4px 0}
+    .cal-pad{min-height:60px;border-radius:10px;background:#080e1a;border:1px dashed #162238}
+    .cal-day{min-height:60px;border-radius:10px;border:1px solid #1e2d44;background:rgba(37,99,235,var(--km-alpha,0.04));padding:6px 5px;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;text-align:left;transition:border-color .15s}
+    .cal-day:hover{border-color:var(--cyan)}
+    .cal-day[aria-pressed="true"]{border-color:var(--cyan);box-shadow:0 0 0 1px var(--cyan) inset}
+    .cal-day.is-today{border-color:var(--green)}
+    .cal-day .dn{font-size:12px;font-weight:700;color:#e2e8f0;display:flex;width:100%;justify-content:space-between;align-items:center}
+    .cal-day .dkm{font-size:12px;font-weight:700;color:var(--cyan);font-variant-numeric:tabular-nums;white-space:nowrap}
+    .cal-day.zero .dkm{color:#475569;font-weight:500}
+    @container (max-width:210px){.kpi-val{font-size:21px}}
+    @media (max-width:640px){.cal-day,.cal-pad{min-height:50px;padding:4px}.cal-day .dkm{font-size:10px}}
+  </style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <small>VW PASSAT B7 • 2.0 TDI 130KW CFGC DSG</small>
+    <h1>Passat B7 Firebase Cloud Dashboard</h1>
+  </div>
+  <div class="row" id="authBar">
+    <span class="pill" id="authStatus">Checking Cloud Auth...</span>
+    <button class="sec" id="btnSignOut" style="display:none">Sign Out</button>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="card" id="loginCard">
+    <h2>Connect to Your Passat B7 Cloud Account</h2>
+    <p style="font-size:13px;color:var(--muted);margin-top:0">Sign in with the same email &amp; password used in your Android Headunit &amp; Phone Assistant apps to sync Firestore telemetry, Trips, Garage &amp; Storage media in real time.</p>
+    <div class="row">
+      <input id="inEmail" type="email" placeholder="Email" />
+      <input id="inPass" type="password" placeholder="Password (min 6 chars)" />
+      <button id="btnSignIn">Sign In</button>
+      <button class="sec" id="btnRegister">Create Account</button>
+    </div>
+    <p id="authErr" style="color:#fca5a5;font-size:12px;margin-bottom:0"></p>
+  </div>
+
+  <div id="shareBanner" class="card" style="display:none">
+    <h2 id="shareBannerTitle">Live Drive Share Mode</h2>
+    <div class="grid" id="shareGrid"></div>
+    <div id="shareMap" style="height:340px;border-radius:12px;margin-top:12px"></div>
+    <div id="passportDetails" style="margin-top:12px;font-size:13px;color:#cbd5e1"></div>
+  </div>
+
+  <div id="dash" style="display:none">
+    <section class="hero-grid" aria-label="Vehicle Overview">
+      <article class="kpi">
+        <header><span>Odometer (Last Logged)</span><span class="pill" id="kOdoBadge">--</span></header>
+        <p class="kpi-val" id="kOdoVal">-- km</p>
+        <footer id="kOdoSub">Waiting for telemetry or trip sync...</footer>
+      </article>
+      <article class="kpi">
+        <header><span>Fuel Level / Last Fill</span><span class="pill" id="kFuelBadge">--</span></header>
+        <p class="kpi-val" id="kFuelVal">--</p>
+        <progress class="tank-bar" id="kFuelBar" max="100" value="0"></progress>
+        <footer id="kFuelSub">No fuel log synced yet.</footer>
+      </article>
+      <article class="kpi">
+        <header><span>Total Distance Tracked</span><span class="pill" id="kDistBadge">0 trips</span></header>
+        <p class="kpi-val" id="kDistVal">0.0 km</p>
+        <footer id="kDistSub">Drive &amp; idle time will appear here.</footer>
+      </article>
+      <article class="kpi">
+        <header><span>Avg Consumption</span><span class="pill" id="kEcoBadge">-- km/L</span></header>
+        <p class="kpi-val" id="kEcoVal">-- L/100</p>
+        <footer id="kEcoSub">Calculated from refuels &amp; ECU logs.</footer>
+      </article>
+      <article class="kpi">
+        <header><span>Spend &amp; Next Service</span><span class="pill" id="kCostBadge">--</span></header>
+        <p class="kpi-val" id="kCostVal">0.00 KM</p>
+        <footer id="kCostSub">Fuel, service &amp; battery SOH summary.</footer>
+      </article>
+    </section>
+
+    <section class="card" id="driveCalendarCard">
+      <div class="cal-head">
+        <div class="row">
+          <h2 style="margin:0" id="calTitle">Driving Calendar</h2>
+          <span class="pill" id="calMonthSummary">0.0 km · 0 trips</span>
+        </div>
+        <div class="row">
+          <button type="button" class="sec" id="calPrev" aria-label="Previous month">◀ Prev</button>
+          <button type="button" class="sec" id="calToday">Today</button>
+          <button type="button" class="sec" id="calNext" aria-label="Next month">Next ▶</button>
+        </div>
+      </div>
+      <div class="cal-weekdays">
+        <span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span>
+      </div>
+      <div class="cal-grid" id="calGrid"></div>
+      <div id="calDayDetails" style="margin-top:12px;font-size:12px;color:#cbd5e1">Tap a day above to inspect trips and refuels for that date.</div>
+    </section>
+
+    <div class="card">
+      <h2>Live Car Telemetry &amp; Tracking Totals (Firestore Real-Time)</h2>
+      <div class="grid">
+        <div class="stat"><label>Speed / Gear</label><b id="sSpeed">--</b></div>
+        <div class="stat"><label>Engine / Oil / DPF</label><b id="sTemps">--</b></div>
+        <div class="stat"><label>Battery / BEM SOH / Odo</label><b id="sVoltOdo">--</b></div>
+        <div class="stat"><label>Doors / Valet / Radar</label><b id="sDoors">--</b></div>
+        <div class="stat"><label>UDS DPF Soot / Ash</label><b id="sUdsDpf">--</b></div>
+        <div class="stat"><label>DSG DQ250 / Injectors</label><b id="sDsgInj">--</b></div>
+        <div class="stat"><label>Glow / Crank · VNT Turbo</label><b id="sGlowVnt">--</b></div>
+        <div class="stat"><label>ABS TPMS / Brake Drag / EGR</label><b id="sChassis">--</b></div>
+        <div class="stat"><label>Driver / Border / Tracked</label><b id="sTotEcon">--</b></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Two-Way Remote Commands (Headunit Executes Within ~12s)</h2>
+      <div class="row">
+        <button onclick="sendCloudCmd('SNAP_360')">📸 Snap 360°</button>
+        <button class="sec" onclick="sendCloudCmd('SCAN_DTC')">🔍 Scan DTC</button>
+        <button class="sec" onclick="sendCloudCmd('SENTRY_ON')">👁 Sentry ON</button>
+        <button class="sec" onclick="sendCloudCmd('SENTRY_OFF')">👁 Sentry OFF</button>
+        <button class="sec" onclick="sendCloudCmd('VALET_ON')">🔑 Valet ON</button>
+        <button class="sec" onclick="sendCloudCmd('VALET_OFF')">🔑 Valet OFF</button>
+        <button class="sec" onclick="sendCloudCmd('BACKUP_ALL')">☁️ Full Backup</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <input id="navLabel" placeholder="Send Destination (e.g. Tuzla Center or lat,lon)" style="min-width:260px;flex:1" />
+        <button onclick="sendNavCmd()">🧭 Send Navigation to Car</button>
+      </div>
+      <div id="cmdFeed" style="margin-top:10px;font-size:12px;color:#cbd5e1">No recent cloud commands.</div>
+    </div>
+
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">
+      <div class="card">
+        <div class="row" style="justify-content:space-between;margin-bottom:8px">
+          <h2 style="margin:0">Live GPS, Heatmap &amp; GPX Export</h2>
+          <div class="row">
+            <button class="sec" onclick="toggleHeatmap()">🔥 Heatmap</button>
+            <button class="sec" onclick="exportAllGpx()">⬇ GPX</button>
+          </div>
+        </div>
+        <div id="map"></div>
+      </div>
+      <div class="card">
+        <h2>Vehicle Profile, Tires, Docs &amp; Stations</h2>
+        <div id="profBox" style="font-size:13px;line-height:1.6;color:#cbd5e1">Loading profile...</div>
+        <div id="stationsBox" style="font-size:12px;color:#cbd5e1;margin-top:8px"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <h2 style="margin:0">Interactive 3D Passat B7 Web Viewer (Three.js + Cloud .GLB) &amp; Gallery</h2>
+        <select id="modelSelect" style="border-radius:8px;padding:6px;background:#0b1322;color:#f1f5f9;border:1px solid #2b3e5b"></select>
+      </div>
+      <div id="threeBox" style="height:260px;border-radius:12px;background:#05080f;margin-bottom:12px;overflow:hidden"></div>
+      <div class="gallery" id="gallery">
+        <div class="thumb"><img src="car/car_side.png" /><small>Side Profile</small></div>
+        <div class="thumb"><img src="car/car_front.jpg" /><small>Front</small></div>
+        <div class="thumb"><img src="car/car_rear.jpg" /><small>Rear</small></div>
+        <div class="thumb"><img src="car/car_top.png" /><small>Top Closed</small></div>
+        <div class="thumb"><img src="car/car_top_open.png" /><small>Doors Open</small></div>
+      </div>
+    </div>
+
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(340px,1fr))">
+      <div class="card">
+        <h2>Trips Log (Year → Month → Date)</h2>
+        <div id="tripsTree">Loading trips...</div>
+      </div>
+      <div class="card">
+        <h2>Garage Refuels &amp; Services (Year → Month → Date)</h2>
+        <div id="garageTree">Loading garage...</div>
+      </div>
+    </div>
+
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">
+      <div class="card">
+        <h2>DTC Fault History &amp; DPF Regens</h2>
+        <div id="diagBox" style="font-size:12px;color:#cbd5e1">Loading diagnostics...</div>
+      </div>
+      <div class="card">
+        <h2>Best Performance Runs &amp; Car Settings</h2>
+        <div id="perfSetBox" style="font-size:12px;color:#cbd5e1">Loading settings &amp; runs...</div>
+      </div>
+    </div>
+
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">
+      <div class="card">
+        <h2>Service Checklist Intervals</h2>
+        <div id="svcBox" style="font-size:12px;color:#cbd5e1">Loading service checklist...</div>
+      </div>
+      <div class="card">
+        <h2>Headunit Event Logs &amp; Crash Logs</h2>
+        <div id="logsBox" style="font-size:12px;color:#cbd5e1;max-height:260px;overflow:auto">Loading logs...</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js";
+  import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
+  import { getFirestore, doc, collection, query, orderBy, limit, onSnapshot, getDoc, setDoc } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyCpXuvVcp3ga3TBznDoUaw_xxo_L1toqm8",
+    authDomain: "passatb7-car-cloud.firebaseapp.com",
+    projectId: "passatb7-car-cloud",
+    storageBucket: "passatb7-car-cloud.firebasestorage.app",
+    messagingSenderId: "1027842534100",
+    appId: "1:1027842534100:web:8524eb274146ebea9ee941"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  const db = getFirestore(app);
+  const $ = (id) => document.getElementById(id);
+
+  let map = null, carPin = null, parkPin = null;
+  function ensureMap(elId, lat, lon, pLat, pLon) {
+    if (!map) {
+      map = L.map(elId).setView([lat || 44.5384, lon || 18.67], 14);
+      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+    }
+    if (lat || lon) {
+      if (!carPin) carPin = L.circleMarker([lat, lon], { radius: 8, color: '#fff', fillColor: '#2563eb', fillOpacity: 1 }).addTo(map).bindPopup('VW Passat B7 (Live)');
+      else carPin.setLatLng([lat, lon]);
+      map.panTo([lat, lon]);
+    }
+    if (pLat || pLon) {
+      if (!parkPin) parkPin = L.circleMarker([pLat, pLon], { radius: 7, color: '#fff', fillColor: '#10b981', fillOpacity: 1 }).addTo(map).bindPopup('Parked Spot');
+      else parkPin.setLatLng([pLat, pLon]);
+    }
+  }
+
+  const params = new URLSearchParams(location.search);
+  const shareId = params.get('share') || params.get('passport');
+  const isPassport = !!params.get('passport');
+  if (shareId) {
+    $('loginCard').style.display = 'none';
+    $('shareBanner').style.display = 'block';
+    onSnapshot(doc(db, 'shares', shareId), (snap) => {
+      if (!snap.exists()) { $('shareGrid').innerHTML = '<div class="stat"><b>Share / Passport expired or invalid</b></div>'; return; }
+      const d = snap.data();
+      if (isPassport || d.type === 'passport') {
+        $('shareBannerTitle').textContent = 'Verified Service & Health Passport (Read-Only)';
+        $('shareMap').style.display = 'none';
+        $('shareGrid').innerHTML = `
+          <div class="stat"><label>Vehicle</label><b>${d.makeModel||'VW Passat B7'} (${d.year||2013})</b></div>
+          <div class="stat"><label>Engine / Plate</label><b>${d.engineCode||'2.0 TDI CFGC'} · ${d.plate||'--'}</b></div>
+          <div class="stat"><label>Latest Odometer</label><b>${(d.latestOdometerKm||0).toFixed(0)} km</b></div>
+          <div class="stat"><label>Avg Economy / Regens</label><b>${(d.avgL100||0).toFixed(2)} L/100 · ${d.dpfRegenCount||0} DPF</b></div>`;
+        let extra = `<div class="item"><b>Diagnostics &amp; Health:</b> MIL ${d.milOn ? '⚠️ ON' : '✅ Clear'} · VNT Turbo: ${d.vntStatus||'OK'} · Glow/Crank: ${d.glowHealthSummary||'--'} · Tracked: ${(d.trackDistanceKm||0).toFixed(1)} km · Logged Expenses: ${d.expensesCount||0}</div>`;
+        try {
+          const tires = d.tiresJson ? JSON.parse(d.tiresJson) : null;
+          if (tires) extra += `<div class="item"><b>Tire Sets:</b> Active ${tires.activeSet} · Summer ${(tires.summerKm||0).toFixed(0)} km (${tires.summerTreadMm||6.5}mm) · Winter ${(tires.winterKm||0).toFixed(0)} km (${tires.winterTreadMm||7.0}mm)</div>`;
+        } catch(_) {}
+        try {
+          const svc = d.serviceItemsJson ? JSON.parse(d.serviceItemsJson) : [];
+          if (svc.length) extra += `<h3 style="font-size:12px;color:var(--cyan);margin:12px 0 6px">SERVICE INTERVALS</h3>` + svc.map(s=>`<div class="item"><b>${s.title}</b> · Every ${(s.intervalKm||0).toFixed(0)} km · Last ${(s.lastOdoKm||0).toFixed(0)} km · Next due ${(s.nextDueKm||0).toFixed(0)} km</div>`).join('');
+        } catch(_) {}
+        $('passportDetails').innerHTML = extra;
+      } else {
+        $('shareGrid').innerHTML = `
+          <div class="stat"><label>Speed</label><b>${(d.speed||0).toFixed(0)} km/h</b></div>
+          <div class="stat"><label>Location</label><b>${(d.lat||0).toFixed(5)}, ${(d.lon||0).toFixed(5)}</b></div>
+          <div class="stat"><label>Updated</label><b>${new Date(d.updatedMs||Date.now()).toLocaleTimeString()}</b></div>`;
+        ensureMap('shareMap', d.lat, d.lon, 0, 0);
+      }
+    });
+  }
+
+  let currentUid = '';
+  window.sendCloudCmd = async (action, extra = {}) => {
+    if (!currentUid) return alert('Sign in first');
+    const now = Date.now();
+    await setDoc(doc(db, 'users', currentUid, 'commands', 'cmd_' + now), {
+      action, status: 'PENDING', createdMs: now, updatedMs: now, source: 'web_dashboard', ...extra
+    });
+  };
+  window.sendNavCmd = () => {
+    const raw = $('navLabel').value.trim();
+    if (!raw) return;
+    const m = raw.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
+    if (m) window.sendCloudCmd('NAV_PUSH', { lat: parseFloat(m[1]), lon: parseFloat(m[2]), label: raw });
+    else window.sendCloudCmd('NAV_PUSH', { label: raw });
+    $('navLabel').value = '';
+  };
+
+  $('btnSignIn').onclick = async () => {
+    $('authErr').textContent = '';
+    try { await signInWithEmailAndPassword(auth, $('inEmail').value.trim(), $('inPass').value); }
+    catch (e) { $('authErr').textContent = e.message; }
+  };
+  $('btnRegister').onclick = async () => {
+    $('authErr').textContent = '';
+    try { await createUserWithEmailAndPassword(auth, $('inEmail').value.trim(), $('inPass').value); }
+    catch (e) { $('authErr').textContent = e.message; }
+  };
+  $('btnSignOut').onclick = () => signOut(auth);
+
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  function toIsoDateKey(ms) {
+    const n = Number(ms || Date.now());
+    if (typeof Temporal !== 'undefined' && Temporal.Instant) {
+      return Temporal.Instant.fromEpochMilliseconds(Math.trunc(n)).toZonedDateTimeISO(tz).toPlainDate().toString();
+    }
+    const dt = new Date(n);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  }
+
+  function fmtDur(s){ s=Math.max(0,s|0); const h=Math.floor(s/3600), m=Math.floor((s%3600)/60); return h>0?`${h}h ${m}m`:`${m}m`; }
+  function renderGrouped(el, items, tsKey, mode) {
+    if (!items.length) { el.innerHTML = '<small style="color:var(--muted)">No synced records yet.</small>'; return; }
+    const tree = {};
+    for (const it of items) {
+      const d = toIsoDateKey(it[tsKey] || Date.now());
+      const [yr, mo] = d.split('-');
+      const dt = new Date(Number(yr), Number(mo) - 1, 1);
+      const y = yr, m = dt.toLocaleString('en-US',{month:'long',year:'numeric'});
+      tree[y] = tree[y] || { items:[], months:{} };
+      tree[y].items.push(it);
+      tree[y].months[m] = tree[y].months[m] || { items:[], days:{} };
+      tree[y].months[m].items.push(it);
+      tree[y].months[m].days[d] = tree[y].months[m].days[d] || [];
+      tree[y].months[m].days[d].push(it);
+    }
+    const sumFn = (arr) => {
+      if (mode === 'trips') {
+        const km = arr.reduce((a,x)=>a+(x.distanceKm||0),0), l = arr.reduce((a,x)=>a+(x.fuelLiters||0),0);
+        const ds = arr.reduce((a,x)=>a+(x.driveSec||x.durationSec||0),0), is = arr.reduce((a,x)=>a+(x.idleSec||0),0);
+        const l100 = km>0.1&&l>0 ? (l/km*100) : 0, kml = l>0&&km>0 ? (km/l) : 0;
+        return `${arr.length} trips · ${km.toFixed(1)} km · ${l.toFixed(2)} L · ${l100.toFixed(1)} L/100 (${kml.toFixed(1)} km/L) · Drv ${fmtDur(ds)} / Idl ${fmtDur(is)}`;
+      }
+      const fl = arr.filter(x=>x._kind==='refuel').reduce((a,x)=>a+(x.liters||0),0);
+      const fc = arr.filter(x=>x._kind==='refuel').reduce((a,x)=>a+(x.totalCost||0),0);
+      const sc = arr.filter(x=>x._kind!=='refuel').reduce((a,x)=>a+(x.cost||0),0);
+      return `${arr.length} entries · ${fl.toFixed(1)} L · Fuel ${fc.toFixed(2)} KM + Svc ${sc.toFixed(2)} KM = ${(fc+sc).toFixed(2)} KM`;
+    };
+    el.innerHTML = '';
+    for (const [y, yn] of Object.entries(tree)) {
+      const yDet = document.createElement('details'); yDet.open = true;
+      yDet.innerHTML = `<summary class="grp-hdr"><b>${y}</b><small>${sumFn(yn.items)}</small></summary>`;
+      const yb = document.createElement('div'); yb.className = 'grp-body';
+      for (const [m, mn] of Object.entries(yn.months)) {
+        const mDet = document.createElement('details'); mDet.open = true;
+        mDet.innerHTML = `<summary class="grp-hdr"><b>${m}</b><small>${sumFn(mn.items)}</small></summary>`;
+        const mb = document.createElement('div'); mb.className = 'grp-body';
+        for (const [d, arr] of Object.entries(mn.days)) {
+          const dDet = document.createElement('details');
+          dDet.innerHTML = `<summary class="grp-hdr"><b>${d}</b><small>${sumFn(arr)}</small></summary>`;
+          const dbDiv = document.createElement('div'); dbDiv.className = 'grp-body';
+          for (const x of arr) {
+            const div = document.createElement('div'); div.className = 'item';
+            if (mode === 'trips') {
+              div.textContent = `${new Date(x.startMs).toLocaleTimeString()} · ${(x.distanceKm||0).toFixed(2)} km · ${(x.fuelLiters||0).toFixed(2)} L · Max ${(x.maxSpeed||0).toFixed(0)} km/h · Score ${x.drivingScore||100}`;
+            } else if (x._kind === 'refuel') {
+              div.textContent = `⛽ ${(x.liters||0).toFixed(2)} L (${(x.totalCost||0).toFixed(2)} KM) @ ${(x.odometerKm||0).toFixed(0)} km · ${x.station||''}`;
+            } else {
+              div.textContent = `🔧 [${x.category||'Service'}] ${x.title||''} · ${(x.cost||0).toFixed(2)} KM @ ${(x.odometerKm||0).toFixed(0)} km`;
+            }
+            dbDiv.appendChild(div);
+          }
+          dDet.appendChild(dbDiv); mb.appendChild(dDet);
+        }
+        mDet.appendChild(mb); yb.appendChild(mDet);
+      }
+      yDet.appendChild(yb); el.appendChild(yDet);
+    }
+  }
+
+  let unsubs = [];
+  onAuthStateChanged(auth, (user) => {
+    unsubs.forEach(u => u()); unsubs = [];
+    if (!user) {
+      $('authStatus').textContent = 'Signed Out';
+      $('btnSignOut').style.display = 'none';
+      if (!shareId) { $('loginCard').style.display = 'block'; $('dash').style.display = 'none'; }
+      return;
+    }
+    $('authStatus').textContent = user.email || user.uid.slice(0,10);
+    $('btnSignOut').style.display = 'inline-block';
+    $('loginCard').style.display = 'none';
+    $('dash').style.display = 'block';
+
+    const uid = user.uid;
+    currentUid = uid;
+    const nfInt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+    const nowDt = new Date();
+    let calYear = nowDt.getFullYear(), calMonth = nowDt.getMonth(), selectedDayKey = toIsoDateKey(Date.now()), calAutoFocused = false;
+    let liveDoc = null, tripsCache = [], refCache = [], expCache = [], svcCache = [], cfgData = null, totData = null, perfList = [];
+
+    const renderDayPanel = (dayKey, dayTrips, dayRefs) => {
+      const box = $('calDayDetails');
+      const nodes = [];
+      const kmSum = dayTrips.reduce((a, t) => a + (t.distanceKm || 0), 0);
+      const lSum = dayTrips.reduce((a, t) => a + (t.fuelLiters || 0), 0);
+      const avg = kmSum > 0.1 && lSum > 0 ? `${(lSum / kmSum * 100).toFixed(2)} L/100` : '--';
+      const hdr = document.createElement('div');
+      hdr.innerHTML = `<b>${dayKey}</b> · ${dayTrips.length} trips · ${kmSum.toFixed(1)} km · ${lSum.toFixed(2)} L (${avg})` + (dayRefs.length ? ` · ⛽ ${dayRefs.length} refuel(s)` : '');
+      nodes.push(hdr);
+      for (const r of dayRefs) {
+        const div = document.createElement('div'); div.className = 'item';
+        div.textContent = `⛽ ${new Date(r.ts).toLocaleTimeString()} · +${(r.liters||0).toFixed(2)} L (${(r.totalCost||0).toFixed(2)} KM) @ ${nfInt.format(r.odometerKm||0)} km · ${r.station||'Station'}`;
+        nodes.push(div);
+      }
+      for (const t of dayTrips) {
+        const div = document.createElement('div'); div.className = 'item';
+        const l100 = (t.distanceKm||0) > 0.1 && (t.fuelLiters||0) > 0 ? `${((t.fuelLiters / t.distanceKm) * 100).toFixed(2)} L/100` : '--';
+        div.textContent = `🚗 ${new Date(t.startMs).toLocaleTimeString()} · ${(t.distanceKm||0).toFixed(2)} km · ${(t.fuelLiters||0).toFixed(2)} L (${l100}) · Max ${(t.maxSpeed||0).toFixed(0)} km/h`;
+        nodes.push(div);
+      }
+      if (!dayTrips.length && !dayRefs.length) {
+        const empty = document.createElement('div'); empty.style.color = 'var(--muted)'; empty.style.marginTop = '4px';
+        empty.textContent = 'No synced drives or refuels on this day.';
+        nodes.push(empty);
+      }
+      box.replaceChildren(...nodes);
+    };
+
+    const renderDriveCalendar = () => {
+      const monthStart = new Date(calYear, calMonth, 1);
+      const monthKey = `${calYear}-${String(calMonth + 1).padStart(2, '0')}`;
+      $('calTitle').textContent = `Driving Calendar · ${monthStart.toLocaleString('en-US', { month: 'long', year: 'numeric' })}`;
+      const byDayTrips = new Map(), byDayRefs = new Map();
+      for (const t of tripsCache) {
+        const k = toIsoDateKey(t.startMs);
+        if (!byDayTrips.has(k)) byDayTrips.set(k, []);
+        byDayTrips.get(k).push(t);
+      }
+      for (const r of refCache) {
+        const k = toIsoDateKey(r.ts);
+        if (!byDayRefs.has(k)) byDayRefs.set(k, []);
+        byDayRefs.get(k).push(r);
+      }
+      let monthKm = 0, monthL = 0, monthTrips = 0, maxDayKm = 1;
+      const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
+      for (let day = 1; day <= daysInMonth; day++) {
+        const k = `${monthKey}-${String(day).padStart(2, '0')}`;
+        const ts = byDayTrips.get(k) || [];
+        const dKm = ts.reduce((a, x) => a + (x.distanceKm || 0), 0);
+        const dL = ts.reduce((a, x) => a + (x.fuelLiters || 0), 0);
+        monthKm += dKm; monthL += dL; monthTrips += ts.length;
+        if (dKm > maxDayKm) maxDayKm = dKm;
+      }
+      const mAvg = monthKm > 0.1 && monthL > 0 ? ` · ${(monthL / monthKm * 100).toFixed(2)} L/100` : '';
+      $('calMonthSummary').textContent = `${monthKm.toFixed(1)} km · ${monthTrips} trips${mAvg}`;
+
+      const startPad = (monthStart.getDay() + 6) % 7;
+      const todayKey = toIsoDateKey(Date.now());
+      const cells = [];
+      for (let i = 0; i < startPad; i++) {
+        const pad = document.createElement('div'); pad.className = 'cal-pad'; pad.setAttribute('aria-hidden', 'true');
+        cells.push(pad);
+      }
+      for (let day = 1; day <= daysInMonth; day++) {
+        const k = `${monthKey}-${String(day).padStart(2, '0')}`;
+        const ts = byDayTrips.get(k) || [];
+        const rs = byDayRefs.get(k) || [];
+        const dKm = ts.reduce((a, x) => a + (x.distanceKm || 0), 0);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'cal-day' + (dKm > 0 ? '' : ' zero') + (k === todayKey ? ' is-today' : '');
+        btn.setAttribute('aria-pressed', String(k === selectedDayKey));
+        const alpha = dKm > 0 ? (0.12 + 0.34 * Math.min(1, dKm / maxDayKm)).toFixed(2) : '0.03';
+        btn.style.setProperty('--km-alpha', alpha);
+        const top = document.createElement('span'); top.className = 'dn';
+        const dayNum = document.createElement('span'); dayNum.textContent = String(day);
+        top.appendChild(dayNum);
+        if (rs.length) { const badge = document.createElement('span'); badge.textContent = '⛽'; top.appendChild(badge); }
+        const kmEl = document.createElement('span'); kmEl.className = 'dkm';
+        kmEl.textContent = dKm > 0 ? `${dKm >= 100 ? dKm.toFixed(0) : dKm.toFixed(1)} km` : '—';
+        btn.append(top, kmEl);
+        btn.addEventListener('click', () => {
+          selectedDayKey = k;
+          renderDriveCalendar();
+        });
+        cells.push(btn);
+      }
+      $('calGrid').replaceChildren(...cells);
+      renderDayPanel(selectedDayKey, byDayTrips.get(selectedDayKey) || [], byDayRefs.get(selectedDayKey) || []);
+    };
+
+    $('calPrev').onclick = () => { calMonth--; if (calMonth < 0) { calMonth = 11; calYear--; } renderDriveCalendar(); };
+    $('calNext').onclick = () => { calMonth++; if (calMonth > 11) { calMonth = 0; calYear++; } renderDriveCalendar(); };
+    $('calToday').onclick = () => {
+      const n = new Date(); calYear = n.getFullYear(); calMonth = n.getMonth(); selectedDayKey = toIsoDateKey(Date.now());
+      renderDriveCalendar();
+    };
+
+    const renderTopOverview = () => {
+      // 1. Best/Last logged odometer
+      let maxOdo = Math.max(liveDoc?.bestOdoKm || 0, totData?.runningOdoKm || 0, totData?.latestOdometerKm || 0);
+      let odoSource = liveDoc?.bestOdoKm > 0 ? 'Live Telemetry' : (totData?.latestOdometerKm > 0 ? 'Garage Log' : 'Trip History');
+      let odoTs = liveDoc?.updatedMs || totData?.updatedMs || 0;
+      for (const t of tripsCache) {
+        const eo = Math.max(t.endOdoKm || 0, t.startOdoKm || 0);
+        if (eo > maxOdo) { maxOdo = eo; odoSource = 'Last Trip'; odoTs = t.endMs || t.startMs || odoTs; }
+      }
+      for (const r of refCache) {
+        if ((r.odometerKm || 0) > maxOdo) { maxOdo = r.odometerKm; odoSource = 'Last Refuel'; odoTs = r.ts || odoTs; }
+      }
+      $('kOdoVal').textContent = maxOdo > 0 ? `${nfInt.format(Math.round(maxOdo))} km` : '-- km';
+      $('kOdoBadge').textContent = odoSource;
+      $('kOdoSub').textContent = odoTs ? `Last logged ${new Date(odoTs).toLocaleString()}` : 'Waiting for odometer sync...';
+
+      // 2. Fuel level or last logged refuel
+      const tankCap = cfgData?.tankCapacityL || liveDoc?.tankCapacityL || 70;
+      const liveLiters = liveDoc?.tankLitersRemaining;
+      const livePct = liveDoc?.obdFuelPct;
+      if (liveLiters > 0 || livePct >= 0) {
+        const pct = livePct >= 0 ? Math.min(100, Math.max(0, livePct)) : Math.min(100, Math.max(0, (liveLiters / tankCap) * 100));
+        const lit = liveLiters > 0 ? liveLiters : (pct / 100) * tankCap;
+        $('kFuelVal').textContent = `${lit.toFixed(1)} L`;
+        $('kFuelBadge').textContent = `${pct.toFixed(0)}% Live`;
+        $('kFuelBar').value = pct;
+        $('kFuelSub').textContent = `Tank ${tankCap} L` + (refCache[0] ? ` · Last fill +${(refCache[0].liters||0).toFixed(1)} L` : '');
+      } else if (refCache.length > 0) {
+        const lastRef = refCache[0];
+        const burnedSince = tripsCache.filter(t => (t.startMs || 0) > (lastRef.ts || 0)).reduce((a, t) => a + (t.fuelLiters || 0), 0);
+        const startLit = lastRef.fullTank ? tankCap : Math.min(tankCap, lastRef.liters || 0);
+        const estLeft = Math.max(0, startLit - burnedSince);
+        const estPct = Math.min(100, Math.max(0, (estLeft / tankCap) * 100));
+        $('kFuelVal').textContent = lastRef.fullTank ? `~${estLeft.toFixed(1)} L` : `+${(lastRef.liters||0).toFixed(1)} L`;
+        $('kFuelBadge').textContent = lastRef.fullTank ? `~${estPct.toFixed(0)}% Est` : 'Last Fill';
+        $('kFuelBar').value = estPct;
+        $('kFuelSub').textContent = `${toIsoDateKey(lastRef.ts)} @ ${nfInt.format(Math.round(lastRef.odometerKm || 0))} km · Used ${burnedSince.toFixed(1)} L since`;
+      } else {
+        $('kFuelVal').textContent = '-- L';
+        $('kFuelBadge').textContent = 'No Fill';
+        $('kFuelBar').value = 0;
+        $('kFuelSub').textContent = `Tank capacity ${tankCap} L`;
+      }
+
+      // 3. Total distance tracked
+      const sumTripKm = tripsCache.reduce((a, t) => a + (t.distanceKm || 0), 0);
+      const sumTripL = tripsCache.reduce((a, t) => a + (t.fuelLiters || 0), 0);
+      const sumDriveSec = tripsCache.reduce((a, t) => a + (t.driveSec || t.durationSec || 0), 0);
+      const sumIdleSec = tripsCache.reduce((a, t) => a + (t.idleSec || 0), 0);
+      const totDist = Math.max(totData?.trackDistanceKm || 0, liveDoc?.totalDistanceKm || 0, sumTripKm);
+      const totTrips = Math.max(totData?.trackTrips || 0, liveDoc?.totalTrips || 0, tripsCache.length);
+      const drvSec = Math.max(totData?.trackDriveSec || 0, liveDoc?.totalDriveSec || 0, sumDriveSec);
+      const idlSec = Math.max(totData?.trackIdleSec || 0, liveDoc?.totalIdleSec || 0, sumIdleSec);
+      const sinceTs = totData?.trackFirstTs || (tripsCache.length ? tripsCache[tripsCache.length - 1].startMs : 0);
+      $('kDistVal').textContent = `${totDist.toFixed(1)} km`;
+      $('kDistBadge').textContent = `${totTrips} trips`;
+      $('kDistSub').textContent = `${sinceTs ? 'Since ' + toIsoDateKey(sinceTs) + ' · ' : ''}Drive ${fmtDur(drvSec)} / Idle ${fmtDur(idlSec)}`;
+
+      // 4. Average fuel L/100km & km/L
+      const totFuelBurned = Math.max(totData?.trackFuelLiters || 0, liveDoc?.totalFuelLiters || 0, sumTripL);
+      const ecuAvg = totData?.trackAvgL100 > 0 ? totData.trackAvgL100 : (totDist > 0.1 && totFuelBurned > 0 ? (totFuelBurned / totDist) * 100 : 0);
+      const realAvg = totData?.avgL100 > 0 ? totData.avgL100 : 0;
+      const primaryAvg = realAvg > 0 ? realAvg : ecuAvg;
+      $('kEcoVal').textContent = primaryAvg > 0 ? `${primaryAvg.toFixed(2)} L/100` : '-- L/100';
+      $('kEcoBadge').textContent = primaryAvg > 0 ? `${(100 / primaryAvg).toFixed(1)} km/L` : '-- km/L';
+      $('kEcoSub').textContent = realAvg > 0 && ecuAvg > 0
+        ? `Real fill-ups ${realAvg.toFixed(2)} · ECU ${ecuAvg.toFixed(2)} L/100 (${totFuelBurned.toFixed(1)} L)`
+        : `Total fuel tracked: ${totFuelBurned.toFixed(1)} L`;
+
+      // 5. Spend & Service / Battery
+      const sym = cfgData?.currencySymbol || 'KM';
+      const fuelCost = totData?.totalFuelCost || refCache.reduce((a, r) => a + (r.totalCost || 0), 0);
+      const svcCost = totData?.totalServiceCost || expCache.reduce((a, e) => a + (e.cost || 0), 0);
+      $('kCostVal').textContent = `${(fuelCost + svcCost).toFixed(2)} ${sym}`;
+      const vStr = liveDoc?.volt > 0 ? `${liveDoc.volt.toFixed(1)}V` : '';
+      const bem = (liveDoc?.bemSohPct >= 0 ? liveDoc.bemSohPct : (totData?.bemSohPct >= 0 ? totData.bemSohPct : -1));
+      $('kCostBadge').textContent = bem >= 0 ? `BEM ${bem}%` : (vStr || 'OK');
+      let nextDueText = `Fuel ${fuelCost.toFixed(0)} + Svc ${svcCost.toFixed(0)} ${sym}`;
+      if (svcCache.length && maxOdo > 0) {
+        const due = svcCache.filter(s => (s.nextDueKm || 0) > 0).sort((a, b) => (a.nextDueKm - maxOdo) - (b.nextDueKm - maxOdo))[0];
+        if (due) nextDueText = `Next: ${due.title} in ${nfInt.format(Math.round(due.nextDueKm - maxOdo))} km`;
+      }
+      $('kCostSub').textContent = nextDueText;
+
+      // Auto-focus latest active month once if current month has 0 trips
+      if (!calAutoFocused && tripsCache.length > 0) {
+        calAutoFocused = true;
+        const curPrefix = `${calYear}-${String(calMonth + 1).padStart(2, '0')}`;
+        const hasCur = tripsCache.some(t => toIsoDateKey(t.startMs).startsWith(curPrefix));
+        if (!hasCur && tripsCache[0].startMs) {
+          const latestKey = toIsoDateKey(tripsCache[0].startMs);
+          const [ly, lm] = latestKey.split('-').map(Number);
+          calYear = ly; calMonth = lm - 1; selectedDayKey = latestKey;
+        }
+      }
+      renderDriveCalendar();
+    };
+
+    unsubs.push(onSnapshot(doc(db, 'users', uid, 'telemetry', 'live'), (snap) => {
+      if (!snap.exists()) return;
+      const d = snap.data();
+      liveDoc = d;
+      renderTopOverview();
+      $('sSpeed').textContent = `${(d.speed||0).toFixed(0)} km/h · ${d.shiftHint||'P'}`;
+      $('sTemps').textContent = `${(d.coolantC>-100?d.coolantC.toFixed(0):'--')}°C / ${(d.obdOilTempC>-100?d.obdOilTempC.toFixed(0):'--')}°C`;
+      $('sVoltOdo').textContent = `${(d.volt||0).toFixed(1)} V (${d.bemSohPct>=0?d.bemSohPct+'% BEM':'--'}) · ${(d.bestOdoKm||0).toFixed(0)} km`;
+      $('sDoors').textContent = (d.doorMask ? 'DOOR OPEN' : 'Closed') + (d.valetActive ? ` · 🔑 VALET (${d.valetAlerts||0})` : '') + (d.hazardAlert ? ` · ${d.hazardAlert}` : '');
+      $('sUdsDpf').textContent = (d.dpfSootMassG >= 0 ? `${d.dpfSootMassG.toFixed(1)}g` : '--') + ' · Ash ' + (d.dpfOilAshL >= 0 ? `${d.dpfOilAshL.toFixed(3)}L` : '--');
+      $('sDsgInj').textContent = `${d.dsgHealthSummary||'--'} · ${d.injBalanceStatus||'--'}`;
+      $('sGlowVnt').textContent = `${d.glowHealthSummary||'--'} · ${d.vntStatus||'--'}`;
+      $('sChassis').textContent = `${d.tpmsStatus||'--'} · ${d.brakeDragStatus||'--'} · ${d.egrSwirlStatus||'--'}`;
+      const km = d.totalDistanceKm || 0, fl = d.totalFuelLiters || 0;
+      const ds = d.totalDriveSec || 0, is = d.totalIdleSec || 0;
+      $('sTotEcon').textContent = `${d.activeDriverName||'Default'} (${d.currentCountry||'--'}) · ${km.toFixed(0)} km · ${(km>0.1&&fl>0?(fl/km*100).toFixed(2)+' L/100':'--')}`;
+      ensureMap('map', d.lat, d.lon, d.parkedLat, d.parkedLon);
+    }));
+
+    let routeLayer = L.layerGroup(), showHeat = true, allRoutes = [];
+    window.toggleHeatmap = () => { showHeat = !showHeat; renderHeatmap(); };
+    function distKm(lat1, lon1, lat2, lon2) {
+      const R = 6371, dLat = (lat2 - lat1) * Math.PI / 180, dLon = (lon2 - lon1) * Math.PI / 180;
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+    function cleanRouteSegments(raw) {
+      const valid = raw.filter(p => Array.isArray(p) && Number.isFinite(p[1]) && Number.isFinite(p[2]) && Math.abs(p[1]) <= 90 && Math.abs(p[2]) <= 180 && (Math.abs(p[1]) > 0.0001 || Math.abs(p[2]) > 0.0001));
+      const kept = [];
+      for (let i = 0; i < valid.length; i++) {
+        const p = valid[i];
+        if (!kept.length) {
+          if (valid.length >= 3) {
+            const dt0 = Math.max(0.5, ((valid[1][0] || 0) - (p[0] || 0)) / 1000);
+            const dt1 = Math.max(0.5, ((valid[2][0] || 0) - (valid[1][0] || 0)) / 1000);
+            if (distKm(p[1], p[2], valid[1][1], valid[1][2]) > Math.max(0.35, dt0 * 0.075)
+                && distKm(valid[1][1], valid[1][2], valid[2][1], valid[2][2]) <= Math.max(0.35, dt1 * 0.075)) continue;
+          }
+          kept.push(p); continue;
+        }
+        const prev = kept[kept.length - 1];
+        const dtS = p[0] && prev[0] ? Math.max(0.5, (p[0] - prev[0]) / 1000) : 2;
+        if (distKm(prev[1], prev[2], p[1], p[2]) > Math.max(0.35, dtS * 0.075)) continue;
+        kept.push(p);
+      }
+      const segs = []; let cur = [];
+      for (const p of kept) {
+        if (cur.length && distKm(cur[cur.length - 1][1], cur[cur.length - 1][2], p[1], p[2]) > 2.5) {
+          if (cur.length > 1) segs.push(cur);
+          cur = [p];
+        } else {
+          cur.push(p);
+        }
+      }
+      if (cur.length > 1) segs.push(cur);
+      return segs;
+    }
+    function renderHeatmap() {
+      if (!map) return;
+      if (!map.hasLayer(routeLayer)) routeLayer.addTo(map);
+      routeLayer.clearLayers();
+      if (!showHeat) return;
+      for (const rt of allRoutes) {
+        try {
+          const pts = JSON.parse(rt.pointsJson || '[]');
+          for (const seg of cleanRouteSegments(pts)) {
+            L.polyline(seg.map(p => [p[1], p[2]]), { color: '#38bdf8', weight: 3, opacity: 0.45 }).addTo(routeLayer);
+          }
+        } catch(_) {}
+      }
+    }
+    window.exportAllGpx = () => {
+      if (!allRoutes.length) return alert('No synced routes yet.');
+      let gpx = '<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1" creator="PassatB7 Cloud"><trk><name>Passat B7 Routes</name>';
+      for (const rt of allRoutes) {
+        try {
+          const pts = JSON.parse(rt.pointsJson || '[]');
+          for (const seg of cleanRouteSegments(pts)) {
+            gpx += '<trkseg>';
+            for (const p of seg) gpx += `<trkpt lat="${p[1]}" lon="${p[2]}"><time>${new Date(p[0]).toISOString()}</time></trkpt>`;
+            gpx += '</trkseg>';
+          }
+        } catch(_) {}
+      }
+      gpx += '</trk></gpx>';
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([gpx], { type: 'application/gpx+xml' }));
+      a.download = 'PassatB7_Routes.gpx';
+      a.click();
+    };
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'trip_routes'), limit(60)), (qs) => {
+      allRoutes = qs.docs.map(d => d.data());
+      renderHeatmap();
+    }));
+
+    let threeInit = false, scene = null, carGroup = null, gltfLoaderCtor = null;
+    async function initThreeShowroom() {
+      if (threeInit) return;
+      threeInit = true;
+      const el = $('threeBox');
+      try {
+        const [THREE, { OrbitControls }, { GLTFLoader }] = await Promise.all([
+          import("three"),
+          import("three/addons/controls/OrbitControls.js"),
+          import("three/addons/loaders/GLTFLoader.js"),
+        ]);
+        gltfLoaderCtor = GLTFLoader;
+        scene = new THREE.Scene();
+        const cam = new THREE.PerspectiveCamera(42, Math.max(el.clientWidth, 300) / 260, 0.1, 100);
+        cam.position.set(4.1, 1.8, 4.4);
+        const ren = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        ren.setSize(Math.max(el.clientWidth, 300), 260);
+        el.replaceChildren(ren.domElement);
+        const ctrl = new OrbitControls(cam, ren.domElement);
+        ctrl.enableDamping = true; ctrl.autoRotate = true; ctrl.autoRotateSpeed = 1.2;
+        scene.add(new THREE.HemisphereLight(0xdbeafe, 0x0f172a, 1.6));
+        const dl = new THREE.DirectionalLight(0xffffff, 2.2); dl.position.set(5, 8, 5); scene.add(dl);
+        carGroup = new THREE.Group();
+        const bodyMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.85, roughness: 0.22 });
+        const glassMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, metalness: 0.4, roughness: 0.1, transparent: true, opacity: 0.45 });
+        const base = new THREE.Mesh(new THREE.BoxGeometry(4.76, 0.55, 1.82), bodyMat); base.position.y = 0.52; carGroup.add(base);
+        const cabin = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.52, 1.48), glassMat); cabin.position.set(-0.15, 1.02, 0); carGroup.add(cabin);
+        for (const [wx, wz] of [[-1.45, 0.88], [1.45, 0.88], [-1.45, -0.88], [1.45, -0.88]]) {
+          const w = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.24, 24), new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.35 }));
+          w.rotation.x = Math.PI / 2; w.position.set(wx, 0.34, wz); carGroup.add(w);
+        }
+        scene.add(carGroup);
+        (function anim(){ requestAnimationFrame(anim); ctrl.update(); ren.render(scene, cam); })();
+      } catch (err) {
+        el.textContent = '3D viewer unavailable in this browser.';
+        console.warn('3D viewer init skipped:', err);
+      }
+    }
+    initThreeShowroom();
+    const sel = $('modelSelect');
+    sel.innerHTML = '<option value="builtin">Passat B7 Sedan (3D Built-In)</option>';
+    sel.onchange = () => {
+      if (sel.value === 'builtin' || !gltfLoaderCtor || !scene) return;
+      new gltfLoaderCtor().load(sel.value, (gltf) => {
+        if (carGroup) carGroup.visible = false;
+        scene.add(gltf.scene);
+      });
+    };
+
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'commands'), orderBy('createdMs', 'desc'), limit(8)), (qs) => {
+      const arr = qs.docs.map(d => d.data());
+      $('cmdFeed').innerHTML = arr.length ? arr.map(c => `<div class='item'><b>${c.action}</b> [${c.status}] · ${new Date(c.createdMs).toLocaleTimeString()} ${c.result ? '— ' + c.result : ''}</div>`).join('') : 'No recent cloud commands.';
+    }));
+
+    let tireDoc = null, docsDoc = null, profDoc = null;
+    const renderProfAll = () => {
+      const p = profDoc || {};
+      const tr = tireDoc ? `<br/>🛞 Tires (${tireDoc.activeSet||'Summer'}): Summer ${(tireDoc.summerKm||0).toFixed(0)} km / Winter ${(tireDoc.winterKm||0).toFixed(0)} km` : '';
+      const dc = docsDoc ? `<br/>🪪 Reg: <b>${docsDoc.regExpiry||'--'}</b> · Green Card: <b>${docsDoc.greenCardExpiry||'--'}</b> ${docsDoc.vignetteExpiry ? ('· Vignette: '+docsDoc.vignetteExpiry) : ''}` : '';
+      $('profBox').innerHTML = `<b>${p.makeModel||'VW Passat B7'}</b> (${p.year||'2013'})<br/>
+        Plate: <b>${p.plate||'--'}</b> | VIN: <b>${p.vin||'--'}</b><br/>
+        Engine: ${p.engineCode||'--'}<br/>
+        Purchased: <b>${p.purchaseDate||'--'}</b> · <b>${p.purchasePrice||0} KM</b> @ ${(p.purchaseOdoKm||0)} km<br/>
+        Where Bought: <b>${p.purchasePlace||'--'}</b>${tr}${dc}`;
+    };
+    unsubs.push(onSnapshot(doc(db, 'users', uid, 'profile', 'tires'), (snap) => { tireDoc = snap.exists()?snap.data():null; renderProfAll(); }));
+    unsubs.push(onSnapshot(doc(db, 'users', uid, 'profile', 'docs'), (snap) => { docsDoc = snap.exists()?snap.data():null; renderProfAll(); }));
+
+    unsubs.push(onSnapshot(doc(db, 'users', uid, 'profile', 'vehicle'), (snap) => {
+      profDoc = snap.exists() ? snap.data() : {};
+      renderProfAll();
+    }));
+
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'trips'), orderBy('startMs', 'desc'), limit(400)), (qs) => {
+      tripsCache = qs.docs.map(d => d.data());
+      renderGrouped($('tripsTree'), tripsCache, 'startMs', 'trips');
+      renderTopOverview();
+    }));
+
+    const mergeGar = () => {
+      const all = [...refCache.map(x=>({...x,_kind:'refuel'})), ...expCache.map(x=>({...x,_kind:'expense'}))].sort((a,b)=>(b.ts||0)-(a.ts||0));
+      renderGrouped($('garageTree'), all, 'ts', 'garage');
+      renderTopOverview();
+    };
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'refuels'), orderBy('ts', 'desc'), limit(250)), (qs) => { refCache = qs.docs.map(d=>d.data()); mergeGar(); }));
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'expenses'), orderBy('ts', 'desc'), limit(250)), (qs) => { expCache = qs.docs.map(d=>d.data()); mergeGar(); }));
+
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'media_index'), orderBy('updatedMs', 'desc'), limit(30)), (qs) => {
+      const gal = $('gallery');
+      const items = qs.docs.map(d=>d.data());
+      for (const m of items) {
+        if (!m.downloadUrl) continue;
+        if (String(m.name||'').endsWith('.glb')) {
+          if (!sel.querySelector(`option[value="${m.downloadUrl}"]`)) {
+            const o = document.createElement('option'); o.value = m.downloadUrl; o.textContent = m.name; sel.appendChild(o);
+          }
+          continue;
+        }
+        if (String(m.name||'').endsWith('.ts')) {
+          if (gal.querySelector(`[data-mid="${m.name}"]`)) continue;
+          const div = document.createElement('div'); div.className = 'thumb'; div.setAttribute('data-mid', m.name);
+          div.innerHTML = `<a href="${m.downloadUrl}" target="_blank" style="color:#fca5a5;font-weight:700">🎬 ${m.slot||'Incident Clip'}</a><small>${m.name}</small>`;
+          gal.appendChild(div);
+          continue;
+        }
+        if (String(m.name||'').endsWith('.obj') || String(m.name||'').endsWith('.stl')) continue;
+        if (gal.querySelector(`[data-mid="${m.name}"]`)) continue;
+        const div = document.createElement('div'); div.className = 'thumb'; div.setAttribute('data-mid', m.name);
+        div.innerHTML = `<a href="${m.downloadUrl}" target="_blank"><img src="${m.downloadUrl}"/></a><small>${m.slot||m.name}</small>`;
+        gal.appendChild(div);
+      }
+    }));
+
+    let dtcList = [], dpfList = [];
+    const renderDiag = () => {
+      const html = [];
+      if (dpfList.length) html.push('<b>DPF Regens</b>' + dpfList.map(r => `<div class='item'>${new Date(r.startMs).toLocaleString()} · <b>${r.status}</b> · ${(r.distanceKm||0).toFixed(1)} km · Peak ${r.peakTempC>-40?(r.peakTempC.toFixed(0)+'°C'):'--'}</div>`).join(''));
+      if (dtcList.length) html.push('<br/><b>DTC Fault Log</b>' + dtcList.map(d => `<div class='item'>${new Date(d.ts).toLocaleString()} · <b>${d.code}</b> [${d.status}] @ ${(d.odometerKm||0).toFixed(0)} km<br/><small>${d.desc||''} ${d.freezeFrame||''}</small></div>`).join(''));
+      $('diagBox').innerHTML = html.length ? html.join('') : '<small style="color:var(--muted)">No DTCs or DPF regens synced yet.</small>';
+    };
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'dtc_history'), orderBy('ts', 'desc'), limit(40)), (qs) => { dtcList = qs.docs.map(d=>d.data()); renderDiag(); }));
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'dpf_regens'), orderBy('startMs', 'desc'), limit(25)), (qs) => { dpfList = qs.docs.map(d=>d.data()); renderDiag(); }));
+
+    const renderPerfSet = () => {
+      const parts = [];
+      if (cfgData) parts.push(`<div class='item'><b>Settings:</b> ${cfgData.currencyCode||'BAM'} (${cfgData.currencySymbol||'KM'}) · Fuel ${cfgData.fuelPrice||2.45} · Tank ${cfgData.tankCapacityL||70}L · Cal ×${(cfgData.fuelCalFactor||1).toFixed(3)} · GALA ${cfgData.galaEnabled?'ON':'OFF'}</div>`);
+      if (totData) {
+        parts.push(`<div class='item'><b>Records:</b> 0-100: ${totData.best0100>0?totData.best0100.toFixed(2)+'s':'--'} · 80-120: ${totData.best80120>0?totData.best80120.toFixed(2)+'s':'--'} · 1/4mi: ${totData.bestQtr>0?totData.bestQtr.toFixed(2)+'s':'--'} · DPF Regens: ${totData.dpfRegenCount||0} · BEM: ${totData.bemSohPct>=0?totData.bemSohPct+'%':'--'}</div>`);
+        try {
+          const stArr = totData.stationStatsJson ? JSON.parse(totData.stationStatsJson) : [];
+          const tgObj = totData.tagTotalsJson ? JSON.parse(totData.tagTotalsJson) : {};
+          let sbHtml = stArr.length ? '<b>Fuel Stations:</b> ' + stArr.map(s => `${s.station} (${s.fills}x · ${(s.avgPricePerL||0).toFixed(3)}/L · ${s.avgL100>0?s.avgL100.toFixed(2)+'L/100':'--'})`).join(' | ') : '';
+          const tgKeys = Object.keys(tgObj);
+          if (tgKeys.length) sbHtml += (sbHtml ? '<br/>' : '') + '<b>Trip Tags:</b> ' + tgKeys.map(k => `${k}: ${tgObj[k].km.toFixed(0)} km`).join(' | ');
+          $('stationsBox').innerHTML = sbHtml;
+        } catch(_) {}
+      }
+      if (perfList.length) parts.push(perfList.map(p => `<div class='item'>🏁 <b>${p.type}</b>: ${(p.timeSec||0).toFixed(2)} (${p.meta||''})</div>`).join(''));
+      $('perfSetBox').innerHTML = parts.length ? parts.join('') : '<small style="color:var(--muted)">No settings or perf runs synced yet.</small>';
+    };
+    unsubs.push(onSnapshot(doc(db, 'users', uid, 'settings', 'car_config'), (s) => { cfgData = s.exists()?s.data():null; renderPerfSet(); renderTopOverview(); }));
+    unsubs.push(onSnapshot(doc(db, 'users', uid, 'summary', 'totals'), (s) => { totData = s.exists()?s.data():null; renderPerfSet(); renderTopOverview(); }));
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'perf_runs'), orderBy('ts', 'desc'), limit(20)), (qs) => { perfList = qs.docs.map(d=>d.data()); renderPerfSet(); }));
+
+    unsubs.push(onSnapshot(collection(db, 'users', uid, 'service_items'), (qs) => {
+      svcCache = qs.docs.map(d=>d.data());
+      $('svcBox').innerHTML = svcCache.length ? svcCache.map(s => `<div class='item'><b>${s.title}</b> · Every ${(s.intervalKm||0).toFixed(0)} km · Next due: ${(s.nextDueKm||0).toFixed(0)} km ${s.dueDate||''}</div>`).join('') : '<small style="color:var(--muted)">No service items synced yet.</small>';
+      renderTopOverview();
+    }));
+
+    renderTopOverview();
+
+    let evLogs = [], crLogs = [];
+    const renderLogs = () => {
+      const parts = [];
+      if (crLogs.length) parts.push('<b>Crash Reports</b>' + crLogs.map(c => `<div class='item' style='border-color:#7f1d1d'>⚠ ${new Date(c.ts).toLocaleString()} [${c.device}] ${c.message}</div>`).join(''));
+      if (evLogs.length) parts.push(evLogs.map(l => `<div class='item'>${new Date(l.ts).toLocaleString()} [${l.level}/${l.tag}] ${l.msg}</div>`).join(''));
+      $('logsBox').innerHTML = parts.length ? parts.join('') : '<small style="color:var(--muted)">No event logs synced yet.</small>';
+    };
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'event_logs'), orderBy('ts', 'desc'), limit(60)), (qs) => { evLogs = qs.docs.map(d=>d.data()); renderLogs(); }));
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'crash_logs'), orderBy('ts', 'desc'), limit(15)), (qs) => { crLogs = qs.docs.map(d=>d.data()); renderLogs(); }));
+  });
+</script>
+</body>
+</html>

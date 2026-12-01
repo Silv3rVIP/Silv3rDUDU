@@ -1,0 +1,21 @@
+{
+  "conditions": [],
+  "parameters": {
+    "latest_release_tag": {
+      "defaultValue": { "value": "v3.1-mod-update" },
+      "description": "GitHub release tag used for OTA updates"
+    },
+    "fuel_price_bam_default": {
+      "defaultValue": { "value": "2.45" },
+      "description": "Default Diesel fuel price in BAM (KM)"
+    },
+    "telemetry_cloud_interval_sec": {
+      "defaultValue": { "value": "15" },
+      "description": "Headunit live Firestore telemetry upload interval when driving"
+    },
+    "web_dashboard_url": {
+      "defaultValue": { "value": "https://passatb7-car-cloud.web.app" },
+      "description": "Firebase Hosting live dashboard URL"
+    }
+  }
+}

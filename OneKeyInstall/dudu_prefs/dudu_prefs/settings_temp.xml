@@ -1,0 +1,30 @@
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <boolean name="ZDATA_SKIN_MAKE" value="false" />
+    <boolean name="ZDATA_UI_ADJUST_ERROR" value="false" />
+    <boolean name="ZDATA_FORCE_NORMAL_NAVI_SELECTED_CLASS" value="true" />
+    <boolean name="ZDATA_OPEN_KEY_DEBUG" value="false" />
+    <boolean name="ZDATA_MUSIC_ITEM_EXPAND" value="false" />
+    <string name="ZDATA_HLD2_DEVICE2">2843974172541267</string>
+    <boolean name="ZDATA_FRIST_LOAD_PAPER" value="false" />
+    <long name="ZDATA_DUDU_INSTALL_TIME" value="1793736910309" />
+    <boolean name="ZDATA_LAUNCHER_SHOW_STATE" value="true" />
+    <int name="ZDATA_LAST_SELECT_REGION" value="100" />
+    <boolean name="ZDATA_LS_UI_ADJUST" value="false" />
+    <string name="ZDATA_HLD2_DEVICE">Hw5SkpHkHRhvAjPYl+ip1xOIrGSY2kiGOIY1OPuzwHPwJUt3vqAaelBAB9t3tc46Ma+2U0rGFZfxgpqVDkcuH5LyrbK4PxXHZ7yxEGkNJ6BylwNFosgxPLe2jzmkTdKB</string>
+    <int name="ZDATA_PIP_SAME_SCREEN_WIDTH" value="485" />
+    <long name="ZDATA_LAST_RESTART_TIME" value="1793743983634" />
+    <boolean name="ZDATA_DEV_USE_DUDU_LOCATION" value="false" />
+    <boolean name="ZDATA_MINIM_MUSIC_LAST_IS_LRC" value="true" />
+    <string name="ZDATA_PAPER_LAST_PATH_NIGHT">/data/user/0/com.dudu.autoui/cache/paper/C446BD66D3CCC745E90F08AE2EE59497.png</string>
+    <boolean name="ZDATA_USER_AGREES_AGREEMENT" value="true" />
+    <long name="ZDATA_READ_CONFIG_TIME" value="1793736912637" />
+    <float name="ZDATA_DPIP_MARK" value="381.0" />
+    <boolean name="ZDATA_NORMAL_NAVI_SELECTED_CLASS" value="true" />
+    <boolean name="ZDATA_USE_OVERSEAS_SERVER" value="true" />
+    <boolean name="ZDATA_MINIM_MUSIC_LAST_IS_LIST" value="false" />
+    <boolean name="ZDATA_CHANNEL_TEST_RES" value="true" />
+    <string name="ZDATA_LRC_URL">https://music-info.dudu-lucky.com</string>
+    <string name="ZDATA_RECENT_APPS">|com.ivicar.avm||com.nwd.n.remote||com.dudu.setting||io.github.huskydg.magisk||com.llsl.viper4android||com.nwd.audioset|</string>
+    <string name="SDATA_DUDU_DEV_CLAZZ"></string>
+</map>

@@ -1,0 +1,4851 @@
+package com.passatb7.callersync;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.webkit.WebView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.io.File;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * VW Passat B7 (2.0 TDI 130kW DSG) - Phone Assistant
+ * 5 Tabs: Cockpit (DSG Gear Ratio + Fuel Economy + Trips + OBD/CAN),
+ * Map & Trips, 360 Cam (MJPEG/RTSP + Bluetooth live preview),
+ * Garage (Refuel Log, L/100km Chart, Services & Expenses), and Sync & Notification Bubbles.
+ */
+public class MainActivity extends Activity {
+    private static final int BG_PAGE = 0xFF070B12;
+    private static final int BG_CARD = 0xFF111827;
+    private static final int STROKE_CARD = 0xFF1F2D42;
+    private static final int ACCENT_BLUE = 0xFF2563EB;
+    private static final int ACCENT_CYAN = 0xFF38BDF8;
+    private static final int ACCENT_GREEN = 0xFF10B981;
+    private static final int ACCENT_AMBER = 0xFFF59E0B;
+    private static final int TEXT_MUTED = 0xFF94A3B8;
+
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private int currentTab = 0;
+    private boolean polling = true;
+    private String activeCamView = "quad";
+
+    private TextView tvHeaderConn, tvHeaderVolt;
+    private View[] tabPages = new View[5];
+    private Button[] navBtns = new Button[5];
+
+    // Cockpit
+    private SpeedGaugeView speedGauge;
+    private TextView tvDsgRatio, tvShiftAdvisor, tvTripKm, tvMaxSpd, tvAvgSpd, tvDuration;
+    private TextView tvLiveFuel, tvTripFuel, tvVoltCard, tvCoolantCard, tvOutTempCard, tvTotalKmCard;
+    private static final int REQ_RECEIPT_PHOTO = 301;
+    private static final int REQ_BACKUP_RESTORE = 302;
+    private static final int REQ_HISTORY_IMPORT = 303;
+    private static final int REQ_CAR_PHOTO_UPLOAD = 304;
+    private static final int REQ_CAR_3D_MODEL = 305;
+
+    private TextView tvFuelRangeCard, tvDoorsCard, tvObdDetails, tvNowPlaying;
+    private TextView tvOilRailCard, tvDpfSummary, tvDpfDetails, tvDtcDetails, tvDriveIdleCard;
+    private TextView tvTdiCoachCard, tvPerfCard;
+    private String pendingReceiptPath = "";
+    private TextView tvPendingReceiptLbl;
+    private OscilloscopeView liveScopeView;
+    private String curSym = "KM";
+    private double curFuelPrice = 2.45;
+    private double curFuelCal = 1.00;
+    private boolean curGalaOn = true;
+    private int curSpeedLimKmh = 0;
+    private boolean lastObdState = false, lastHudState = false, lastTtsState = true;
+    private Button btnObdToggle, btnHudToggle, btnTtsToggle, btnCamToggle, btnCamSentry;
+    private TextView tvFuelCalBanner;
+    private double lastSuggestedFuelCal = 1.0;
+
+    // Map & Trips
+    private WebView mapWeb;
+    private TextView tvMapCoords, tvReplayHud, tvTripsHeader;
+    private LinearLayout tripsContainer, replayBar;
+    private boolean otaCheckedThisRun = false;
+    private Button btnPlayPause, btnPlaySpeed;
+    private SeekBar seekReplay;
+    private int replayMult = 2;
+    private boolean userSeeking = false;
+    private JSONObject activeLoadedTrip;
+    private double lastParkedLat = 0.0, lastParkedLon = 0.0, lastCarLat = 0.0, lastCarLon = 0.0;
+
+    // 360 Cam
+    private MjpegStreamView mjpegView;
+    private TextView tvCamStatus, tvRtspUrl, tvLastParkMeta;
+    private ImageView ivLastParkSnap;
+    private LinearLayout dvrListContainer;
+
+    // Garage (Fuel, Tracking Totals, History & 3D Showroom)
+    private TextView tvGarAvgL100, tvGarCost100, tvGarFuelTot, tvGarSvcTot, tvGarOdo, tvGarNextSvc;
+    private TextView tvGarTrackDist, tvGarTrackTime, tvGarTrackFuel, tvGarTrackEcon;
+    private TextView tvVehicleProfileCard, tvCarGalleryStatus, tvTiresDocsCard;
+    private Button btnValetToggle;
+    private WebView car3dWeb;
+    private FuelChartView fuelChart;
+    private LinearLayout garageListContainer, carPhotosRow, syncLogsContainer;
+    private double latestOdometerKm = 0.0;
+    private int lastDoorMask = -1;
+    private String pendingPhotoSlot = "custom";
+    private final java.util.Set<String> expandedGroups = new java.util.HashSet<>();
+    private JSONArray lastTripsArr = new JSONArray();
+    private JSONObject lastGarageObj = null;
+
+    // Sync & Bubbles & 4G Cloud Relay & Firebase Cloud
+    private EditText etHostIp, etRelayKey, etRelayBroker;
+    private Button btnTransportMode, btnNotifFwd, btnSentryToggle;
+    private TextView tvSyncStatus, tvSyncedLogs, tvRelayStatus, tvFirebaseStatus;
+    private PhoneCacheDb cacheDb;
+    private volatile boolean wasConnected = false;
+    private volatile boolean syncingNow = false;
+    private volatile long lastSyncTryMs = 0L;
+    private volatile long lastAutoDiscoverMs = 0L;
+
+    private final SimpleDateFormat dfShort = new SimpleDateFormat("dd MMM HH:mm", Locale.getDefault());
+    private final SimpleDateFormat dfDate = new SimpleDateFormat("dd MMM yyyy", Locale.getDefault());
+
+    private final Runnable pollTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!polling) return;
+            fetchLiveAsync();
+            long delay = AssistantApiClient.sUsingBluetooth ? 1500L : (currentTab <= 1 ? 1000L : 2500L);
+            handler.postDelayed(this, delay);
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        FirebaseCloudClient.installCrashHandler(this, "phone", com.passatb7.BuildStamp.BUILD_DATE);
+        CloudAlertJobService.schedule(this);
+        cacheDb = new PhoneCacheDb(this);
+        buildShellUi();
+        autoDetectHeadunitBt();
+        restoreCachedOfflineState();
+        initRelayClient();
+        if (!handleShareNavIntent(getIntent())) {
+            int initTab = getIntent() != null ? getIntent().getIntExtra("extra_tab", 0) : 0;
+            switchTab(Math.max(0, Math.min(4, initTab)));
+        }
+        handler.postDelayed(new Runnable() {
+            @Override public void run() { maybeCheckOtaOnStart(); }
+        }, 2500L);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (!handleShareNavIntent(intent) && intent != null && intent.hasExtra("extra_tab")) {
+            switchTab(Math.max(0, Math.min(4, intent.getIntExtra("extra_tab", 0))));
+        }
+    }
+
+    private boolean handleShareNavIntent(Intent i) {
+        if (i == null) return false;
+        String act = i.getAction();
+        String raw = "";
+        if (Intent.ACTION_SEND.equals(act)) {
+            raw = i.getStringExtra(Intent.EXTRA_TEXT);
+        } else if (Intent.ACTION_VIEW.equals(act) && i.getData() != null) {
+            raw = i.getData().toString();
+        }
+        if (TextUtils.isEmpty(raw)) return false;
+
+        double lat = 0.0, lon = 0.0;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("([-+]?\\d{1,2}\\.\\d{4,})[,\\s]+([-+]?\\d{1,3}\\.\\d{4,})").matcher(raw);
+        if (m.find()) {
+            try {
+                lat = Double.parseDouble(m.group(1));
+                lon = Double.parseDouble(m.group(2));
+            } catch (Throwable ignored) {}
+        }
+        final double fLat = lat, fLon = lon;
+        final String label = raw.length() > 140 ? raw.substring(0, 140) : raw;
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        Toast.makeText(this, "Pushing navigation destination to Passat B7...", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    JSONObject p = new JSONObject();
+                    p.put("lat", fLat);
+                    p.put("lon", fLon);
+                    p.put("label", label);
+                    final JSONObject res = AssistantApiClient.postJson(MainActivity.this, host, "/api/nav/push", p);
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            Toast.makeText(MainActivity.this,
+                                    (res != null && res.optBoolean("ok")) ? "Navigation started on K4811!" : "Queued/Sent to car",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    });
+                } catch (Throwable ignored) {}
+            }
+        }).start();
+        switchTab(1);
+        return true;
+    }
+
+    private void initRelayClient() {
+        RemoteRelayClient.getInstance().setEventListener(new RemoteRelayClient.EventListener() {
+            @Override
+            public void onLivePush(final JSONObject liveData) {
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (AssistantApiClient.sUsingRelay || !wasConnected) {
+                            AssistantApiClient.sUsingBluetooth = false;
+                            AssistantApiClient.sUsingRelay = true;
+                            AssistantApiClient.sLastTransport = "4G Cloud Relay (E2E)";
+                            applyLiveData("relay", liveData, false);
+                        }
+                        if (currentTab == 4) refreshSyncStatus();
+                    }
+                });
+            }
+
+            @Override
+            public void onSentryAlert(final String kind, final String msg, final JSONObject alertObj) {
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (RemoteRelayClient.isSentryEnabled(MainActivity.this)) {
+                            fireSentryNotification(kind, msg);
+                        }
+                        Toast.makeText(MainActivity.this, "Passat B7 Sentry: " + msg, Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+
+            @Override
+            public void onParkSnap(final long ts, double lat, double lon, final byte[] jpg) {
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        refreshLastParkSnapPreview();
+                        Toast.makeText(MainActivity.this, "Received Last-Park 360° photo!", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        });
+        RemoteRelayClient.getInstance().ensureStarted(this);
+        refreshLastParkSnapPreview();
+    }
+
+    private void fireSentryNotification(String kind, String msg) {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            String ch = "passatb7_sentry";
+            if (Build.VERSION.SDK_INT >= 26) {
+                NotificationChannel nc = new NotificationChannel(ch, "Passat B7 Park Guard Alerts", NotificationManager.IMPORTANCE_HIGH);
+                nm.createNotificationChannel(nc);
+            }
+            Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                    ? new Notification.Builder(this, ch)
+                    : new Notification.Builder(this);
+            b.setSmallIcon(android.R.drawable.ic_dialog_alert)
+                    .setContentTitle("Passat B7 Park Guard (" + kind + ")")
+                    .setContentText(msg)
+                    .setAutoCancel(true);
+            nm.notify((int) (System.currentTimeMillis() & 0x7FFF), b.build());
+        } catch (Throwable ignored) {}
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        polling = true;
+        RemoteRelayClient.getInstance().ensureStarted(this);
+        refreshSyncStatus();
+        handler.removeCallbacks(pollTask);
+        handler.post(pollTask);
+        if (currentTab == 1) refreshTripsAsync();
+        if (currentTab == 3) refreshGarageAsync();
+    }
+
+    @Override
+    protected void onPause() {
+        polling = false;
+        handler.removeCallbacks(pollTask);
+        if (mjpegView != null) mjpegView.stopStream();
+        super.onPause();
+    }
+
+    private void buildShellUi() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(BG_PAGE);
+
+        // Top Bar
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setBackgroundColor(0xFF0C1320);
+        int p = dp(14);
+        top.setPadding(p, dp(14), p, dp(10));
+
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        TextView tvBrand = new TextView(this);
+        tvBrand.setText("VW PASSAT B7 · 2.0 TDI 130kW DSG");
+        tvBrand.setTextColor(ACCENT_CYAN);
+        tvBrand.setTextSize(10);
+        tvBrand.setTypeface(Typeface.DEFAULT_BOLD);
+        titleCol.addView(tvBrand);
+
+        TextView tvTitle = new TextView(this);
+        tvTitle.setText("Phone Assistant");
+        tvTitle.setTextColor(Color.WHITE);
+        tvTitle.setTextSize(18);
+        tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        titleCol.addView(tvTitle);
+        top.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        tvHeaderVolt = pill("-- V", 0xFF1E293B, 0xFFE2E8F0);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-2, -2);
+        vlp.rightMargin = dp(6);
+        top.addView(tvHeaderVolt, vlp);
+
+        tvHeaderConn = pill("CONNECTING", 0xFF1E293B, 0xFF94A3B8);
+        top.addView(tvHeaderConn);
+        root.addView(top);
+
+        FrameLayout contentFrame = new FrameLayout(this);
+        tabPages[0] = buildCockpitTab();
+        tabPages[1] = buildMapTripsTab();
+        tabPages[2] = buildCameraTab();
+        tabPages[3] = buildGarageTab();
+        tabPages[4] = buildSyncTab();
+        for (View v : tabPages) {
+            v.setVisibility(View.GONE);
+            contentFrame.addView(v, new FrameLayout.LayoutParams(-1, -1));
+        }
+        root.addView(contentFrame, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL);
+        nav.setBackgroundColor(0xFF0C1320);
+        nav.setPadding(dp(4), dp(8), dp(4), dp(10));
+        String[] labels = {"Cockpit", "Map", "360 Cam", "Garage", "Sync"};
+        for (int i = 0; i < 5; i++) {
+            final int idx = i;
+            Button b = new Button(this);
+            b.setText(labels[i]);
+            b.setAllCaps(false);
+            b.setTextSize(11);
+            b.setTypeface(Typeface.DEFAULT_BOLD);
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { switchTab(idx); }
+            });
+            navBtns[i] = b;
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, dp(40), 1f);
+            nlp.leftMargin = dp(3);
+            nlp.rightMargin = dp(3);
+            nav.addView(b, nlp);
+        }
+        root.addView(nav);
+        setContentView(root);
+    }
+
+    private View buildCockpitTab() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(12), dp(10), dp(12), dp(16));
+        sv.addView(col);
+
+        LinearLayout gaugeCard = cardLayout();
+        speedGauge = new SpeedGaugeView(this);
+        gaugeCard.addView(speedGauge, new LinearLayout.LayoutParams(-1, -2));
+        tvNowPlaying = new TextView(this);
+        tvNowPlaying.setText("Media: --");
+        tvNowPlaying.setTextColor(TEXT_MUTED);
+        tvNowPlaying.setTextSize(12);
+        tvNowPlaying.setGravity(Gravity.CENTER);
+        gaugeCard.addView(tvNowPlaying);
+        col.addView(gaugeCard, cardLp(0));
+
+        // DSG Gear Ratio & Shift Row
+        LinearLayout rDsg = row2();
+        tvDsgRatio = addStatCard(rDsg, "DQ250 GEAR & RATIO", "P · --", ACCENT_CYAN);
+        tvShiftAdvisor = addStatCard(rDsg, "RPM/100 · SHIFT", "--", ACCENT_GREEN);
+        col.addView(rDsg, cardLp(dp(10)));
+
+        // Live & Trip Fuel Economy
+        LinearLayout rFuel = row2();
+        tvLiveFuel = addStatCard(rFuel, "LIVE ECONOMY", "-- L/100km", ACCENT_GREEN);
+        tvTripFuel = addStatCard(rFuel, "TRIP FUEL & COST", "-- L · -- KM", ACCENT_AMBER);
+        col.addView(rFuel, cardLp(dp(10)));
+
+        // Trip stats
+        LinearLayout g1 = row2();
+        tvTripKm = addStatCard(g1, "TRIP DISTANCE", "-- km", ACCENT_CYAN);
+        tvMaxSpd = addStatCard(g1, "MAX SPEED", "-- km/h", ACCENT_AMBER);
+        col.addView(g1, cardLp(dp(10)));
+
+        LinearLayout g2 = row2();
+        tvAvgSpd = addStatCard(g2, "AVG SPEED", "-- km/h", ACCENT_GREEN);
+        tvDuration = addStatCard(g2, "DRIVE / IDLE TIME", "-- / --", Color.WHITE);
+        col.addView(g2, cardLp(dp(10)));
+
+        LinearLayout idleCard = cardLayout();
+        TextView idleHdr = new TextView(this);
+        idleHdr.setText("FUEL SPENT (LITERS) · DRIVE vs IDLE BREAKDOWN · SCORE");
+        idleHdr.setTextColor(ACCENT_AMBER);
+        idleHdr.setTextSize(11);
+        idleHdr.setTypeface(Typeface.DEFAULT_BOLD);
+        idleCard.addView(idleHdr);
+        tvDriveIdleCard = new TextView(this);
+        tvDriveIdleCard.setText("Trip: Drive --m (-- L)  |  Idle --m (-- L)\nToday: -- L  |  All-Time: -- L (-- L idle)");
+        tvDriveIdleCard.setTextColor(0xFFE2E8F0);
+        tvDriveIdleCard.setTextSize(13);
+        tvDriveIdleCard.setPadding(0, dp(6), 0, 0);
+        idleCard.addView(tvDriveIdleCard);
+        idleCard.addView(actionBtn("Fuel & Idle Analytics 📊 (Daily / Monthly)", 0xFF0F766E, new View.OnClickListener() {
+            @Override public void onClick(View v) { showAnalyticsDialog(); }
+        }), cardLp(dp(8)));
+        col.addView(idleCard, cardLp(dp(10)));
+
+        // TDI Warmup / Cooldown & Starter Battery Cranking Health Card
+        LinearLayout coachCard = cardLayout();
+        TextView coachHdr = new TextView(this);
+        coachHdr.setText("TDI WARMUP / COOLDOWN GUARD & CRANK BATTERY HEALTH");
+        coachHdr.setTextColor(ACCENT_CYAN);
+        coachHdr.setTextSize(11);
+        coachHdr.setTypeface(Typeface.DEFAULT_BOLD);
+        coachCard.addView(coachHdr);
+        tvTdiCoachCard = new TextView(this);
+        tvTdiCoachCard.setText("Coach: --  |  Crank Dip: Waiting  |  Alternator: --");
+        tvTdiCoachCard.setTextColor(0xFFE2E8F0);
+        tvTdiCoachCard.setTextSize(13);
+        tvTdiCoachCard.setPadding(0, dp(6), 0, dp(8));
+        coachCard.addView(tvTdiCoachCard);
+        LinearLayout coachBtns = row2();
+        btnValetToggle = actionBtn("🔑 Valet: OFF", 0xFF4C1D95, new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleValetModeAsync(); }
+        });
+        coachBtns.addView(btnValetToggle, btnLp(0));
+        coachBtns.addView(actionBtn("🏁 Commutes", 0xFF0F766E, new View.OnClickListener() {
+            @Override public void onClick(View v) { showCommutesDialog(); }
+        }), btnLp(dp(6)));
+        coachBtns.addView(actionBtn("☁️ Remote Cmd", 0xFFEA580C, new View.OnClickListener() {
+            @Override public void onClick(View v) { showRemoteCommandsDialog(); }
+        }), btnLp(dp(6)));
+        coachCard.addView(coachBtns);
+        col.addView(coachCard, cardLp(dp(10)));
+
+        // Dragy-Style Performance Timer Card
+        LinearLayout perfCard = cardLayout();
+        TextView perfHdr = new TextView(this);
+        perfHdr.setText("DRAGY PERFORMANCE TIMER (0-100 · 80-120 · ¼-MILE)");
+        perfHdr.setTextColor(0xFFF472B6);
+        perfHdr.setTextSize(11);
+        perfHdr.setTypeface(Typeface.DEFAULT_BOLD);
+        perfCard.addView(perfHdr);
+        tvPerfCard = new TextView(this);
+        tvPerfCard.setText("Status: Standstill to Auto-Arm\nBest 0-100: --  |  80-120: --  |  ¼-Mile: --");
+        tvPerfCard.setTextColor(0xFFE2E8F0);
+        tvPerfCard.setTextSize(13);
+        tvPerfCard.setPadding(0, dp(6), 0, dp(8));
+        perfCard.addView(tvPerfCard);
+        LinearLayout pBtns = row2();
+        pBtns.addView(actionBtn("Arm Launch", 0xFF9D174D, new View.OnClickListener() {
+            @Override public void onClick(View v) { sendSimpleCmd("/api/perf/arm", "Performance Timer Armed!"); }
+        }), btnLp(0));
+        pBtns.addView(actionBtn("Runs History", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) { showPerfHistoryDialog(); }
+        }), btnLp(dp(8)));
+        perfCard.addView(pBtns);
+        col.addView(perfCard, cardLp(dp(10)));
+
+        LinearLayout tripBtns = row2();
+        tripBtns.addView(actionBtn("New / Split Trip", ACCENT_BLUE, new View.OnClickListener() {
+            @Override public void onClick(View v) { sendSimpleCmd("/api/trip/new", "New trip started"); }
+        }), btnLp(0));
+        tripBtns.addView(actionBtn("Finish & Save Park", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) { sendSimpleCmd("/api/trip/finish", "Trip saved"); }
+        }), btnLp(dp(8)));
+        col.addView(tripBtns, cardLp(dp(10)));
+
+        // Vehicle Vitals
+        LinearLayout v1 = row2();
+        tvVoltCard = addStatCard(v1, "BATTERY", "-- V", ACCENT_GREEN);
+        tvCoolantCard = addStatCard(v1, "COOLANT TEMP", "-- °C", 0xFF60A5FA);
+        col.addView(v1, cardLp(dp(10)));
+
+        LinearLayout v2 = row2();
+        tvOutTempCard = addStatCard(v2, "OUTSIDE TEMP", "--", Color.WHITE);
+        tvTotalKmCard = addStatCard(v2, "TODAY / TOTAL", "-- km", 0xFFC084FC);
+        col.addView(v2, cardLp(dp(10)));
+
+        LinearLayout v3 = row2();
+        tvFuelRangeCard = addStatCard(v3, "CAN FUEL / RANGE", "--", Color.WHITE);
+        tvDoorsCard = addStatCard(v3, "DOORS & SAFETY", "--", ACCENT_GREEN);
+        col.addView(v3, cardLp(dp(10)));
+
+        LinearLayout v4 = row2();
+        tvOilRailCard = addStatCard(v4, "OIL TEMP · RAIL · MAF", "--", ACCENT_CYAN);
+        tvDpfSummary = addStatCard(v4, "ODOMETER · DPF REGEN", "--", ACCENT_AMBER);
+        col.addView(v4, cardLp(dp(10)));
+
+        // DPF Regeneration & Exhaust Card
+        LinearLayout dpfCard = cardLayout();
+        TextView dpfHdr = new TextView(this);
+        dpfHdr.setText("DPF REGENERATION & DIESEL EXHAUST");
+        dpfHdr.setTextColor(ACCENT_GREEN);
+        dpfHdr.setTextSize(11);
+        dpfHdr.setTypeface(Typeface.DEFAULT_BOLD);
+        dpfCard.addView(dpfHdr);
+
+        tvDpfDetails = new TextView(this);
+        tvDpfDetails.setText("Waiting for telemetry...");
+        tvDpfDetails.setTextColor(0xFFE2E8F0);
+        tvDpfDetails.setTextSize(13);
+        tvDpfDetails.setPadding(0, dp(6), 0, dp(10));
+        dpfCard.addView(tvDpfDetails);
+
+        LinearLayout dpfBtns = row2();
+        dpfBtns.addView(actionBtn("+ Log DPF Regen", 0xFF047857, new View.OnClickListener() {
+            @Override public void onClick(View v) { sendSimpleCmd("/api/dpf/mark?action=log", "Logged DPF regeneration!"); }
+        }), btnLp(0));
+        dpfBtns.addView(actionBtn("DPF History", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) { showDpfHistoryDialog(); }
+        }), btnLp(dp(8)));
+        dpfCard.addView(dpfBtns);
+        col.addView(dpfCard, cardLp(dp(10)));
+
+        // DTC & CAN Diagnostics Card
+        LinearLayout dtcCard = cardLayout();
+        TextView dtcHdr = new TextView(this);
+        dtcHdr.setText("DIAGNOSTICS: OBD2 DTC LOGGER & CAN WARNINGS");
+        dtcHdr.setTextColor(ACCENT_AMBER);
+        dtcHdr.setTextSize(11);
+        dtcHdr.setTypeface(Typeface.DEFAULT_BOLD);
+        dtcCard.addView(dtcHdr);
+
+        tvDtcDetails = new TextView(this);
+        tvDtcDetails.setText("MIL: -- | Stored/Pending DTCs: --\nCAN Warnings: --");
+        tvDtcDetails.setTextColor(0xFFE2E8F0);
+        tvDtcDetails.setTextSize(13);
+        tvDtcDetails.setPadding(0, dp(6), 0, dp(10));
+        dtcCard.addView(tvDtcDetails);
+
+        LinearLayout dtcBtns = row2();
+        dtcBtns.addView(actionBtn("Scan DTCs", ACCENT_BLUE, new View.OnClickListener() {
+            @Override public void onClick(View v) { sendSimpleCmd("/api/dtc/scan", "Queued Mode 03/07/0A scan"); }
+        }), btnLp(0));
+        dtcBtns.addView(actionBtn("DTC History", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) { showDtcHistoryDialog(); }
+        }), btnLp(dp(6)));
+        dtcBtns.addView(actionBtn("Clear DTC", 0xFF991B1B, new View.OnClickListener() {
+            @Override public void onClick(View v) { confirmClearDtcs(); }
+        }), btnLp(dp(6)));
+        dtcCard.addView(dtcBtns);
+        col.addView(dtcCard, cardLp(dp(10)));
+
+        // OBD2 Live Card
+        LinearLayout obdCard = cardLayout();
+        TextView obdHdr = new TextView(this);
+        obdHdr.setText("OBD2 TDI TURBO / ENGINE");
+        obdHdr.setTextColor(ACCENT_CYAN);
+        obdHdr.setTextSize(11);
+        obdHdr.setTypeface(Typeface.DEFAULT_BOLD);
+        obdCard.addView(obdHdr);
+
+        tvObdDetails = new TextView(this);
+        tvObdDetails.setText("OBD2 waiting (works over Wi-Fi OR Bluetooth)");
+        tvObdDetails.setTextColor(0xFFE2E8F0);
+        tvObdDetails.setTextSize(13);
+        tvObdDetails.setPadding(0, dp(6), 0, dp(10));
+        obdCard.addView(tvObdDetails);
+
+        LinearLayout obdBtns = row2();
+        btnObdToggle = actionBtn("Start OBD2", 0xFF059669, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                sendSimpleCmd(lastObdState ? "/api/obd/stop" : "/api/obd/start",
+                        lastObdState ? "OBD2 stopped" : "OBD2 polling enabled");
+            }
+        });
+        obdBtns.addView(btnObdToggle, btnLp(0));
+        obdBtns.addView(actionBtn("Scope 📈", 0xFF0284C7, new View.OnClickListener() {
+            @Override public void onClick(View v) { showOscilloscopeDialog(); }
+        }), btnLp(dp(6)));
+        btnHudToggle = actionBtn("HUD: OFF", 0xFF0F766E, new View.OnClickListener() {
+            @Override public void onClick(View v) { sendSimpleCmd("/api/hud/toggle", "Toggled Headunit Floating HUD"); }
+        });
+        obdBtns.addView(btnHudToggle, btnLp(dp(6)));
+        btnTtsToggle = actionBtn("TTS: ON", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) { sendSimpleCmd("/api/tts/toggle", "Toggled Headunit Voice TTS"); }
+        });
+        obdBtns.addView(btnTtsToggle, btnLp(dp(6)));
+        obdCard.addView(obdBtns);
+        col.addView(obdCard, cardLp(dp(10)));
+        return sv;
+    }
+
+    private View buildMapTripsTab() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+
+        mapWeb = new WebView(this);
+        MapWebHelper.setup(mapWeb, new MapWebHelper.ReplayListener() {
+            @Override
+            public void onReplayState(boolean playing, int idx, int total, float speedKmh, int rpm, long tsMs, double distKm) {
+                if (btnPlayPause != null) btnPlayPause.setText(playing ? "⏸ Pause" : "▶ Play");
+                if (seekReplay != null && total > 1 && !userSeeking) {
+                    seekReplay.setMax(total - 1);
+                    seekReplay.setProgress(Math.min(idx, total - 1));
+                }
+                if (tvReplayHud != null) {
+                    String tm = tsMs > 0 ? dfShort.format(new Date(tsMs)) : "--";
+                    tvReplayHud.setText(String.format(Locale.US,
+                            "Sim %d/%d · %.0f km/h · RPM %d · %.2f km · %s",
+                            idx + 1, Math.max(1, total), speedKmh, rpm, distKm, tm));
+                }
+            }
+        });
+        col.addView(mapWeb, new LinearLayout.LayoutParams(-1, dp(235)));
+
+        tvMapCoords = new TextView(this);
+        tvMapCoords.setText("GPS: Waiting...");
+        tvMapCoords.setTextColor(0xFF93C5FD);
+        tvMapCoords.setTextSize(11);
+        tvMapCoords.setSingleLine(true);
+        tvMapCoords.setEllipsize(TextUtils.TruncateAt.END);
+        tvMapCoords.setBackgroundColor(0xFF0B1322);
+        tvMapCoords.setPadding(dp(12), dp(5), dp(12), dp(5));
+        col.addView(tvMapCoords, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(10), dp(6), dp(10), dp(6));
+        bar.setBackgroundColor(0xFF0F172A);
+
+        Button bCenter = actionBtn("Car", ACCENT_BLUE, new View.OnClickListener() {
+            @Override public void onClick(View v) { MapWebHelper.centerCar(mapWeb); }
+        });
+        Button bNav = actionBtn("Parked", ACCENT_GREEN, new View.OnClickListener() {
+            @Override public void onClick(View v) { openParkedNavigation(); }
+        });
+        Button bShare = actionBtn("Live 🔗", 0xFF1D4ED8, new View.OnClickListener() {
+            @Override public void onClick(View v) { shareLiveDriveHtml(); }
+        });
+        Button bTools = actionBtn("Tools ▾", 0xFF334155, new View.OnClickListener() {
+            @Override public void onClick(View v) { showMapToolsMenu(); }
+        });
+        bar.addView(bCenter, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        blp.leftMargin = dp(6);
+        bar.addView(bNav, blp);
+        bar.addView(bShare, blp);
+        bar.addView(bTools, blp);
+        col.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+
+        // Drive Replay Simulation Controls (shown whenever a trip route is loaded)
+        replayBar = new LinearLayout(this);
+        replayBar.setOrientation(LinearLayout.VERTICAL);
+        replayBar.setBackgroundColor(0xFF111C2D);
+        replayBar.setPadding(dp(10), dp(6), dp(10), dp(6));
+        replayBar.setVisibility(View.GONE);
+
+        LinearLayout rTop = new LinearLayout(this);
+        rTop.setOrientation(LinearLayout.HORIZONTAL);
+        rTop.setGravity(Gravity.CENTER_VERTICAL);
+
+        btnPlayPause = actionBtn("▶ Play", ACCENT_GREEN, new View.OnClickListener() {
+            @Override public void onClick(View v) { MapWebHelper.togglePlay(mapWeb); }
+        });
+        rTop.addView(btnPlayPause, new LinearLayout.LayoutParams(-2, dp(34)));
+
+        btnPlaySpeed = actionBtn("2x", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                replayMult = (replayMult == 1) ? 2 : (replayMult == 2 ? 5 : (replayMult == 5 ? 10 : 1));
+                btnPlaySpeed.setText(replayMult + "x");
+                MapWebHelper.setPlaySpeed(mapWeb, replayMult);
+            }
+        });
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(-2, dp(34));
+        spLp.leftMargin = dp(6);
+        rTop.addView(btnPlaySpeed, spLp);
+
+        seekReplay = new SeekBar(this);
+        seekReplay.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
+                if (fromUser) MapWebHelper.seekPlay(mapWeb, p);
+            }
+            @Override public void onStartTrackingTouch(SeekBar sb) { userSeeking = true; }
+            @Override public void onStopTrackingTouch(SeekBar sb) { userSeeking = false; }
+        });
+        rTop.addView(seekReplay, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        Button btnCsv = actionBtn("Export / Elev", 0xFF0284C7, new View.OnClickListener() {
+            @Override public void onClick(View v) { showTripExportMenu(); }
+        });
+        rTop.addView(btnCsv, spLp);
+        replayBar.addView(rTop);
+
+        tvReplayHud = new TextView(this);
+        tvReplayHud.setText("Tap Play to simulate drive along Green/Yellow/Red speed line");
+        tvReplayHud.setTextColor(ACCENT_CYAN);
+        tvReplayHud.setTextSize(11);
+        tvReplayHud.setPadding(dp(2), dp(4), dp(2), 0);
+        replayBar.addView(tvReplayHud);
+        col.addView(replayBar);
+
+        LinearLayout tripsBar = new LinearLayout(this);
+        tripsBar.setOrientation(LinearLayout.HORIZONTAL);
+        tripsBar.setGravity(Gravity.CENTER_VERTICAL);
+        tripsBar.setBackgroundColor(0xFF0B111E);
+        tripsBar.setPadding(dp(12), dp(5), dp(12), dp(5));
+
+        tvTripsHeader = new TextView(this);
+        tvTripsHeader.setText("TRIPS LOG");
+        tvTripsHeader.setTextColor(ACCENT_CYAN);
+        tvTripsHeader.setTextSize(11);
+        tvTripsHeader.setTypeface(Typeface.DEFAULT_BOLD);
+        tripsBar.addView(tvTripsHeader, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        Button bExpTrips = actionBtn("+ All", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                List<JSONObject> list = jsonArrayToList(lastTripsArr);
+                expandedGroups.addAll(LogGroupHelper.collectAllGroupKeys(list, "T:", "startMs"));
+                renderTrips(lastTripsArr);
+            }
+        });
+        tripsBar.addView(bExpTrips, new LinearLayout.LayoutParams(-2, dp(26)));
+
+        Button bColTrips = actionBtn("- Fold", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                removeKeysWithPrefix("T:");
+                renderTrips(lastTripsArr);
+            }
+        });
+        LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(-2, dp(26));
+        colLp.leftMargin = dp(6);
+        tripsBar.addView(bColTrips, colLp);
+        tripsBar.addView(actionBtn("💼 CSV", 0xFF047857, new View.OnClickListener() {
+            @Override public void onClick(View v) { exportReimburseCsv(); }
+        }), colLp);
+        col.addView(tripsBar, new LinearLayout.LayoutParams(-1, -2));
+
+        ScrollView listScroll = new ScrollView(this);
+        listScroll.setFillViewport(true);
+        tripsContainer = new LinearLayout(this);
+        tripsContainer.setOrientation(LinearLayout.VERTICAL);
+        tripsContainer.setPadding(dp(12), dp(8), dp(12), dp(14));
+        listScroll.addView(tripsContainer, new FrameLayout.LayoutParams(-1, -2));
+        col.addView(listScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        return col;
+    }
+
+    private void exportActiveTripCsv() {
+        if (activeLoadedTrip == null) return;
+        JSONArray pts = activeLoadedTrip.optJSONArray("points");
+        if (pts == null || pts.length() == 0) {
+            Toast.makeText(this, "No GPS/OBD points in this trip", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        StringBuilder sb = new StringBuilder("timestamp,lat,lon,speed_kmh,rpm,coolant_c,volt,boost_kpa,throttle_pct\n");
+        for (int i = 0; i < pts.length(); i++) {
+            JSONObject p = pts.optJSONObject(i);
+            if (p == null) continue;
+            sb.append(p.optLong("ts")).append(',')
+                    .append(p.optDouble("lat")).append(',')
+                    .append(p.optDouble("lon")).append(',')
+                    .append(p.optDouble("speed")).append(',')
+                    .append(p.optInt("rpm")).append(',')
+                    .append(p.optDouble("coolant")).append(',')
+                    .append(p.optDouble("volt")).append(',')
+                    .append(p.optDouble("boostKpa")).append(',')
+                    .append(p.optDouble("throttle")).append('\n');
+        }
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/csv");
+        send.putExtra(Intent.EXTRA_SUBJECT, "PassatB7_Trip_" + activeLoadedTrip.optLong("id") + ".csv");
+        send.putExtra(Intent.EXTRA_TEXT, sb.toString());
+        try { startActivity(Intent.createChooser(send, "Share Trip CSV Log")); } catch (Throwable ignored) {}
+    }
+
+    private View buildCameraTab() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(12), dp(10), dp(12), dp(16));
+        sv.addView(col);
+
+        LinearLayout camCard = cardLayout();
+        camCard.setPadding(dp(8), dp(8), dp(8), dp(10));
+        mjpegView = new MjpegStreamView(this);
+        mjpegView.setStatusListener(new MjpegStreamView.StatusListener() {
+            @Override public void onStreamStatus(String msg) { tvCamStatus.setText(msg); }
+        });
+        camCard.addView(mjpegView, new LinearLayout.LayoutParams(-1, dp(220)));
+
+        tvCamStatus = new TextView(this);
+        tvCamStatus.setText("Tap Connect (works via Hotspot/Tailscale MJPEG or Bluetooth Preview)");
+        tvCamStatus.setTextColor(TEXT_MUTED);
+        tvCamStatus.setTextSize(12);
+        tvCamStatus.setPadding(dp(4), dp(8), dp(4), dp(4));
+        camCard.addView(tvCamStatus);
+
+        tvRtspUrl = new TextView(this);
+        tvRtspUrl.setText("RTSP: rtsp://" + AssistantApiClient.getEffectiveHost(this) + ":8554/ivicar");
+        tvRtspUrl.setTextColor(ACCENT_CYAN);
+        tvRtspUrl.setTextSize(12);
+        tvRtspUrl.setPadding(dp(4), 0, dp(4), dp(8));
+        camCard.addView(tvRtspUrl);
+
+        LinearLayout angles = row2();
+        String[][] angleDefs = {{"quad", "360 Quad"}, {"front", "Front"}, {"rear", "Rear"}, {"left", "Left"}, {"right", "Right"}};
+        for (int i = 0; i < angleDefs.length; i++) {
+            final String mode = angleDefs[i][0];
+            Button ab = actionBtn(angleDefs[i][1], "quad".equals(mode) ? ACCENT_BLUE : 0xFF1E293B, new View.OnClickListener() {
+                @Override public void onClick(View v) { startCameraStream(mode); }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(38), 1f);
+            if (i > 0) lp.leftMargin = dp(4);
+            angles.addView(ab, lp);
+        }
+        camCard.addView(angles);
+
+        LinearLayout cBtns = row2();
+        btnCamToggle = actionBtn("Connect 360", ACCENT_GREEN, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (mjpegView.isStreaming()) {
+                    mjpegView.stopStream();
+                    tvCamStatus.setText("Stream stopped");
+                    btnCamToggle.setText("Connect 360");
+                } else {
+                    startCameraStream(activeCamView);
+                    btnCamToggle.setText("Stop Live");
+                }
+            }
+        });
+        cBtns.addView(btnCamToggle, btnLp(0));
+        btnCamSentry = actionBtn("Sentry 👁", 0xFF9D174D, new View.OnClickListener() {
+            @Override public void onClick(View v) { showSentryLoopDialog(); }
+        });
+        cBtns.addView(btnCamSentry, btnLp(dp(6)));
+        cBtns.addView(actionBtn("Save Photo", 0xFF0284C7, new View.OnClickListener() {
+            @Override public void onClick(View v) { snapToGallery(); }
+        }), btnLp(dp(6)));
+        cBtns.addView(actionBtn("RTSP", 0xFF7C3AED, new View.OnClickListener() {
+            @Override public void onClick(View v) { openExternalRtsp(); }
+        }), btnLp(dp(6)));
+        camCard.addView(cBtns, cardLp(dp(8)));
+        col.addView(camCard, cardLp(0));
+
+        LinearLayout dvrCard = cardLayout();
+        LinearLayout dvrTop = row2();
+        TextView dvrTitle = new TextView(this);
+        dvrTitle.setText("360 DVR RECORDINGS");
+        dvrTitle.setTextColor(ACCENT_CYAN);
+        dvrTitle.setTextSize(12);
+        dvrTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        dvrTop.addView(dvrTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+        dvrTop.addView(actionBtn("5-Angle Burst", 0xFF0F766E, new View.OnClickListener() {
+            @Override public void onClick(View v) { triggerWalkaroundBurst(); }
+        }), new LinearLayout.LayoutParams(-2, dp(36)));
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-2, dp(36));
+        dlp.leftMargin = dp(6);
+        dvrTop.addView(actionBtn("Load Clips", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) { refreshDvrListAsync(); }
+        }), dlp);
+        dvrCard.addView(dvrTop);
+
+        dvrListContainer = new LinearLayout(this);
+        dvrListContainer.setOrientation(LinearLayout.VERTICAL);
+        dvrListContainer.setPadding(0, dp(8), 0, 0);
+        dvrCard.addView(dvrListContainer);
+        col.addView(dvrCard, cardLp(dp(12)));
+
+        // Auto Last-Park 360 Snapshot Card
+        LinearLayout parkCard = cardLayout();
+        LinearLayout parkTop = row2();
+        TextView pkTitle = new TextView(this);
+        pkTitle.setText("LAST-PARK 360° SNAPSHOT (AUTO ON ENGINE OFF)");
+        pkTitle.setTextColor(ACCENT_GREEN);
+        pkTitle.setTextSize(11);
+        pkTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        parkTop.addView(pkTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+        parkTop.addView(actionBtn("Fetch from Car", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) { fetchParkSnapAsync(); }
+        }), new LinearLayout.LayoutParams(-2, dp(34)));
+        parkCard.addView(parkTop);
+
+        tvLastParkMeta = new TextView(this);
+        tvLastParkMeta.setText("Captured automatically when parking");
+        tvLastParkMeta.setTextColor(TEXT_MUTED);
+        tvLastParkMeta.setTextSize(11);
+        tvLastParkMeta.setPadding(0, dp(4), 0, dp(6));
+        parkCard.addView(tvLastParkMeta);
+
+        ivLastParkSnap = new ImageView(this);
+        ivLastParkSnap.setBackgroundColor(Color.BLACK);
+        ivLastParkSnap.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        ivLastParkSnap.setVisibility(View.GONE);
+        parkCard.addView(ivLastParkSnap, new LinearLayout.LayoutParams(-1, dp(180)));
+        col.addView(parkCard, cardLp(dp(12)));
+        return sv;
+    }
+
+    private View buildGarageTab() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(12), dp(10), dp(12), dp(16));
+        sv.addView(col);
+
+        // Quick Add Buttons
+        LinearLayout addRow = row2();
+        addRow.addView(actionBtn("+ Log Refuel", ACCENT_GREEN, new View.OnClickListener() {
+            @Override public void onClick(View v) { showRefuelDialog(); }
+        }), btnLp(0));
+        addRow.addView(actionBtn("+ Service / Expense", ACCENT_BLUE, new View.OnClickListener() {
+            @Override public void onClick(View v) { showExpenseDialog(); }
+        }), btnLp(dp(8)));
+        col.addView(addRow, cardLp(0));
+
+        LinearLayout garTools = row2();
+        garTools.addView(actionBtn("Settings, Tank & Speed/GALA+", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) { showCarSettingsDialog(); }
+        }), btnLp(0));
+        garTools.addView(actionBtn("Service Checklist 📋", 0xFF0F766E, new View.OnClickListener() {
+            @Override public void onClick(View v) { showServiceChecklistDialog(); }
+        }), btnLp(dp(8)));
+        col.addView(garTools, cardLp(dp(8)));
+
+        tvFuelCalBanner = actionBtn("", 0xFF065F46, new View.OnClickListener() {
+            @Override public void onClick(View v) { applySuggestedFuelCalibration(); }
+        });
+        tvFuelCalBanner.setVisibility(View.GONE);
+        col.addView(tvFuelCalBanner, cardLp(dp(8)));
+
+        // Garage KPI grid
+        LinearLayout k1 = row2();
+        tvGarAvgL100 = addStatCard(k1, "TANK AVG ECONOMY", "-- L/100", ACCENT_GREEN);
+        tvGarCost100 = addStatCard(k1, "COST / 100KM & /KM", "-- KM", ACCENT_CYAN);
+        col.addView(k1, cardLp(dp(10)));
+
+        LinearLayout k2 = row2();
+        tvGarFuelTot = addStatCard(k2, "TOTAL FUEL SPENT", "-- KM", ACCENT_AMBER);
+        tvGarSvcTot = addStatCard(k2, "SERVICES & EXPENSES", "-- KM", 0xFFF472B6);
+        col.addView(k2, cardLp(dp(10)));
+
+        LinearLayout k3 = row2();
+        tvGarOdo = addStatCard(k3, "LAST ODOMETER", "-- km", Color.WHITE);
+        tvGarNextSvc = addStatCard(k3, "NEXT SERVICE DUE (TAP)", "--", ACCENT_AMBER);
+        ((View) tvGarNextSvc.getParent()).setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showServiceChecklistDialog(); }
+        });
+        col.addView(k3, cardLp(dp(10)));
+
+        // All-Time Tracking Totals (Since Start)
+        LinearLayout trackCard = cardLayout();
+        TextView trkTitle = new TextView(this);
+        trkTitle.setText("ALL-TIME TRACKING TOTALS (SINCE START)");
+        trkTitle.setTextColor(ACCENT_CYAN);
+        trkTitle.setTextSize(11);
+        trkTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        trackCard.addView(trkTitle);
+
+        LinearLayout tk1 = row2();
+        tvGarTrackDist = addStatCard(tk1, "TRACKED DISTANCE", "-- km", Color.WHITE);
+        tvGarTrackTime = addStatCard(tk1, "DRIVE vs IDLE HOURS", "-- h", ACCENT_CYAN);
+        trackCard.addView(tk1, cardLp(dp(8)));
+
+        LinearLayout tk2 = row2();
+        tvGarTrackFuel = addStatCard(tk2, "TOTAL FUEL CONSUMED", "-- L", ACCENT_AMBER);
+        tvGarTrackEcon = addStatCard(tk2, "TRACKED ECONOMY", "-- L/100 · -- km/L", ACCENT_GREEN);
+        trackCard.addView(tk2, cardLp(dp(8)));
+        col.addView(trackCard, cardLp(dp(10)));
+
+        // Vehicle Identity, Purchase History & Import
+        LinearLayout vpCard = cardLayout();
+        LinearLayout vpTop = row2();
+        TextView vpTitle = new TextView(this);
+        vpTitle.setText("VEHICLE PROFILE & PURCHASE HISTORY");
+        vpTitle.setTextColor(ACCENT_CYAN);
+        vpTitle.setTextSize(11);
+        vpTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        vpTop.addView(vpTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+        vpTop.addView(actionBtn("Edit / Purchase", ACCENT_BLUE, new View.OnClickListener() {
+            @Override public void onClick(View v) { showVehicleProfileDialog(); }
+        }), new LinearLayout.LayoutParams(-2, dp(30)));
+        vpCard.addView(vpTop);
+
+        tvVehicleProfileCard = new TextView(this);
+        tvVehicleProfileCard.setTextColor(0xFFE2E8F0);
+        tvVehicleProfileCard.setTextSize(12);
+        tvVehicleProfileCard.setPadding(0, dp(6), 0, dp(6));
+        vpCard.addView(tvVehicleProfileCard);
+
+        LinearLayout impRow = row2();
+        impRow.addView(actionBtn("Import Full History (CSV/JSON)", 0xFF0F766E, new View.OnClickListener() {
+            @Override public void onClick(View v) { showImportHistoryDialog(); }
+        }), btnLp(0));
+        impRow.addView(actionBtn("Copy CSV Template", 0xFF334155, new View.OnClickListener() {
+            @Override public void onClick(View v) { copySampleHistoryCsv(); }
+        }), btnLp(dp(8)));
+        vpCard.addView(impRow, cardLp(dp(4)));
+        col.addView(vpCard, cardLp(dp(10)));
+
+        // Tire Sets (BiH Winter Law) · Registration / Green Card / Vignettes · Public Service Passport
+        LinearLayout tdCard = cardLayout();
+        TextView tdTitle = new TextView(this);
+        tdTitle.setText("TIRES (BIH NOV 15) · DOCS / VIGNETTES · HEALTH PASSPORT");
+        tdTitle.setTextColor(ACCENT_GREEN);
+        tdTitle.setTextSize(11);
+        tdTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        tdCard.addView(tdTitle);
+        tvTiresDocsCard = new TextView(this);
+        tvTiresDocsCard.setText("Loading tire sets & document expiries...");
+        tvTiresDocsCard.setTextColor(0xFFE2E8F0);
+        tvTiresDocsCard.setTextSize(12);
+        tvTiresDocsCard.setPadding(0, dp(6), 0, dp(8));
+        tdCard.addView(tvTiresDocsCard);
+        LinearLayout tdRow = row2();
+        tdRow.addView(actionBtn("🛞 Tires", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) { showTiresDialog(); }
+        }), btnLp(0));
+        tdRow.addView(actionBtn("🪪 Docs", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) { showDocsDialog(); }
+        }), btnLp(dp(6)));
+        tdRow.addView(actionBtn("📜 Passport 🔗", 0xFF047857, new View.OnClickListener() {
+            @Override public void onClick(View v) { publishServicePassport(); }
+        }), btnLp(dp(6)));
+        tdCard.addView(tdRow);
+        LinearLayout tdRow2 = row2();
+        tdRow2.addView(actionBtn("⛽ Stations & Tags", 0xFF0F766E, new View.OnClickListener() {
+            @Override public void onClick(View v) { showStationsAndTagsDialog(); }
+        }), btnLp(0));
+        tdRow2.addView(actionBtn("📄 PDF Report", 0xFF1D4ED8, new View.OnClickListener() {
+            @Override public void onClick(View v) { openMonthlyPdfReport(); }
+        }), btnLp(dp(6)));
+        tdRow2.addView(actionBtn("🚨 Radars", 0xFF7C2D12, new View.OnClickListener() {
+            @Override public void onClick(View v) { showHazardsDialog(); }
+        }), btnLp(dp(6)));
+        tdCard.addView(tdRow2, cardLp(dp(6)));
+        LinearLayout tdRow3 = row2();
+        tdRow3.addView(actionBtn("🔩 OEM Parts", 0xFF334155, new View.OnClickListener() {
+            @Override public void onClick(View v) { showOemPartsDialog(); }
+        }), btnLp(0));
+        tdRow3.addView(actionBtn("👤 Drivers", 0xFF4C1D95, new View.OnClickListener() {
+            @Override public void onClick(View v) { showDriversDialog(); }
+        }), btnLp(dp(6)));
+        tdRow3.addView(actionBtn("📷 Curb Cam", 0xFF155E75, new View.OnClickListener() {
+            @Override public void onClick(View v) { sendSimpleCmd("/api/curb/toggle", "Toggled Headunit Low-Speed Curb Cam"); }
+        }), btnLp(dp(6)));
+        tdCard.addView(tdRow3, cardLp(dp(6)));
+        col.addView(tdCard, cardLp(dp(10)));
+
+        // Interactive 3D Car Showroom + Custom Photo & 3D Model Upload
+        LinearLayout studioCard = cardLayout();
+        LinearLayout stTop = row2();
+        TextView stTitle = new TextView(this);
+        stTitle.setText("3D CAR SHOWROOM & PHOTOS (CUSTOMIZABLE)");
+        stTitle.setTextColor(ACCENT_CYAN);
+        stTitle.setTextSize(11);
+        stTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        stTop.addView(stTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+        stTop.addView(actionBtn("Fullscreen", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) { openFullscreen3DStudio(); }
+        }), new LinearLayout.LayoutParams(-2, dp(28)));
+        studioCard.addView(stTop);
+
+        car3dWeb = new WebView(this);
+        Car3DWebHelper.init(car3dWeb, this);
+        studioCard.addView(car3dWeb, new LinearLayout.LayoutParams(-1, dp(245)));
+
+        LinearLayout mediaBtns = row2();
+        mediaBtns.addView(actionBtn("Upload Car Photo 📷", ACCENT_BLUE, new View.OnClickListener() {
+            @Override public void onClick(View v) { showPhotoUploadPicker(); }
+        }), btnLp(0));
+        mediaBtns.addView(actionBtn("Upload 3D Model (.glb/.obj/.stl)", 0xFF7C3AED, new View.OnClickListener() {
+            @Override public void onClick(View v) { pickCustom3DModel(); }
+        }), btnLp(dp(8)));
+        studioCard.addView(mediaBtns, cardLp(dp(8)));
+
+        tvCarGalleryStatus = new TextView(this);
+        tvCarGalleryStatus.setText("Tap any photo below to preview or replace (Passat B7 photos bundled)");
+        tvCarGalleryStatus.setTextColor(TEXT_MUTED);
+        tvCarGalleryStatus.setTextSize(11);
+        tvCarGalleryStatus.setPadding(0, dp(6), 0, dp(4));
+        studioCard.addView(tvCarGalleryStatus);
+
+        HorizontalScrollView galScroll = new HorizontalScrollView(this);
+        carPhotosRow = new LinearLayout(this);
+        carPhotosRow.setOrientation(LinearLayout.HORIZONTAL);
+        galScroll.addView(carPhotosRow);
+        studioCard.addView(galScroll, new LinearLayout.LayoutParams(-1, -2));
+        col.addView(studioCard, cardLp(dp(10)));
+        refreshCarPhotoGallery();
+        renderVehicleProfileCard(cacheDb != null ? cacheDb.getCachedVehicleProfile() : new JSONObject(), null);
+
+        // Fuel Economy Chart
+        LinearLayout chartCard = cardLayout();
+        TextView cTitle = new TextView(this);
+        cTitle.setText("FUEL ECONOMY TREND (L/100km)");
+        cTitle.setTextColor(ACCENT_CYAN);
+        cTitle.setTextSize(11);
+        cTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        chartCard.addView(cTitle);
+        fuelChart = new FuelChartView(this);
+        chartCard.addView(fuelChart, new LinearLayout.LayoutParams(-1, -2));
+        col.addView(chartCard, cardLp(dp(10)));
+
+        // History header
+        LinearLayout hdr = row2();
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        TextView hTxt = new TextView(this);
+        hTxt.setText("REFUELS & SERVICES (GROUPED)");
+        hTxt.setTextColor(ACCENT_CYAN);
+        hTxt.setTextSize(11);
+        hTxt.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.addView(hTxt, new LinearLayout.LayoutParams(0, -2, 1f));
+        hdr.addView(actionBtn("+ All", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (lastGarageObj != null) {
+                    expandedGroups.addAll(LogGroupHelper.collectAllGroupKeys(combineGarageItems(lastGarageObj), "G:", "ts"));
+                    renderGarage(lastGarageObj);
+                }
+            }
+        }), new LinearLayout.LayoutParams(-2, dp(28)));
+        Button bFoldGar = actionBtn("- Fold", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                removeKeysWithPrefix("G:");
+                if (lastGarageObj != null) renderGarage(lastGarageObj);
+            }
+        });
+        LinearLayout.LayoutParams fglp = new LinearLayout.LayoutParams(-2, dp(28));
+        fglp.leftMargin = dp(5);
+        hdr.addView(bFoldGar, fglp);
+        Button bRefGar = actionBtn("Refresh", ACCENT_BLUE, new View.OnClickListener() {
+            @Override public void onClick(View v) { refreshGarageAsync(); }
+        });
+        LinearLayout.LayoutParams rglp = new LinearLayout.LayoutParams(-2, dp(28));
+        rglp.leftMargin = dp(5);
+        hdr.addView(bRefGar, rglp);
+        col.addView(hdr, cardLp(dp(12)));
+
+        garageListContainer = new LinearLayout(this);
+        garageListContainer.setOrientation(LinearLayout.VERTICAL);
+        col.addView(garageListContainer, cardLp(dp(8)));
+        return sv;
+    }
+
+    private View buildSyncTab() {
+        ScrollView sv = new ScrollView(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(14), dp(12), dp(14), dp(16));
+        sv.addView(col);
+
+        // Transport Mode + Host Card
+        LinearLayout hostCard = cardLayout();
+        TextView hTitle = new TextView(this);
+        hTitle.setText("CONNECTION TRANSPORT (AUTO WI-FI -> BLUETOOTH FALLBACK)");
+        hTitle.setTextColor(ACCENT_CYAN);
+        hTitle.setTextSize(11);
+        hTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        hostCard.addView(hTitle);
+
+        btnTransportMode = actionBtn("", ACCENT_BLUE, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                int cur = AssistantApiClient.getTransportMode(MainActivity.this);
+                int next = (cur + 1) % 3;
+                AssistantApiClient.setTransportMode(MainActivity.this, next);
+                refreshSyncStatus();
+                fetchLiveAsync();
+            }
+        });
+        hostCard.addView(btnTransportMode, cardLp(dp(8)));
+
+        etHostIp = new EditText(this);
+        etHostIp.setHint("e.g. 192.168.43.1 (Hotspot) or 100.x.x.x (Tailscale)");
+        etHostIp.setText(AssistantApiClient.getEffectiveHost(this));
+        etHostIp.setTextColor(Color.WHITE);
+        etHostIp.setHintTextColor(0xFF64748B);
+        etHostIp.setSingleLine(true);
+        hostCard.addView(etHostIp);
+
+        LinearLayout hBtns = row2();
+        hBtns.addView(actionBtn("Auto-Discover", ACCENT_BLUE, new View.OnClickListener() {
+            @Override public void onClick(View v) { autoDiscoverAsync(); }
+        }), btnLp(0));
+        hBtns.addView(actionBtn("Save Host IP", ACCENT_GREEN, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String ip = etHostIp.getText().toString().trim();
+                AssistantApiClient.saveHost(MainActivity.this, ip);
+                Toast.makeText(MainActivity.this, "Saved " + ip, Toast.LENGTH_SHORT).show();
+                fetchLiveAsync();
+            }
+        }), btnLp(dp(8)));
+        hostCard.addView(hBtns, cardLp(dp(8)));
+        col.addView(hostCard, cardLp(0));
+
+        // Mobile 4G Cloud Relay (Works away from car over Cellular, Zero Extra APKs)
+        LinearLayout relayCard = cardLayout();
+        TextView rTitle = new TextView(this);
+        rTitle.setText("MOBILE 4G CLOUD RELAY (360 CAM + TELEMETRY ANYWHERE)");
+        rTitle.setTextColor(0xFFC084FC);
+        rTitle.setTextSize(11);
+        rTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        relayCard.addView(rTitle);
+
+        tvRelayStatus = new TextView(this);
+        tvRelayStatus.setTextColor(0xFFE2E8F0);
+        tvRelayStatus.setTextSize(12);
+        tvRelayStatus.setPadding(0, dp(6), 0, dp(6));
+        relayCard.addView(tvRelayStatus);
+
+        etRelayKey = new EditText(this);
+        etRelayKey.setHint("Pairing Key (e.g. PB7-XXXX-XXXX-XXXX, auto-syncs on local connect)");
+        etRelayKey.setText(RemoteRelayClient.getPairingKey(this));
+        etRelayKey.setTextColor(Color.WHITE);
+        etRelayKey.setHintTextColor(0xFF64748B);
+        etRelayKey.setSingleLine(true);
+        relayCard.addView(etRelayKey);
+
+        etRelayBroker = new EditText(this);
+        etRelayBroker.setHint("Broker (leave 'auto' for EMQX/HiveMQ TLS)");
+        etRelayBroker.setText(RemoteRelayClient.getBrokerSpec(this));
+        etRelayBroker.setTextColor(0xFFCBD5E1);
+        etRelayBroker.setHintTextColor(0xFF64748B);
+        etRelayBroker.setSingleLine(true);
+        relayCard.addView(etRelayBroker);
+
+        LinearLayout rBtns = row2();
+        rBtns.addView(actionBtn("Connect Relay", 0xFF7C3AED, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                RemoteRelayClient.savePairingKey(MainActivity.this, etRelayKey.getText().toString().trim());
+                RemoteRelayClient.saveBrokerSpec(MainActivity.this, etRelayBroker.getText().toString().trim());
+                RemoteRelayClient.getInstance().restartIfConfigured(MainActivity.this);
+                Toast.makeText(MainActivity.this, "Connecting E2E 4G Relay...", Toast.LENGTH_SHORT).show();
+                refreshSyncStatus();
+            }
+        }), btnLp(0));
+        rBtns.addView(actionBtn("Copy Key", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                String k = etRelayKey.getText().toString().trim();
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null && !k.isEmpty()) {
+                    cm.setPrimaryClip(ClipData.newPlainText("PassatB7 Key", k));
+                    Toast.makeText(MainActivity.this, "Copied Pairing Key", Toast.LENGTH_SHORT).show();
+                }
+            }
+        }), btnLp(dp(8)));
+        relayCard.addView(rBtns, cardLp(dp(8)));
+
+        btnSentryToggle = actionBtn("", 0xFF047857, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                RemoteRelayClient.setSentryEnabled(MainActivity.this, !RemoteRelayClient.isSentryEnabled(MainActivity.this));
+                refreshSyncStatus();
+            }
+        });
+        relayCard.addView(btnSentryToggle, cardLp(dp(8)));
+
+        LinearLayout bkRow = row2();
+        bkRow.addView(actionBtn("Backup Full DB (JSON)", 0xFF0F766E, new View.OnClickListener() {
+            @Override public void onClick(View v) { exportFullBackupAsync(); }
+        }), btnLp(0));
+        bkRow.addView(actionBtn("Restore JSON", 0xFF334155, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                try { startActivityForResult(i, REQ_BACKUP_RESTORE); } catch (Throwable ignored) {}
+            }
+        }), btnLp(dp(8)));
+        relayCard.addView(bkRow, cardLp(dp(8)));
+        relayCard.addView(actionBtn("Check / Auto-Update Apps 🔄 (v" + com.passatb7.BuildStamp.VERSION_NAME + ")", 0xFF1D4ED8, new View.OnClickListener() {
+            @Override public void onClick(View v) { checkAndShowOtaDialog(true); }
+        }), cardLp(dp(8)));
+        col.addView(relayCard, cardLp(dp(12)));
+
+        // Firebase Cloud (Firestore DB + Storage + Auth + Web Dashboard)
+        LinearLayout fbCard = cardLayout();
+        TextView fbTitle = new TextView(this);
+        fbTitle.setText("FIREBASE CLOUD (FIRESTORE + STORAGE + WEB DASHBOARD)");
+        fbTitle.setTextColor(0xFFFB923C);
+        fbTitle.setTextSize(11);
+        fbTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        fbCard.addView(fbTitle);
+
+        tvFirebaseStatus = new TextView(this);
+        tvFirebaseStatus.setTextColor(0xFFE2E8F0);
+        tvFirebaseStatus.setTextSize(12);
+        tvFirebaseStatus.setPadding(0, dp(6), 0, dp(6));
+        fbCard.addView(tvFirebaseStatus);
+
+        LinearLayout fbBtns = row2();
+        fbBtns.addView(actionBtn("Cloud Sign-In / Pair Account", 0xFFEA580C, new View.OnClickListener() {
+            @Override public void onClick(View v) { showFirebaseAuthDialog(); }
+        }), btnLp(0));
+        fbBtns.addView(actionBtn("Sync Now + Web App", ACCENT_BLUE, new View.OnClickListener() {
+            @Override public void onClick(View v) { syncAndOpenFirebaseWeb(); }
+        }), btnLp(dp(8)));
+        fbCard.addView(fbBtns, cardLp(dp(4)));
+
+        LinearLayout fbCarBtns = row2();
+        fbCarBtns.addView(actionBtn("Backup ALL Headunit -> Cloud ⬆️", 0xFF047857, new View.OnClickListener() {
+            @Override public void onClick(View v) { triggerHeadunitCloudBackupOrRestore(false); }
+        }), btnLp(0));
+        fbCarBtns.addView(actionBtn("Restore Headunit <- Cloud ⬇️", 0xFF334155, new View.OnClickListener() {
+            @Override public void onClick(View v) { triggerHeadunitCloudBackupOrRestore(true); }
+        }), btnLp(dp(8)));
+        fbCard.addView(fbCarBtns, cardLp(dp(6)));
+        col.addView(fbCard, cardLp(dp(12)));
+
+        // Notification Bubble Forwarder + VoIP Call Sync
+        LinearLayout syncCard = cardLayout();
+        TextView sTitle = new TextView(this);
+        sTitle.setText("NOTIFICATION BUBBLES & VOIP CALL SYNC (BLUETOOTH)");
+        sTitle.setTextColor(ACCENT_CYAN);
+        sTitle.setTextSize(11);
+        sTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        syncCard.addView(sTitle);
+
+        tvSyncStatus = new TextView(this);
+        tvSyncStatus.setTextColor(0xFFE2E8F0);
+        tvSyncStatus.setTextSize(13);
+        tvSyncStatus.setPadding(0, dp(8), 0, dp(10));
+        syncCard.addView(tvSyncStatus);
+
+        btnNotifFwd = actionBtn("", ACCENT_GREEN, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                CarDispatcher.setNotifForwardEnabled(MainActivity.this,
+                        !CarDispatcher.isNotifForwardEnabled(MainActivity.this));
+                refreshSyncStatus();
+            }
+        });
+        syncCard.addView(btnNotifFwd, cardLp(dp(4)));
+
+        syncCard.addView(actionBtn("1. Enable Notification Access", ACCENT_BLUE, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+            }
+        }), cardLp(dp(8)));
+        syncCard.addView(actionBtn("2. Select Paired Car Headunit (Bluetooth)", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) { pickHeadunitBtDevice(); }
+        }), cardLp(dp(8)));
+
+        LinearLayout testRow = row2();
+        testRow.addView(actionBtn("Test Bubble Notif", 0xFF0284C7, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                CarDispatcher.sendNotificationAsync(MainActivity.this, "com.whatsapp", "WhatsApp",
+                        "Passat B7 Test", "Floating notification bubble works over Bluetooth!", System.currentTimeMillis());
+                Toast.makeText(MainActivity.this, "Sent test Notification Bubble!", Toast.LENGTH_SHORT).show();
+            }
+        }), btnLp(0));
+        testRow.addView(actionBtn("Test Messenger Call", ACCENT_GREEN, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                CarDispatcher.sendAsync(MainActivity.this, "Messenger", "Test Caller (Phone)", "", "RINGING");
+                Toast.makeText(MainActivity.this, "Sent test VoIP call modal!", Toast.LENGTH_SHORT).show();
+            }
+        }), btnLp(dp(8)));
+        syncCard.addView(testRow, cardLp(dp(8)));
+
+        col.addView(syncCard, cardLp(dp(12)));
+
+        // Synced Offline Headunit Event Logs
+        LinearLayout logCard = cardLayout();
+        LinearLayout lh = row2();
+        lh.setGravity(Gravity.CENTER_VERTICAL);
+        TextView lTitle = new TextView(this);
+        lTitle.setText("HEADUNIT LOCAL LOGS (GROUPED)");
+        lTitle.setTextColor(ACCENT_CYAN);
+        lTitle.setTextSize(11);
+        lTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        lh.addView(lTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+        lh.addView(actionBtn("+ All", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (cacheDb != null) {
+                    expandedGroups.addAll(LogGroupHelper.collectAllGroupKeys(jsonArrayToList(cacheDb.getCachedLogs(150)), "L:", "ts"));
+                    refreshSyncStatus();
+                }
+            }
+        }), new LinearLayout.LayoutParams(-2, dp(28)));
+        Button bFoldLog = actionBtn("- Fold", 0xFF1E293B, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                removeKeysWithPrefix("L:");
+                refreshSyncStatus();
+            }
+        });
+        LinearLayout.LayoutParams lflp = new LinearLayout.LayoutParams(-2, dp(28));
+        lflp.leftMargin = dp(5);
+        lh.addView(bFoldLog, lflp);
+        Button bSyncNow = actionBtn("Sync", ACCENT_BLUE, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                triggerAutoSync(AssistantApiClient.getEffectiveHost(MainActivity.this), true);
+            }
+        });
+        LinearLayout.LayoutParams lslp = new LinearLayout.LayoutParams(-2, dp(28));
+        lslp.leftMargin = dp(5);
+        lh.addView(bSyncNow, lslp);
+        logCard.addView(lh);
+
+        tvSyncedLogs = new TextView(this);
+        tvSyncedLogs.setTextColor(0xFFCBD5E1);
+        tvSyncedLogs.setTextSize(11);
+        tvSyncedLogs.setTypeface(Typeface.MONOSPACE);
+        tvSyncedLogs.setPadding(0, dp(8), 0, dp(4));
+        logCard.addView(tvSyncedLogs);
+
+        syncLogsContainer = new LinearLayout(this);
+        syncLogsContainer.setOrientation(LinearLayout.VERTICAL);
+        logCard.addView(syncLogsContainer, new LinearLayout.LayoutParams(-1, -2));
+        col.addView(logCard, cardLp(dp(12)));
+        return sv;
+    }
+
+    private void switchTab(int idx) {
+        currentTab = idx;
+        for (int i = 0; i < 5; i++) {
+            tabPages[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(dp(11));
+            bg.setColor(i == idx ? ACCENT_BLUE : 0xFF131C2B);
+            navBtns[i].setBackground(bg);
+            navBtns[i].setTextColor(i == idx ? Color.WHITE : TEXT_MUTED);
+        }
+        if (idx == 1) {
+            refreshTripsAsync();
+            refreshGeofencesAsync();
+        } else if (mapWeb != null) {
+            MapWebHelper.pausePlay(mapWeb);
+        }
+        if (idx == 2) {
+            refreshDvrListAsync();
+            refreshLastParkSnapPreview();
+        } else if (mjpegView != null) {
+            mjpegView.stopStream();
+        }
+        if (idx == 3) refreshGarageAsync();
+        if (idx == 4) refreshSyncStatus();
+    }
+
+    private void fetchLiveAsync() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String activeHost = host;
+                JSONObject d = AssistantApiClient.fetchLive(MainActivity.this, activeHost);
+                if (d == null && AssistantApiClient.getTransportMode(MainActivity.this) != AssistantApiClient.MODE_BT_ONLY) {
+                    long now = System.currentTimeMillis();
+                    if (now - lastAutoDiscoverMs >= 5000L) {
+                        lastAutoDiscoverMs = now;
+                        String found = AssistantApiClient.autoDiscoverHost(MainActivity.this);
+                        if (!TextUtils.isEmpty(found) && !found.equals(activeHost)) {
+                            activeHost = found;
+                            d = AssistantApiClient.fetchLive(MainActivity.this, activeHost);
+                        }
+                    }
+                }
+                final String finalHost = activeHost;
+                final JSONObject finalData = d;
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (finalData != null && etHostIp != null && !finalHost.equals(etHostIp.getText().toString().trim())) {
+                            etHostIp.setText(finalHost);
+                        }
+                        applyLiveData(finalHost, finalData);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void restoreCachedOfflineState() {
+        try {
+            String liveStr = cacheDb.getMeta("last_live_json", "");
+            if (!TextUtils.isEmpty(liveStr)) {
+                applyLiveData(AssistantApiClient.getEffectiveHost(this), new JSONObject(liveStr), true);
+            }
+            JSONArray cachedTrips = cacheDb.getCachedTrips();
+            if (cachedTrips.length() > 0) renderTrips(cachedTrips);
+            JSONObject cachedGar = cacheDb.getCachedGarage();
+            if (cachedGar != null) renderGarage(cachedGar);
+        } catch (Throwable ignored) {}
+    }
+
+    private void triggerAutoSync(final String host, final boolean showToast) {
+        long now = System.currentTimeMillis();
+        if (syncingNow) return;
+        if (!showToast && (now - lastSyncTryMs) < 20000L) return;
+        syncingNow = true;
+        lastSyncTryMs = now;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    for (PhoneCacheDb.PendingOp op : cacheDb.getPendingOps()) {
+                        JSONObject res = AssistantApiClient.postJson(MainActivity.this, host, op.path, new JSONObject(op.payload));
+                        if (res != null && res.optBoolean("ok", false)) {
+                            cacheDb.deletePendingOp(op.id);
+                        }
+                    }
+                    long since = cacheDb.getLastSyncMs();
+                    final JSONObject sync = AssistantApiClient.fetchSync(MainActivity.this, host, since);
+                    if (sync != null) {
+                        cacheDb.applySyncPayload(sync);
+                        FirebaseCloudClient.syncGarageAndTripsToCloud(MainActivity.this, cacheDb);
+                        handler.post(new Runnable() {
+                            @Override public void run() {
+                                if (currentTab == 1) renderTrips(cacheDb.getCachedTrips());
+                                if (currentTab == 3) renderGarage(cacheDb.getCachedGarage());
+                                if (currentTab == 4) refreshSyncStatus();
+                                if (showToast) {
+                                    int n = sync.optJSONArray("trips") != null ? sync.optJSONArray("trips").length() : 0;
+                                    Toast.makeText(MainActivity.this, "Synced " + n + " trips + logs + garage", Toast.LENGTH_SHORT).show();
+                                }
+                            }
+                        });
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    syncingNow = false;
+                }
+            }
+        }).start();
+    }
+
+    private void applyLiveData(String host, JSONObject d) {
+        applyLiveData(host, d, false);
+    }
+
+    private void applyLiveData(String host, JSONObject d, boolean fromCache) {
+        if (d == null) {
+            wasConnected = false;
+            String ls = cacheDb != null ? cacheDb.getMeta("last_phone_sync_wall", "") : "";
+            String badge = "OFFLINE";
+            if (!TextUtils.isEmpty(ls)) {
+                try { badge = "CACHED (" + dfShort.format(new Date(Long.parseLong(ls))) + ")"; } catch (Throwable ignored) {}
+            }
+            setPill(tvHeaderConn, badge, 0xFF3F1D2B, 0xFFFCA5A5);
+            speedGauge.update(0f, 0f, -1, "P", "Parked / Offline", false);
+            return;
+        }
+        if (!fromCache) {
+            cacheDb.putMeta("last_live_json", d.toString());
+            if (!wasConnected || (System.currentTimeMillis() - lastSyncTryMs) >= 25000L) {
+                wasConnected = true;
+                triggerAutoSync(host, false);
+            }
+            String tr = AssistantApiClient.sLastTransport;
+            int pillBg = AssistantApiClient.sUsingRelay ? 0xFF4C1D95
+                    : (AssistantApiClient.sUsingBluetooth ? 0xFF1E3A8A : 0xFF064E3B);
+            int pillFg = AssistantApiClient.sUsingRelay ? 0xFFE9D5FF
+                    : (AssistantApiClient.sUsingBluetooth ? 0xFF93C5FD : 0xFF6EE7B7);
+            setPill(tvHeaderConn, tr, pillBg, pillFg);
+        } else {
+            setPill(tvHeaderConn, "CACHED SNAPSHOT", 0xFF334155, 0xFFE2E8F0);
+        }
+
+        float volt = (float) d.optDouble("volt", -1.0);
+        if (volt > 1f) {
+            setPill(tvHeaderVolt, String.format(Locale.US, "%.1f V", volt),
+                    volt < 11.8f ? 0xFF7F1D1D : 0xFF1E293B, volt < 11.8f ? 0xFFFCA5A5 : ACCENT_GREEN);
+        } else {
+            setPill(tvHeaderVolt, "-- V", 0xFF1E293B, TEXT_MUTED);
+        }
+
+        float spd = (float) d.optDouble("speed", 0.0);
+        float maxSpd = (float) d.optDouble("tripMaxSpeed", 0.0);
+        float avgSpd = (float) d.optDouble("tripAvgSpeed", 0.0);
+        double tripKm = d.optDouble("tripKm", 0.0);
+        long durSec = d.optLong("tripDurationSec", 0L);
+        int rpm = d.optInt("rpm", -1);
+        int estGear = d.optInt("estGear", 0);
+        int canGear = d.optInt("canGear", -1);
+        float ratio = (float) d.optDouble("gearRatio", 0.0);
+        int rpm100 = d.optInt("rpmPer100Kmh", 0);
+        String shiftHint = d.optString("shiftHint", "P");
+        String gearLabel = estGear > 0 ? ("D" + estGear) : gearLabel(canGear);
+
+        speedGauge.update(spd, maxSpd, rpm, gearLabel,
+                estGear > 0 ? String.format(Locale.US, "Ratio %.2f · %s", ratio, shiftHint) : "2.0 TDI 130kW DQ250", true);
+
+        tvDsgRatio.setText(estGear > 0 ? String.format(Locale.US, "D%d (%.2f : 1)", estGear, ratio) : gearLabel + " · Idle");
+        double estHp = d.optDouble("estHp", 0.0);
+        double estNm = d.optDouble("estNm", 0.0);
+        tvShiftAdvisor.setText((estHp >= 12 ? String.format(Locale.US, "%.0fHP/%.0fNm · ", estHp, estNm)
+                : (rpm100 > 0 ? (rpm100 + " r/100 · ") : "")) + shiftHint);
+
+        curSym = d.optString("currencySymbol", curSym);
+        if (curSym.isEmpty()) curSym = "KM";
+        if (d.optDouble("fuelPrice", 0.0) > 0.2) curFuelPrice = d.optDouble("fuelPrice");
+        if (d.optDouble("fuelCalFactor", 0.0) > 0.5) curFuelCal = d.optDouble("fuelCalFactor");
+        curGalaOn = d.optBoolean("galaEnabled", curGalaOn);
+        curSpeedLimKmh = d.optInt("speedLimitWarnKmh", curSpeedLimKmh);
+        lastHudState = d.optBoolean("hudEnabled", lastHudState);
+        lastTtsState = d.optBoolean("ttsEnabled", lastTtsState);
+        if (btnHudToggle != null) btnHudToggle.setText("HUD: " + (lastHudState ? "ON" : "OFF"));
+        if (btnTtsToggle != null) btnTtsToggle.setText("TTS: " + (lastTtsState ? "ON" : "OFF"));
+        if (btnCamToggle != null) btnCamToggle.setText(mjpegView.isStreaming() ? "Stop Live" : "Connect 360");
+        if (btnCamSentry != null) {
+            boolean senAct = d.optBoolean("sentryActive", false);
+            int senCnt = d.optInt("sentryFrameCount", 0);
+            btnCamSentry.setText(senAct ? ("Sentry (" + senCnt + ")") : "Sentry 👁");
+        }
+        if (mjpegView != null) {
+            mjpegView.updateOverlays(d.optInt("canSteerDeg", 0), d.optString("canRadar", ""));
+        }
+
+        double instL100 = d.optDouble("instantFuelL100", -1.0);
+        double fuelRateLh = d.optDouble("fuelRateLh", 0.0);
+        double tripAvgL = d.optDouble("tripAvgFuel", 0.0);
+        double tripLiters = d.optDouble("tripFuelLiters", 0.0);
+        double tripDrvL = d.optDouble("tripDriveFuelL", tripLiters);
+        double tripIdlL = d.optDouble("tripIdleFuelL", 0.0);
+        double tripCost = tripLiters * curFuelPrice;
+        long drvSec = d.optLong("tripDriveSec", Math.max(0L, durSec - d.optLong("tripIdleSec", 0L)));
+        long idlSec = d.optLong("tripIdleSec", 0L);
+
+        tvLiveFuel.setText((instL100 > 0 ? String.format(Locale.US, "%.1f L/100", instL100) : "-- L/100")
+                + String.format(Locale.US, " · %.2f L/h", fuelRateLh));
+        tvTripFuel.setText(String.format(Locale.US, "%.2f L (%.2f %s) · %.1f L/100", tripLiters, tripCost, curSym, tripAvgL));
+
+        tvTripKm.setText(String.format(Locale.US, "%.2f km", tripKm));
+        tvMaxSpd.setText(String.format(Locale.US, "%.0f km/h", maxSpd));
+        tvAvgSpd.setText(String.format(Locale.US, "%.1f km/h", avgSpd));
+        tvDuration.setText(formatDuration(drvSec) + " / " + formatDuration(idlSec));
+
+        if (tvDriveIdleCard != null) {
+            long idlePct = durSec > 0 ? Math.round((idlSec * 100.0) / durSec) : 0;
+            double todL = d.optDouble("todayFuelLiters", 0.0);
+            double todDrvL = d.optDouble("todayDriveFuelL", 0.0);
+            double todIdlL = d.optDouble("todayIdleFuelL", 0.0);
+            long todDrvS = d.optLong("todayDriveSec", 0L);
+            long todIdlS = d.optLong("todayIdleSec", 0L);
+            double allL = d.optDouble("totalFuelLiters", 0.0);
+            double allIdlL = d.optDouble("totalIdleFuelL", 0.0);
+            long allDrvS = d.optLong("totalDriveSec", 0L);
+            long allIdlS = d.optLong("totalIdleSec", 0L);
+            int score = d.optInt("tripDrivingScore", 100);
+            int brk = d.optInt("tripHardBrakes", 0);
+            int acc = d.optInt("tripHardAccels", 0);
+            tvDriveIdleCard.setText(String.format(Locale.US,
+                    "Trip: Drive %s (%.2f L)  |  Idle %s (%.2f L · %d%%)\n"
+                    + "Today: %.2f L (Drv %s / %.2fL · Idl %s / %.2fL)\n"
+                    + "All-Time: %.1f L (Drv %s · Idl %s / %.2f L)  |  Score %d/100 (%d↓ %d↑)",
+                    formatDuration(drvSec), tripDrvL, formatDuration(idlSec), tripIdlL, idlePct,
+                    todL, formatDuration(todDrvS), todDrvL, formatDuration(todIdlS), todIdlL,
+                    allL, formatDuration(allDrvS), formatDuration(allIdlS), allIdlL,
+                    score, brk, acc));
+        }
+
+        double crankV = d.optDouble("lastCrankMinVolt", -1.0);
+        tvVoltCard.setText(volt > 1f
+                ? (String.format(Locale.US, "%.1f V", volt) + (crankV > 1.0 ? String.format(Locale.US, " · Crank %.1fV", crankV) : ""))
+                : "-- V");
+        float cool = (float) d.optDouble("coolantC", -999.0);
+        tvCoolantCard.setText(cool > -100f ? String.format(Locale.US, "%.0f °C", cool) : "-- °C");
+        String ot = d.optString("outTemp", "");
+        tvOutTempCard.setText(ot.isEmpty() ? "--" : ot);
+        tvTotalKmCard.setText(String.format(Locale.US, "%.1f / %.0f km",
+                d.optDouble("todayKm", 0.0), d.optDouble("totalKm", 0.0)));
+
+        double avgFuel = d.optDouble("canAvgFuel", -1.0);
+        int rng = d.optInt("canRangeKm", -1);
+        double tankL = d.optDouble("tankLitersRemaining", -1.0);
+        double tankCap = d.optDouble("tankCapacityL", 70.0);
+        tvFuelRangeCard.setText((tankL > 0 ? String.format(Locale.US, "%.1f/%.0fL", tankL, tankCap)
+                : (avgFuel > 0 ? String.format(Locale.US, "%.1f L", avgFuel) : "--"))
+                + " · " + (rng >= 0 ? (rng + " km") : "--"));
+
+        int doors = d.optInt("doorMask", 0);
+        int hb = d.optInt("canHandbrake", -1);
+        tvDoorsCard.setText((doors == 0 ? "Closed" : "Door Open!") + (hb == 1 ? " · (P)" : ""));
+        tvDoorsCard.setTextColor(doors == 0 ? ACCENT_GREEN : 0xFFEF4444);
+        if (car3dWeb != null && doors != lastDoorMask) {
+            lastDoorMask = doors;
+            Car3DWebHelper.setDoorsState(car3dWeb, doors != 0);
+        }
+
+        String track = d.optString("mediaTrack", "");
+        tvNowPlaying.setText(track.isEmpty() ? "Media: Idle" : ("Now Playing: " + track));
+
+        double odo = d.optDouble("bestOdoKm", d.optDouble("latestOdometerKm", 0.0));
+        double canMile = d.optDouble("canMileageKm", 0.0);
+        if (canMile > odo) odo = canMile;
+        if (odo > 0) latestOdometerKm = odo;
+
+        double oilC = d.optDouble("obdOilTempC", -999.0);
+        double railBar = d.optDouble("obdRailBar", -1.0);
+        double mafGs = d.optDouble("obdMafGs", -1.0);
+        String oilSt = d.optString("oilWarmupState", "Cold");
+        tvOilRailCard.setText((oilC > -100 ? String.format(Locale.US, "%.0f°C", oilC) : "--°C")
+                + " (" + oilSt + ") · " + (railBar > 0 ? String.format(Locale.US, "%.0fb", railBar) : "--")
+                + " · " + (mafGs > 0 ? String.format(Locale.US, "%.1fg/s", mafGs) : "--"));
+
+        boolean regenAct = d.optBoolean("dpfRegenActive", false);
+        double kmSinceRegen = d.optDouble("dpfKmSinceRegen", -1.0);
+        String odoSrc = d.optString("odoSource", "Est");
+        tvDpfSummary.setText((odo > 0 ? String.format(Locale.US, "%.0f km (%s)", odo, odoSrc) : "-- km")
+                + " · " + (regenAct ? "REGEN ACTIVE!" : (kmSinceRegen >= 0 ? String.format(Locale.US, "DPF %.0f km ago", kmSinceRegen) : ("Regens: " + d.optInt("dpfRegenCount", 0)))));
+        tvDpfSummary.setTextColor(regenAct ? 0xFFEF4444 : ACCENT_AMBER);
+
+        double dpfTemp = d.optDouble("dpfTempC", -999.0);
+        double dpfDp = d.optDouble("obdDpfDiffPressKpa", -999.0);
+        double dpfSoot = d.optDouble("dpfSootMassG", -1.0);
+        double dpfSootMeas = d.optDouble("dpfSootMeasuredG", -999.0);
+        double dpfAsh = d.optDouble("dpfOilAshL", -1.0);
+        double startOdo = d.optDouble("startOdoKm", 0.0);
+        double endOdo = d.optDouble("endOdoKm", 0.0);
+        long lastRegenTs = d.optLong("dpfLastRegenMs", 0L);
+        String dpfHint = d.optString("dpfAdvisorHint", "");
+        tvDpfDetails.setText(String.format(Locale.US,
+                "Status: %s (%s) · %s\nDPF/EGT Temp: %s °C  |  Peak: %s °C  |  ΔP: %s kPa\nUDS Soot: %s (Meas %s)  |  Oil Ash: %s\nTrip Odo: %.0f -> %.0f km  |  Last Regen: %s (%d total)\nForecast: %s",
+                regenAct ? "ACTIVE REGEN" : "Idle", d.optString("dpfRegenReason", "Idle"),
+                d.optString("dpfThermalZone", "--"),
+                dpfTemp > -40 ? String.format(Locale.US, "%.0f", dpfTemp) : "--",
+                d.optDouble("dpfPeakTempC", -999.0) > -40 ? String.format(Locale.US, "%.0f", d.optDouble("dpfPeakTempC")) : "--",
+                dpfDp > -900 ? String.format(Locale.US, "%.1f", dpfDp) : "--",
+                dpfSoot >= 0 ? String.format(Locale.US, "%.1fg", dpfSoot) : "--",
+                dpfSootMeas > -50 ? String.format(Locale.US, "%.1fg", dpfSootMeas) : "--",
+                dpfAsh >= 0 ? String.format(Locale.US, "%.3fL", dpfAsh) : "--",
+                startOdo, endOdo,
+                lastRegenTs > 0 ? dfShort.format(new Date(lastRegenTs)) : "None yet",
+                d.optInt("dpfRegenCount", 0),
+                dpfHint.isEmpty() ? "--" : dpfHint));
+
+        if (tvTdiCoachCard != null) {
+            int cLvl = d.optInt("tdiCoachLevel", 0);
+            double cDip = d.optDouble("lastCrankMinVolt", -1.0);
+            String turboH = d.optString("turboHealth", "OK");
+            String vntSt = d.optString("vntStatus", "Standby");
+            String glowSt = d.optString("glowHealthSummary", "Waiting Cold Start");
+            String dsgSt = d.optString("dsgHealthSummary", "Standby (7E1)");
+            String injSt = d.optString("injBalanceStatus", "Waiting Idle");
+            String injCsv = d.optString("injDevCsv", "");
+            String bemSt = d.optString("bemSohSummary", "Waiting Starts");
+            String hazSt = d.optString("hazardAlert", "");
+            String tpmsSt = d.optString("tpmsStatus", "Wait");
+            String brkSt = d.optString("brakeDragStatus", "Wait");
+            String egrSt = d.optString("egrSwirlStatus", "--");
+            String drvNm = d.optString("activeDriverName", "Default");
+            String brdSt = d.optString("borderVignetteAlert", "");
+            String dpfPas = d.optString("dpfPassiveHint", "");
+            boolean valAct = d.optBoolean("valetActive", false);
+            int valAlt = d.optInt("valetAlerts", 0);
+            tvTdiCoachCard.setText(String.format(Locale.US,
+                    "Coach: %s  |  Turbo: %s  |  VNT: %s\nCrank: %s (%s)  |  BEM: %s\nGlow: %s  |  DSG DQ250: %s\nInjectors: %s%s  |  EGR/Swirl: %s\nTPMS: %s  |  Brakes: %s\nDriver: %s  |  Valet: %s%s%s%s",
+                    d.optString("tdiCoachStatus", "TDI Normal"), turboH, vntSt,
+                    cDip > 1.0 ? String.format(Locale.US, "%.1f V", cDip) : "--",
+                    d.optString("crankHealth", "Wait"), bemSt,
+                    glowSt, dsgSt,
+                    injSt, injCsv.isEmpty() ? "" : (" [" + injCsv + "]"), egrSt,
+                    tpmsSt, brkSt,
+                    drvNm,
+                    valAct ? ("ARMED (" + valAlt + " alerts)") : "Off",
+                    hazSt.isEmpty() ? "" : ("\n" + hazSt),
+                    brdSt.isEmpty() ? "" : ("\n" + brdSt),
+                    dpfPas.isEmpty() ? "" : ("\nDPF Tip: " + dpfPas)));
+            tvTdiCoachCard.setTextColor((cLvl >= 2 || !"OK".equals(turboH) || valAct || !hazSt.isEmpty() || brdSt.startsWith("⚠️")) ? ACCENT_AMBER : (cLvl == 0 ? ACCENT_GREEN : 0xFFE2E8F0));
+        }
+        if (btnValetToggle != null) {
+            boolean va = d.optBoolean("valetActive", false);
+            btnValetToggle.setText(va ? "🔑 Valet: ON (" + d.optInt("valetAlerts", 0) + ")" : "🔑 Valet: OFF");
+        }
+
+        if (tvPerfCard != null) {
+            double b060 = d.optDouble("best060Sec", -1.0);
+            double b0100 = d.optDouble("best0100Sec", -1.0);
+            double b80120 = d.optDouble("best80120Sec", -1.0);
+            double bQtr = d.optDouble("bestQtrSec", -1.0);
+            double bBrk = d.optDouble("bestBrakeDistM", -1.0);
+            tvPerfCard.setText(String.format(Locale.US,
+                    "Status: %s\n0-60: %s · 0-100: %s · 80-120: %s · ¼mi: %s · 100-0: %s",
+                    d.optString("perfStatus", "Standstill to Auto-Arm"),
+                    b060 > 0 ? String.format(Locale.US, "%.2fs", b060) : "--",
+                    b0100 > 0 ? String.format(Locale.US, "%.2fs", b0100) : "--",
+                    b80120 > 0 ? String.format(Locale.US, "%.2fs", b80120) : "--",
+                    bQtr > 0 ? String.format(Locale.US, "%.2fs", bQtr) : "--",
+                    bBrk > 0 ? String.format(Locale.US, "%.1fm", bBrk) : "--"));
+        }
+        if (!fromCache) {
+            PassatWidgetProvider.refreshAll(this);
+        }
+
+        boolean mil = d.optBoolean("obdMilOn", false);
+        String storedDtc = d.optString("obdDtcStored", "");
+        String pendDtc = d.optString("obdDtcPending", "");
+        String permDtc = d.optString("obdDtcPermanent", "");
+        String canWarn = d.optString("canWarnings", "OK");
+        int distClr = d.optInt("obdDistSinceClearKm", -1);
+        String inj = d.optString("injectorStatus", "--");
+        String rdn = d.optString("obdReadinessSummary", "--");
+        String stDesc = d.optString("obdDtcStoredDesc", "");
+        tvDtcDetails.setText(String.format(Locale.US,
+                "MIL: %s (%d)  |  Clr: %s km  |  Inj: %s\nStored: %s%s  |  Pending: %s  |  Perm: %s\nReadiness: %s\nCAN: %s  |  Svc: %s km",
+                mil ? "ON!" : "OFF", d.optInt("obdDtc", 0),
+                distClr >= 0 ? String.valueOf(distClr) : "--", inj,
+                storedDtc.isEmpty() ? "None" : storedDtc,
+                stDesc.isEmpty() ? "" : (" (" + stDesc + ")"),
+                pendDtc.isEmpty() ? "None" : pendDtc,
+                permDtc.isEmpty() ? "None" : permDtc,
+                rdn, canWarn,
+                d.optInt("canCarCheckMile", -1) > 0 ? String.valueOf(d.optInt("canCarCheckMile")) : "--"));
+        tvDtcDetails.setTextColor((mil || !storedDtc.isEmpty() || !"OK".equals(canWarn)) ? 0xFFFCA5A5 : 0xFFE2E8F0);
+
+        if (liveScopeView != null) {
+            float scopeT = dpfTemp > -40 ? (float) dpfTemp : (cool > -40 ? cool : 0f);
+            liveScopeView.addSample((float) d.optDouble("obdBoostBar", 0.0), rpm > 0 ? rpm : 0, scopeT, (float) railBar);
+        }
+
+        boolean obdOn = d.optBoolean("obdConnected", false);
+        lastObdState = obdOn;
+        if (btnObdToggle != null) {
+            btnObdToggle.setText(obdOn ? "Stop OBD2" : "Start OBD2");
+        }
+        String obdSt = d.optString("obdStatus", "Idle");
+        if (obdOn) {
+            double boost = d.optDouble("obdBoostBar", 0.0);
+            tvObdDetails.setText(String.format(Locale.US,
+                    "%s | RPM: %d | Boost: %.2f bar (%d kPa)\nThrottle: %.0f%% | Load: %.0f%% | Intake: %.0f°C | DTC: %d",
+                    obdSt, d.optInt("obdRpm", 0), boost, d.optInt("obdMapKpa", 0),
+                    d.optDouble("obdThrottlePct", 0.0), d.optDouble("obdLoadPct", 0.0),
+                    d.optDouble("obdIntakeC", 0.0), d.optInt("obdDtc", 0)));
+        } else {
+            tvObdDetails.setText("Status: " + obdSt);
+        }
+
+        double lat = d.optDouble("lat", 0.0);
+        double lon = d.optDouble("lon", 0.0);
+        double pLat = d.optDouble("parkedLat", 0.0);
+        double pLon = d.optDouble("parkedLon", 0.0);
+        boolean pValid = d.optBoolean("parkedValid", false);
+        lastCarLat = lat; lastCarLon = lon;
+        if (pValid) { lastParkedLat = pLat; lastParkedLon = pLon; }
+        else if (lat != 0.0 || lon != 0.0) { lastParkedLat = lat; lastParkedLon = lon; }
+
+        if (mapWeb != null) {
+            MapWebHelper.updateCar(mapWeb, lat, lon, (float) d.optDouble("bearing", 0.0), pValid, lastParkedLat, lastParkedLon);
+            tvMapCoords.setText(String.format(Locale.US, "GPS %.5f, %.5f · %.0f km/h", lat, lon, spd));
+        }
+        if (currentTab == 1 && tripsContainer != null && tripsContainer.getChildCount() <= 1 && d.optInt("totalTrips", 0) > 0) {
+            refreshTripsAsync();
+        }
+
+        double liveTotKm = d.optDouble("totalDistanceKm", 0.0);
+        if (liveTotKm > 0 && tvGarTrackDist != null) {
+            updateGarageTrackingTotalsUi(
+                    d.optInt("totalTrips", 0), 0L, liveTotKm,
+                    d.optLong("totalDriveSec", 0L), d.optLong("totalIdleSec", 0L),
+                    d.optDouble("totalFuelLiters", 0.0), d.optDouble("totalDriveFuelL", 0.0), d.optDouble("totalIdleFuelL", 0.0));
+        }
+
+        String rtsp = d.optString("rtspUrl", "");
+        if (!rtsp.isEmpty() && tvRtspUrl != null) tvRtspUrl.setText("RTSP: " + rtsp);
+    }
+
+    private void refreshTripsAsync() {
+        renderTrips(cacheDb.getCachedTrips());
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONArray arr = AssistantApiClient.fetchTrips(MainActivity.this, host);
+                if (arr != null) {
+                    cacheDb.cacheTripsList(arr);
+                    handler.post(new Runnable() { @Override public void run() { renderTrips(arr); } });
+                }
+            }
+        }).start();
+    }
+
+    private void renderTrips(JSONArray arr) {
+        lastTripsArr = arr != null ? arr : new JSONArray();
+        if (tvTripsHeader != null) {
+            tvTripsHeader.setText("TRIPS LOG (" + lastTripsArr.length() + ")");
+        }
+        tripsContainer.removeAllViews();
+        if (lastTripsArr.length() == 0) {
+            TextView tv = new TextView(this);
+            tv.setText("No recorded trips yet. Works over Wi-Fi OR Bluetooth!");
+            tv.setTextColor(TEXT_MUTED);
+            tripsContainer.addView(tv);
+            return;
+        }
+        LogGroupHelper.renderGrouped(this, tripsContainer, jsonArrayToList(lastTripsArr),
+                LogGroupHelper.MODE_TRIPS, "T:", "startMs", expandedGroups, curFuelPrice, curSym,
+                new LogGroupHelper.ItemBinder() {
+                    @Override public void bindItem(LinearLayout parent, JSONObject o) {
+                        addTripCardTo(parent, o);
+                    }
+                });
+    }
+
+    private void addTripCardTo(LinearLayout parent, JSONObject o) {
+        final long id = o.optLong("id");
+        LinearLayout card = cardLayout();
+        card.setPadding(dp(12), dp(10), dp(12), dp(10));
+        TextView t1 = new TextView(this);
+        String tag = o.optString("tag", "");
+        t1.setText(dfShort.format(new Date(o.optLong("startMs")))
+                + (o.optBoolean("active") ? " (LIVE)" : "")
+                + String.format(Locale.US, " · %.2f km", o.optDouble("distanceKm", 0.0))
+                + (tag.isEmpty() ? "" : ("  [" + tag + "]")));
+        t1.setTextColor(o.optBoolean("active") ? ACCENT_CYAN : Color.WHITE);
+        t1.setTextSize(14);
+        t1.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(t1);
+
+        TextView t2 = new TextView(this);
+        double sOdo = o.optDouble("startOdoKm", 0.0);
+        double eOdo = o.optDouble("endOdoKm", 0.0);
+        double fl = o.optDouble("fuelLiters", 0.0);
+        double dl = o.optDouble("driveFuelL", fl);
+        double il = o.optDouble("idleFuelL", 0.0);
+        double elevM = o.optDouble("elevGainM", 0.0);
+        long ds = o.optLong("driveSec", o.optLong("durationSec", 0L));
+        long is = o.optLong("idleSec", 0L);
+        int score = o.optInt("drivingScore", 100);
+        String grade = score >= 95 ? "A+" : (score >= 88 ? "A" : (score >= 78 ? "B" : (score >= 65 ? "C" : "D")));
+        double pHp = o.optDouble("peakHp", 0.0);
+        double pNm = o.optDouble("peakNm", 0.0);
+        String dynoTxt = pHp >= 25.0 ? String.format(Locale.US, " · Peak %.0fHP/%.0fNm", pHp, pNm) : "";
+        String odoTxt = (sOdo > 0 || eOdo > 0)
+                ? String.format(Locale.US, "\nOdo: %.0f -> %.0f km (%s) · Elev +%.0fm · Eco %s (%d/100)%s",
+                sOdo, eOdo, o.optString("odoSource", "Est"), elevM, grade, score, dynoTxt)
+                : String.format(Locale.US, " · Elev +%.0fm · Eco %s (%d/100)%s", elevM, grade, score, dynoTxt);
+        t2.setText(String.format(Locale.US,
+                "Fuel: %.2f L (%.2f %s · Drv %.2fL + Idl %.2fL · %.1f L/100) · Drv %s / Idl %s · Max %.0f km/h%s",
+                fl, fl * curFuelPrice, curSym, dl, il, o.optDouble("avgFuel", 0.0),
+                formatDuration(ds), formatDuration(is),
+                o.optDouble("maxSpeed", 0.0), odoTxt));
+        t2.setTextColor(TEXT_MUTED);
+        t2.setTextSize(12);
+        card.addView(t2);
+
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { loadTripRouteAsync(id); }
+        });
+        final String curTag = tag;
+        card.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override public boolean onLongClick(View v) {
+                showTripTagPicker(id, curTag);
+                return true;
+            }
+        });
+        parent.addView(card, cardLp(dp(6)));
+    }
+
+    private void loadTripRouteAsync(final long id) {
+        JSONObject cached = cacheDb.getCachedTripDetail(id);
+        if (cached != null) {
+            applyLoadedTripRoute(id, cached);
+        } else {
+            Toast.makeText(this, "Loading route #" + id + "...", Toast.LENGTH_SHORT).show();
+        }
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONObject detail = AssistantApiClient.fetchTripDetail(MainActivity.this, host, id);
+                if (detail != null) {
+                    cacheDb.cacheTripDetail(id, detail);
+                    handler.post(new Runnable() {
+                        @Override public void run() { applyLoadedTripRoute(id, detail); }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void applyLoadedTripRoute(long id, JSONObject detail) {
+        activeLoadedTrip = detail;
+        JSONArray pts = detail.optJSONArray("points");
+        if (pts != null && pts.length() > 0) {
+            MapWebHelper.showTripPoints(mapWeb, pts);
+            if (replayBar != null) replayBar.setVisibility(View.VISIBLE);
+            if (btnPlayPause != null) btnPlayPause.setText("▶ Play");
+            Toast.makeText(this, "Loaded trip #" + id + " (" + pts.length() + " pts) — tap Play!", Toast.LENGTH_SHORT).show();
+        } else {
+            if (replayBar != null) replayBar.setVisibility(View.GONE);
+            Toast.makeText(this, "Trip #" + id + " has no GPS points recorded", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    // ---- Garage (Refuels, Fuel Economy Chart & Maintenance Expenses) ----
+    private void refreshGarageAsync() {
+        JSONObject cached = cacheDb.getCachedGarage();
+        if (cached != null) renderGarage(cached);
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONObject g = AssistantApiClient.fetchGarage(MainActivity.this, host);
+                JSONObject tr = AssistantApiClient.fetchTires(MainActivity.this, host);
+                if (tr == null && FirebaseCloudClient.isSignedIn(MainActivity.this)) tr = FirebaseCloudClient.getUserDoc(MainActivity.this, "profile/tires");
+                JSONObject dc = AssistantApiClient.fetchDocs(MainActivity.this, host);
+                if (dc == null && FirebaseCloudClient.isSignedIn(MainActivity.this)) dc = FirebaseCloudClient.getUserDoc(MainActivity.this, "profile/docs");
+                final JSONObject ft = tr;
+                final JSONObject fd = dc;
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (g != null) {
+                            cacheDb.cacheGarage(g);
+                            renderGarage(g);
+                        }
+                        if (ft != null || fd != null) renderTiresAndDocsCard(ft, fd);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void renderGarage(JSONObject g) {
+        lastGarageObj = g;
+        garageListContainer.removeAllViews();
+        if (g == null) {
+            TextView tv = new TextView(this);
+            tv.setText("Connect to headunit (Wi-Fi or Bluetooth) to load Fuel & Service logs.");
+            tv.setTextColor(TEXT_MUTED);
+            garageListContainer.addView(tv);
+            return;
+        }
+        double avgL = g.optDouble("avgL100", 0.0);
+        double cost100 = g.optDouble("fuelCostPer100", 0.0);
+        double costKm = g.optDouble("totalCostPerKm", 0.0);
+        double fTot = g.optDouble("totalFuelCost", 0.0);
+        double sTot = g.optDouble("totalServiceCost", 0.0);
+        double odo = g.optDouble("latestOdometerKm", 0.0);
+        if (odo > 0) latestOdometerKm = odo;
+        String nextTitle = g.optString("nextServiceTitle", "");
+        double nextKm = g.optDouble("nextServiceKmLeft", -1.0);
+
+        tvGarAvgL100.setText(avgL > 0 ? String.format(Locale.US, "%.2f L/100 (%.1f km/L)", avgL, 100.0 / avgL) : "-- L/100");
+        tvGarCost100.setText(cost100 > 0 ? String.format(Locale.US, "%.2f %s/100 · %.2f/km", cost100, curSym, costKm) : ("-- " + curSym));
+        tvGarFuelTot.setText(String.format(Locale.US, "%.2f %s (%.0fL)", fTot, curSym, g.optDouble("totalLiters", 0.0)));
+        tvGarSvcTot.setText(String.format(Locale.US, "%.2f %s (%d)", sTot, curSym, g.optInt("expenseCount", 0)));
+        tvGarOdo.setText(odo > 0 ? String.format(Locale.US, "%.0f km", odo) : "-- km");
+        tvGarNextSvc.setText(!nextTitle.isEmpty()
+                ? (nextTitle + String.format(Locale.US, " (%.0f km)", nextKm)) : "Tap for Checklist");
+
+        if (g.has("trackDistanceKm") || g.has("trackTrips")) {
+            updateGarageTrackingTotalsUi(
+                    g.optInt("trackTrips", 0), g.optLong("trackFirstTs", 0L),
+                    g.optDouble("trackDistanceKm", 0.0), g.optLong("trackDriveSec", 0L),
+                    g.optLong("trackIdleSec", 0L), g.optDouble("trackFuelLiters", 0.0),
+                    g.optDouble("trackDriveFuelL", 0.0), g.optDouble("trackIdleFuelL", 0.0));
+        }
+        JSONObject prof = g.has("vehicleProfile") ? g.optJSONObject("vehicleProfile")
+                : (cacheDb != null ? cacheDb.getCachedVehicleProfile() : new JSONObject());
+        renderVehicleProfileCard(prof, g);
+
+        double sugCal = g.optDouble("suggestedFuelCal", 0.0);
+        if (tvFuelCalBanner != null) {
+            if (sugCal >= 0.7 && sugCal <= 1.4 && Math.abs(sugCal - curFuelCal) >= 0.025) {
+                lastSuggestedFuelCal = sugCal;
+                tvFuelCalBanner.setText(String.format(Locale.US,
+                        "Tap to Auto-Calibrate OBD Fuel ×%.3f (Pump %.1fL vs OBD %.1fL)",
+                        sugCal, g.optDouble("pumpSpanLiters"), g.optDouble("obdSpanLiters")));
+                tvFuelCalBanner.setVisibility(View.VISIBLE);
+            } else {
+                tvFuelCalBanner.setVisibility(View.GONE);
+            }
+        }
+
+        JSONArray refuels = g.optJSONArray("refuels");
+        fuelChart.setRefuels(refuels);
+
+        List<JSONObject> combined = combineGarageItems(g);
+        if (combined.isEmpty()) {
+            TextView tv = new TextView(this);
+            tv.setText("No refuels or services logged yet.");
+            tv.setTextColor(TEXT_MUTED);
+            garageListContainer.addView(tv);
+            return;
+        }
+        LogGroupHelper.renderGrouped(this, garageListContainer, combined,
+                LogGroupHelper.MODE_GARAGE, "G:", "ts", expandedGroups, curFuelPrice, curSym,
+                new LogGroupHelper.ItemBinder() {
+                    @Override public void bindItem(LinearLayout parent, JSONObject item) {
+                        addGarageItemCardTo(parent, item);
+                    }
+                });
+    }
+
+    private List<JSONObject> combineGarageItems(JSONObject g) {
+        List<JSONObject> list = new ArrayList<>();
+        if (g == null) return list;
+        JSONArray refuels = g.optJSONArray("refuels");
+        if (refuels != null) {
+            for (int i = 0; i < refuels.length(); i++) {
+                JSONObject r = refuels.optJSONObject(i);
+                if (r == null) continue;
+                try { r.put("_kind", "refuel"); } catch (Throwable ignored) {}
+                list.add(r);
+            }
+        }
+        JSONArray expenses = g.optJSONArray("expenses");
+        if (expenses != null) {
+            for (int i = 0; i < expenses.length(); i++) {
+                JSONObject e = expenses.optJSONObject(i);
+                if (e == null) continue;
+                try { e.put("_kind", "expense"); } catch (Throwable ignored) {}
+                list.add(e);
+            }
+        }
+        java.util.Collections.sort(list, new java.util.Comparator<JSONObject>() {
+            @Override public int compare(JSONObject a, JSONObject b) {
+                return Long.compare(b.optLong("ts", 0L), a.optLong("ts", 0L));
+            }
+        });
+        return list;
+    }
+
+    private void addGarageItemCardTo(LinearLayout parent, JSONObject item) {
+        if ("refuel".equals(item.optString("_kind"))) {
+            final long rid = item.optLong("id");
+            LinearLayout card = cardLayout();
+            card.setPadding(dp(12), dp(10), dp(12), dp(10));
+            double l100 = item.optDouble("calcL100", 0.0);
+            TextView t1 = new TextView(this);
+            t1.setText(String.format(Locale.US, "⛽ %.2f L %s · %.2f %s %s",
+                    item.optDouble("liters"), item.optString("fuelType", "Diesel"), item.optDouble("totalCost"), curSym,
+                    l100 > 0 ? String.format(Locale.US, "· %.2f L/100 (%.1f km/L)", l100, 100.0 / l100) : ""));
+            t1.setTextColor(ACCENT_GREEN);
+            t1.setTextSize(14);
+            t1.setTypeface(Typeface.DEFAULT_BOLD);
+            card.addView(t1);
+
+            TextView t2 = new TextView(this);
+            t2.setText(String.format(Locale.US, "%s · Odo %.0f km · %.3f %s/L · %s",
+                    dfDate.format(new Date(item.optLong("ts"))), item.optDouble("odometerKm"),
+                    item.optDouble("pricePerL"), curSym, item.optString("station", "")));
+            t2.setTextColor(TEXT_MUTED);
+            t2.setTextSize(12);
+            card.addView(t2);
+
+            card.setOnLongClickListener(new View.OnLongClickListener() {
+                @Override public boolean onLongClick(View v) {
+                    confirmDelete("/api/refuel/del?id=" + rid, "Delete refuel entry?");
+                    return true;
+                }
+            });
+            parent.addView(card, cardLp(dp(6)));
+        } else {
+            final long eid = item.optLong("id");
+            LinearLayout card = cardLayout();
+            card.setPadding(dp(12), dp(10), dp(12), dp(10));
+            TextView t1 = new TextView(this);
+            final String pPath = item.optString("photoPath", "");
+            t1.setText(String.format(Locale.US, "🔧 [%s] %s · %.2f %s%s",
+                    item.optString("category"), item.optString("title"), item.optDouble("cost"), curSym,
+                    pPath.isEmpty() ? "" : " 🧾"));
+            t1.setTextColor(0xFFF472B6);
+            t1.setTextSize(14);
+            t1.setTypeface(Typeface.DEFAULT_BOLD);
+            card.addView(t1);
+
+            double due = item.optDouble("nextDueKm", 0.0);
+            TextView t2 = new TextView(this);
+            t2.setText(String.format(Locale.US, "%s · Odo %.0f km%s %s",
+                    dfDate.format(new Date(item.optLong("ts"))), item.optDouble("odometerKm"),
+                    due > 0 ? String.format(Locale.US, " · Next due %.0f km", due) : "",
+                    item.optString("notes", "")));
+            t2.setTextColor(TEXT_MUTED);
+            t2.setTextSize(12);
+            card.addView(t2);
+
+            if (!pPath.isEmpty()) {
+                card.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { viewReceiptPhoto(pPath); }
+                });
+            }
+            card.setOnLongClickListener(new View.OnLongClickListener() {
+                @Override public boolean onLongClick(View v) {
+                    confirmDelete("/api/expense/del?id=" + eid, "Delete service/expense entry?");
+                    return true;
+                }
+            });
+            parent.addView(card, cardLp(dp(6)));
+        }
+    }
+
+    private void showRefuelDialog() {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(18), dp(12), dp(18), dp(4));
+
+        final EditText etOdo = dlgField(form, "Odometer (km)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL,
+                latestOdometerKm > 0 ? String.format(Locale.US, "%.0f", latestOdometerKm) : "");
+        final EditText etLit = dlgField(form, "Liters (e.g. 52.4)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, "");
+        final EditText etPrice = dlgField(form, "Price per Liter (" + curSym + "/L, e.g. 2.45)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL,
+                String.format(Locale.US, "%.2f", curFuelPrice));
+        final EditText etStation = dlgField(form, "Station (Energopetrol, INA, Petrol, Gazprom...)", InputType.TYPE_CLASS_TEXT, "");
+        final CheckBox cbFull = new CheckBox(this);
+        cbFull.setText("Full Tank Fill-Up");
+        cbFull.setChecked(true);
+        form.addView(cbFull);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Log Refuel (Diesel)")
+                .setView(form)
+                .setPositiveButton("Save Refuel", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        try {
+                            final JSONObject payload = new JSONObject();
+                            double odo = parseD(etOdo.getText().toString(), 0);
+                            double lit = parseD(etLit.getText().toString(), 0);
+                            double ppl = parseD(etPrice.getText().toString(), 0);
+                            payload.put("odometerKm", odo);
+                            payload.put("liters", lit);
+                            payload.put("pricePerL", ppl);
+                            payload.put("totalCost", lit * ppl);
+                            payload.put("fullTank", cbFull.isChecked());
+                            payload.put("fuelType", "Diesel");
+                            payload.put("station", etStation.getText().toString().trim());
+                            postGarageCmd("/api/refuel/add", payload, "Refuel saved!");
+                        } catch (Throwable ignored) {}
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showExpenseDialog() {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(18), dp(12), dp(18), dp(4));
+
+        final Spinner spCat = new Spinner(this);
+        String[] cats = {"Service / Oil", "DSG Service", "Brakes", "Tires", "Timing / Engine", "Insurance / Reg", "Wash / Care", "Repair", "Other"};
+        spCat.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, cats));
+        form.addView(spCat);
+
+        pendingReceiptPath = "";
+        final EditText etTitle = dlgField(form, "Title (e.g. DSG Oil + Filter, Castrol 5W-30)", InputType.TYPE_CLASS_TEXT, "");
+        final EditText etCost = dlgField(form, "Total Cost (" + curSym + ")", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, "");
+        final EditText etOdo = dlgField(form, "Odometer (km)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL,
+                latestOdometerKm > 0 ? String.format(Locale.US, "%.0f", latestOdometerKm) : "");
+        final EditText etDue = dlgField(form, "Next Service Due km (optional, e.g. 245000)", InputType.TYPE_CLASS_NUMBER, "");
+        final EditText etNotes = dlgField(form, "Notes (optional)", InputType.TYPE_CLASS_TEXT, "");
+        tvPendingReceiptLbl = new TextView(this);
+        tvPendingReceiptLbl.setText("Receipt: None attached");
+        tvPendingReceiptLbl.setTextColor(TEXT_MUTED);
+        tvPendingReceiptLbl.setTextSize(12);
+        form.addView(tvPendingReceiptLbl);
+        form.addView(actionBtn("Attach Receipt Photo 🧾", 0xFF334155, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("image/*");
+                try { startActivityForResult(i, REQ_RECEIPT_PHOTO); } catch (Throwable ignored) {}
+            }
+        }), cardLp(dp(6)));
+
+        new AlertDialog.Builder(this)
+                .setTitle("Add Service / Car Expense (" + curSym + ")")
+                .setView(form)
+                .setPositiveButton("Save Expense", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        try {
+                            JSONObject payload = new JSONObject();
+                            payload.put("category", String.valueOf(spCat.getSelectedItem()));
+                            payload.put("title", etTitle.getText().toString().trim());
+                            payload.put("cost", parseD(etCost.getText().toString(), 0));
+                            payload.put("odometerKm", parseD(etOdo.getText().toString(), 0));
+                            payload.put("nextDueKm", parseD(etDue.getText().toString(), 0));
+                            payload.put("notes", etNotes.getText().toString().trim());
+                            payload.put("photoPath", pendingReceiptPath);
+                            postGarageCmd("/api/expense/add", payload, "Expense saved!");
+                        } catch (Throwable ignored) {}
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showDpfHistoryDialog() {
+        JSONArray regs = cacheDb != null ? cacheDb.getCachedDpfRegens(30) : new JSONArray();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < regs.length(); i++) {
+            JSONObject r = regs.optJSONObject(i);
+            if (r == null) continue;
+            sb.append(String.format(Locale.US, "%s [%s] %.0f->%.0f km (%.1f km · %d min · Peak %.0f°C)\n  %s\n",
+                    dfShort.format(new Date(r.optLong("startMs"))), r.optString("status"),
+                    r.optDouble("startOdoKm"), r.optDouble("endOdoKm"),
+                    r.optDouble("distanceKm"), r.optLong("durationSec") / 60L,
+                    r.optDouble("peakTempC", -999.0) > -40 ? r.optDouble("peakTempC") : 0.0,
+                    r.optString("reason", "")));
+        }
+        if (sb.length() == 0) sb.append("No DPF regenerations logged yet.\nAuto-triggers above 530°C DPF/EGT or tap '+ Log DPF Regen'.");
+        new AlertDialog.Builder(this).setTitle("DPF Regeneration History").setMessage(sb.toString()).setPositiveButton("Close", null).show();
+    }
+
+    private void showDtcHistoryDialog() {
+        JSONArray hist = cacheDb != null ? cacheDb.getCachedDtcHistory(40) : new JSONArray();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < hist.length(); i++) {
+            JSONObject h = hist.optJSONObject(i);
+            if (h == null) continue;
+            String code = h.optString("code");
+            String desc = h.optString("desc", DtcLookup.describe(code));
+            String ff = h.optString("freezeFrame", "");
+            sb.append(String.format(Locale.US, "%s [%s] %s @ %.0f km\n  %s (%s)%s\n",
+                    dfShort.format(new Date(h.optLong("ts"))), h.optString("status"),
+                    code, h.optDouble("odometerKm"), desc, h.optString("note", ""),
+                    ff.isEmpty() ? "" : ("\n  Freeze: " + ff)));
+        }
+        if (sb.length() == 0) sb.append("No DTC fault events logged yet.");
+        new AlertDialog.Builder(this)
+                .setTitle("DTC Fault Logger History")
+                .setMessage(sb.toString())
+                .setPositiveButton("Close", null)
+                .setNeutralButton("Mechanic Report (HTML)", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { exportMechanicReportHtml(); }
+                })
+                .show();
+    }
+
+    private void confirmClearDtcs() {
+        new AlertDialog.Builder(this)
+                .setTitle("Clear OBD2 DTCs (Mode 04)?")
+                .setMessage("This sends OBD2 Service 04 to clear stored/pending engine fault codes and turn off the MIL.")
+                .setPositiveButton("Clear Codes", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        sendSimpleCmd("/api/dtc/clear", "Sent Mode 04 clear request");
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void confirmDelete(final String path, String msg) {
+        new AlertDialog.Builder(this)
+                .setMessage(msg)
+                .setPositiveButton("Delete", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        final String host = AssistantApiClient.getEffectiveHost(MainActivity.this);
+                        new Thread(new Runnable() {
+                            @Override public void run() {
+                                AssistantApiClient.triggerCommand(MainActivity.this, host, path);
+                                handler.post(new Runnable() { @Override public void run() { refreshGarageAsync(); } });
+                            }
+                        }).start();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void postGarageCmd(final String path, final JSONObject payload, final String msg) {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                JSONObject res = AssistantApiClient.postJson(MainActivity.this, host, path, payload);
+                final boolean synced = res != null && res.optBoolean("ok", false);
+                if (!synced) cacheDb.enqueueOp(path, payload);
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        Toast.makeText(MainActivity.this,
+                                synced ? msg : "Saved on Phone (will auto-sync to car on connect)",
+                                Toast.LENGTH_LONG).show();
+                        refreshGarageAsync();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void startCameraStream(final String viewMode) {
+        activeCamView = viewMode;
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        mjpegView.startSmartStream(MainActivity.this, host, viewMode);
+        if (AssistantApiClient.getTransportMode(this) == AssistantApiClient.MODE_AUTO && !AssistantApiClient.sUsingRelay) {
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    AssistantApiClient.triggerCommand(MainActivity.this, host, "/api/camera/start?view=" + viewMode);
+                }
+            }).start();
+        }
+    }
+
+    private void snapToGallery() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String res = AssistantApiClient.saveSnapshotToGallery(MainActivity.this, host, activeCamView);
+                handler.post(new Runnable() {
+                    @Override public void run() { Toast.makeText(MainActivity.this, res, Toast.LENGTH_LONG).show(); }
+                });
+            }
+        }).start();
+    }
+
+    private void openExternalRtsp() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        final String rtsp = "rtsp://" + host + ":" + AssistantApiClient.AVM_RTSP_PORT + "/ivicar";
+        new Thread(new Runnable() {
+            @Override public void run() {
+                AssistantApiClient.triggerCommand(MainActivity.this, host, "/api/camera/start?view=" + activeCamView);
+            }
+        }).start();
+        try {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("RTSP", rtsp));
+        } catch (Throwable ignored) {}
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(rtsp)));
+        } catch (Throwable t) {
+            Toast.makeText(this, "Copied RTSP URL (open in VLC): " + rtsp, Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void refreshDvrListAsync() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONArray arr = AssistantApiClient.fetchDvrList(MainActivity.this, host);
+                handler.post(new Runnable() { @Override public void run() { renderDvrList(host, arr); } });
+            }
+        }).start();
+    }
+
+    private void renderDvrList(final String host, JSONArray arr) {
+        dvrListContainer.removeAllViews();
+        if (arr == null || arr.length() == 0) {
+            TextView tv = new TextView(this);
+            tv.setText("No 360 DVR clips found or AVM HTTP offline.");
+            tv.setTextColor(TEXT_MUTED);
+            dvrListContainer.addView(tv);
+            return;
+        }
+        for (int i = 0; i < Math.min(20, arr.length()); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            final String path = o.optString("path");
+            final String clipName = o.optString("name");
+            final long clipSize = o.optLong("size");
+            long kb = clipSize / 1024L;
+            TextView row = new TextView(this);
+            row.setText(clipName + " (" + (kb > 1024 ? (kb / 1024) + " MB" : kb + " KB") + ")  ⬇");
+            row.setTextColor(0xFFE2E8F0);
+            row.setTextSize(13);
+            row.setPadding(0, dp(8), 0, dp(8));
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (AssistantApiClient.getTransportMode(MainActivity.this) == AssistantApiClient.MODE_AUTO
+                            && !AssistantApiClient.sUsingRelay && !AssistantApiClient.sUsingBluetooth) {
+                        try {
+                            String u = "http://" + host + ":" + AssistantApiClient.AVM_HTTP_PORT + "/dvr/file?path=" + Uri.encode(path);
+                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u)));
+                            return;
+                        } catch (Throwable ignored) {}
+                    }
+                    downloadDvrClipAsync(host, path, clipName, clipSize);
+                }
+            });
+            dvrListContainer.addView(row);
+        }
+    }
+
+    private void downloadDvrClipAsync(final String host, final String path, final String name, final long size) {
+        Toast.makeText(this, "Downloading " + name + " via 4G Relay...", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String res = AssistantApiClient.downloadDvrClipToDownloads(MainActivity.this, host, path, name, size);
+                handler.post(new Runnable() {
+                    @Override public void run() { Toast.makeText(MainActivity.this, res, Toast.LENGTH_LONG).show(); }
+                });
+            }
+        }).start();
+    }
+
+    private void refreshLastParkSnapPreview() {
+        try {
+            java.io.File f = new java.io.File(getFilesDir(), "last_park_360.jpg");
+            if (f.isFile() && f.length() > 512 && ivLastParkSnap != null) {
+                Bitmap bmp = BitmapFactory.decodeFile(f.getAbsolutePath());
+                if (bmp != null) {
+                    ivLastParkSnap.setImageBitmap(bmp);
+                    ivLastParkSnap.setVisibility(View.VISIBLE);
+                    String tsStr = cacheDb != null ? cacheDb.getMeta("last_park_snap_ts", "") : "";
+                    if (tvLastParkMeta != null && !TextUtils.isEmpty(tsStr)) {
+                        tvLastParkMeta.setText("Captured: " + dfShort.format(new Date(Long.parseLong(tsStr))));
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void fetchParkSnapAsync() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        Toast.makeText(this, "Fetching saved park photo from car...", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                byte[] jpg = AssistantApiClient.fetchParkSnapBytes(MainActivity.this, host);
+                if (jpg != null && jpg.length > 512) {
+                    try {
+                        java.io.File outF = new java.io.File(getFilesDir(), "last_park_360.jpg");
+                        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outF)) { fos.write(jpg); }
+                        cacheDb.putMeta("last_park_snap_ts", String.valueOf(System.currentTimeMillis()));
+                    } catch (Throwable ignored) {}
+                    handler.post(new Runnable() {
+                        @Override public void run() { refreshLastParkSnapPreview(); }
+                    });
+                } else {
+                    handler.post(new Runnable() {
+                        @Override public void run() { Toast.makeText(MainActivity.this, "No Last-Park photo saved on car yet", Toast.LENGTH_SHORT).show(); }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void showLastParkSnapDialog() {
+        java.io.File f = new java.io.File(getFilesDir(), "last_park_360.jpg");
+        if (!f.isFile() || f.length() < 512) {
+            fetchParkSnapAsync();
+            return;
+        }
+        ImageView iv = new ImageView(this);
+        iv.setImageBitmap(BitmapFactory.decodeFile(f.getAbsolutePath()));
+        iv.setAdjustViewBounds(true);
+        new AlertDialog.Builder(this)
+                .setTitle("Last-Park 360° Snapshot")
+                .setView(iv)
+                .setPositiveButton("Refresh from Car", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { fetchParkSnapAsync(); }
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void showAnalyticsDialog() {
+        JSONObject cached = cacheDb != null ? cacheDb.getCachedAnalytics() : null;
+        renderAnalyticsModal(cached);
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONObject liveA = AssistantApiClient.fetchAnalytics(MainActivity.this, host);
+                if (liveA != null && cacheDb != null) {
+                    cacheDb.putMeta("last_analytics_json", liveA.toString());
+                }
+            }
+        }).start();
+    }
+
+    private void renderAnalyticsModal(final JSONObject ana) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(14), dp(10), dp(14), dp(10));
+        box.setBackgroundColor(BG_PAGE);
+
+        final AnalyticsChartView chart = new AnalyticsChartView(this);
+        final TextView tvMeta = new TextView(this);
+        tvMeta.setTextColor(0xFFE2E8F0);
+        tvMeta.setTextSize(12);
+        tvMeta.setPadding(0, dp(8), 0, 0);
+
+        final JSONArray days = ana != null ? ana.optJSONArray("days") : new JSONArray();
+        final JSONArray months = ana != null ? ana.optJSONArray("months") : new JSONArray();
+        chart.setData(days);
+
+        if (ana != null && ana.has("weekNow")) {
+            JSONObject wn = ana.optJSONObject("weekNow"), wp = ana.optJSONObject("weekPrev");
+            JSONObject mn = ana.optJSONObject("monthNow"), mp = ana.optJSONObject("monthPrev");
+            TextView tvDigest = new TextView(this);
+            tvDigest.setTextColor(ACCENT_CYAN);
+            tvDigest.setTextSize(11);
+            tvDigest.setPadding(0, 0, 0, dp(8));
+            tvDigest.setText(String.format(Locale.US,
+                    "7d Now: %.1f km · %.1fL (%.1f %s · Idle %d%%)  vs Prev 7d: %.1f km · %.1f %s\n"
+                    + "30d Now: %.1f km · %.1fL (%.1f %s · Eco %d)  vs Prev 30d: %.1f km · %.1f %s",
+                    wn != null ? wn.optDouble("km") : 0, wn != null ? wn.optDouble("fuelL") : 0,
+                    wn != null ? wn.optDouble("cost") : 0, curSym, wn != null ? wn.optInt("idlePct") : 0,
+                    wp != null ? wp.optDouble("km") : 0, wp != null ? wp.optDouble("cost") : 0, curSym,
+                    mn != null ? mn.optDouble("km") : 0, mn != null ? mn.optDouble("fuelL") : 0,
+                    mn != null ? mn.optDouble("cost") : 0, curSym, mn != null ? mn.optInt("ecoAvg", 100) : 100,
+                    mp != null ? mp.optDouble("km") : 0, mp != null ? mp.optDouble("cost") : 0, curSym));
+            box.addView(tvDigest);
+        }
+
+        LinearLayout toggleRow = row2();
+        toggleRow.addView(actionBtn("Daily (14d)", ACCENT_GREEN, new View.OnClickListener() {
+            @Override public void onClick(View v) { chart.setData(days); updateAnaSummary(tvMeta, days); }
+        }), btnLp(0));
+        toggleRow.addView(actionBtn("Monthly (6m)", ACCENT_BLUE, new View.OnClickListener() {
+            @Override public void onClick(View v) { chart.setData(months); updateAnaSummary(tvMeta, months); }
+        }), btnLp(dp(8)));
+        box.addView(toggleRow);
+        box.addView(chart, cardLp(dp(8)));
+        updateAnaSummary(tvMeta, days);
+        box.addView(tvMeta);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Fuel (Green=Drive · Amber=Idle) Analytics")
+                .setView(box)
+                .setPositiveButton("Close", null)
+                .show();
+    }
+
+    private void updateAnaSummary(TextView tv, JSONArray arr) {
+        if (arr == null || arr.length() == 0) {
+            tv.setText("No logged analytics yet.");
+            return;
+        }
+        double km = 0, dL = 0, iL = 0, cost = 0;
+        long dS = 0, iS = 0;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            km += o.optDouble("km"); dL += o.optDouble("driveFuelL");
+            iL += o.optDouble("idleFuelL"); cost += o.optDouble("cost");
+            dS += o.optLong("driveSec"); iS += o.optLong("idleSec");
+        }
+        tv.setText(String.format(Locale.US,
+                "Range Total: %.1f km · %.2f L (%.2f %s)\nDrive: %s (%.2f L)  |  Idle Waste: %s (%.2f L)",
+                km, dL + iL, cost, curSym, formatDuration(dS), dL, formatDuration(iS), iL));
+    }
+
+    private void showPerfHistoryDialog() {
+        JSONObject p = cacheDb != null ? cacheDb.getCachedPerf() : null;
+        StringBuilder sb = new StringBuilder();
+        if (p != null) {
+            sb.append(String.format(Locale.US, "BESTS: 0-60: %s | 0-100: %s | 80-120: %s | 1/4mi: %s | 100-0: %s\n\n",
+                    p.optDouble("best060") > 0 ? String.format(Locale.US, "%.2fs", p.optDouble("best060")) : "--",
+                    p.optDouble("best0100") > 0 ? String.format(Locale.US, "%.2fs", p.optDouble("best0100")) : "--",
+                    p.optDouble("best80120") > 0 ? String.format(Locale.US, "%.2fs", p.optDouble("best80120")) : "--",
+                    p.optDouble("bestQtr") > 0 ? String.format(Locale.US, "%.2fs", p.optDouble("bestQtr")) : "--",
+                    p.optDouble("bestBrakeDistM") > 0 ? String.format(Locale.US, "%.1fm", p.optDouble("bestBrakeDistM")) : "--"));
+            JSONArray runs = p.optJSONArray("runs");
+            if (runs != null) {
+                for (int i = 0; i < runs.length(); i++) {
+                    JSONObject r = runs.optJSONObject(i);
+                    String tp = r.optString("type");
+                    String meta = r.optString("meta", "");
+                    sb.append(String.format(Locale.US, "%s  [%s] %.2f%s (%s)\n",
+                            dfShort.format(new Date(r.optLong("ts"))), tp,
+                            r.optDouble("timeSec"), "100-0".equals(tp) ? "m" : "s",
+                            meta.isEmpty() ? String.format(Locale.US, "%.0f km/h · %d RPM", r.optDouble("peakSpd"), r.optInt("peakRpm")) : meta));
+                }
+            }
+        }
+        if (sb.length() == 0) sb.append("No Dragy runs recorded yet.\nStop (<2 km/h) to auto-arm 0-100 & 1/4-Mile, or accelerate 80 -> 120 km/h!");
+        new AlertDialog.Builder(this).setTitle("Performance Runs History").setMessage(sb.toString()).setPositiveButton("Close", null).show();
+    }
+
+    private void showAddGeofenceDialog() {
+        final double lat = lastCarLat != 0.0 ? lastCarLat : lastParkedLat;
+        final double lon = lastCarLon != 0.0 ? lastCarLon : lastParkedLon;
+        if (lat == 0.0 && lon == 0.0) {
+            Toast.makeText(this, "Need car GPS location first", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(18), dp(12), dp(18), dp(4));
+        final EditText etName = dlgField(form, "Zone Name (Home, Work, Garage)", InputType.TYPE_CLASS_TEXT, "Home");
+        final EditText etRad = dlgField(form, "Radius (meters)", InputType.TYPE_CLASS_NUMBER, "180");
+        new AlertDialog.Builder(this)
+                .setTitle("Create Car Geofence Zone")
+                .setView(form)
+                .setPositiveButton("Save Zone", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        try {
+                            JSONObject p = new JSONObject();
+                            p.put("name", etName.getText().toString().trim());
+                            p.put("lat", lat); p.put("lon", lon);
+                            p.put("radiusM", parseD(etRad.getText().toString(), 180.0));
+                            postGarageCmd("/api/geofence/add", p, "Geofence saved!");
+                            refreshGeofencesAsync();
+                        } catch (Throwable ignored) {}
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showGeofencesDialog() {
+        refreshGeofencesAsync();
+        JSONArray zs = cacheDb != null ? cacheDb.getCachedGeofences() : new JSONArray();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < zs.length(); i++) {
+            JSONObject z = zs.optJSONObject(i);
+            if (z == null) continue;
+            sb.append(String.format(Locale.US, "• %s (%.0fm radius) @ %.4f, %.4f\n",
+                    z.optString("name"), z.optDouble("radiusM"), z.optDouble("lat"), z.optDouble("lon")));
+        }
+        if (sb.length() == 0) sb.append("No geofence zones configured yet. Tap '+ Set Geofence' near your car.");
+        new AlertDialog.Builder(this).setTitle("Geofence Zones").setMessage(sb.toString()).setPositiveButton("Close", null).show();
+    }
+
+    private void refreshGeofencesAsync() {
+        if (mapWeb != null && cacheDb != null) {
+            MapWebHelper.showGeofences(mapWeb, cacheDb.getCachedGeofences());
+        }
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONArray zs = AssistantApiClient.fetchGeofences(MainActivity.this, host);
+                if (zs != null && cacheDb != null) {
+                    cacheDb.putMeta("last_geofences_json", zs.toString());
+                    handler.post(new Runnable() {
+                        @Override public void run() { if (mapWeb != null) MapWebHelper.showGeofences(mapWeb, zs); }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void showOscilloscopeDialog() {
+        liveScopeView = new OscilloscopeView(this);
+        new AlertDialog.Builder(this)
+                .setTitle("Live TDI Sensor Oscilloscope")
+                .setView(liveScopeView)
+                .setPositiveButton("Close", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { liveScopeView = null; }
+                })
+                .setOnDismissListener(new DialogInterface.OnDismissListener() {
+                    @Override public void onDismiss(DialogInterface d) { liveScopeView = null; }
+                })
+                .show();
+    }
+
+    private void showTripExportMenu() {
+        if (activeLoadedTrip == null) return;
+        String[] opts = {"Elevation & Speed Slope Chart", "Export CSV Telemetry", "Export GPX Track", "Export Google Earth KML"};
+        new AlertDialog.Builder(this)
+                .setTitle("Trip Tools & Export")
+                .setItems(opts, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        if (which == 0) showElevationChartDialog();
+                        else if (which == 1) exportActiveTripCsv();
+                        else if (which == 2) exportActiveTripGpx();
+                        else exportActiveTripKml();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showElevationChartDialog() {
+        ElevationChartView ec = new ElevationChartView(this);
+        ec.setPoints(activeLoadedTrip != null ? activeLoadedTrip.optJSONArray("points") : new JSONArray());
+        new AlertDialog.Builder(this)
+                .setTitle(String.format(Locale.US, "Elevation Gain: +%.0f m",
+                        activeLoadedTrip != null ? activeLoadedTrip.optDouble("elevGainM", 0.0) : 0.0))
+                .setView(ec)
+                .setPositiveButton("Close", null)
+                .show();
+    }
+
+    private void exportActiveTripGpx() {
+        JSONArray pts = activeLoadedTrip != null ? activeLoadedTrip.optJSONArray("points") : null;
+        if (pts == null || pts.length() == 0) return;
+        StringBuilder sb = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?><gpx version=\"1.1\" creator=\"PassatB7\"><trk><name>PassatB7 Trip</name><trkseg>\n");
+        SimpleDateFormat iso = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+        for (int i = 0; i < pts.length(); i++) {
+            JSONObject p = pts.optJSONObject(i);
+            if (p == null) continue;
+            sb.append(String.format(Locale.US, "<trkpt lat=\"%f\" lon=\"%f\"><ele>%.1f</ele><time>%s</time></trkpt>\n",
+                    p.optDouble("lat"), p.optDouble("lon"), p.optDouble("alt", 0.0), iso.format(new Date(p.optLong("ts")))));
+        }
+        sb.append("</trkseg></trk></gpx>");
+        shareTextFile("PassatB7_Trip_" + activeLoadedTrip.optLong("id") + ".gpx", sb.toString());
+    }
+
+    private void exportActiveTripKml() {
+        JSONArray pts = activeLoadedTrip != null ? activeLoadedTrip.optJSONArray("points") : null;
+        if (pts == null || pts.length() == 0) return;
+        StringBuilder sb = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?><kml xmlns=\"http://www.opengis.net/kml/2.2\"><Document><Placemark><name>PassatB7 Route</name><LineString><coordinates>\n");
+        for (int i = 0; i < pts.length(); i++) {
+            JSONObject p = pts.optJSONObject(i);
+            if (p != null) sb.append(String.format(Locale.US, "%f,%f,%.1f ", p.optDouble("lon"), p.optDouble("lat"), p.optDouble("alt", 0.0)));
+        }
+        sb.append("\n</coordinates></LineString></Placemark></Document></kml>");
+        shareTextFile("PassatB7_Trip_" + activeLoadedTrip.optLong("id") + ".kml", sb.toString());
+    }
+
+    private void shareTextFile(String subject, String body) {
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_SUBJECT, subject);
+        send.putExtra(Intent.EXTRA_TEXT, body);
+        try { startActivity(Intent.createChooser(send, "Share " + subject)); } catch (Throwable ignored) {}
+    }
+
+    private void shareLiveDriveHtml() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        Toast.makeText(this, "Creating encrypted Follow-My-Drive HTML tracker...", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                JSONObject res = AssistantApiClient.triggerCommand(MainActivity.this, host, "/api/share/start");
+                final String tok = res != null ? res.optString("token", "") : "";
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (tok.isEmpty()) {
+                            Toast.makeText(MainActivity.this, "Connect to car first to activate Live Share", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        String html = LiveShareHtml.build(tok);
+                        String fname = "PassatB7_FollowLive_" + System.currentTimeMillis() + ".html";
+                        try {
+                            android.content.ContentValues cv = new android.content.ContentValues();
+                            cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fname);
+                            cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/html");
+                            if (Build.VERSION.SDK_INT >= 29) {
+                                cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/PassatB7_Live");
+                                android.net.Uri u = getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                                if (u != null) {
+                                    try (java.io.OutputStream os = getContentResolver().openOutputStream(u)) {
+                                        os.write(html.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                                    }
+                                    Toast.makeText(MainActivity.this, "Live Token: " + tok + " · Saved Downloads/PassatB7_Live/" + fname, Toast.LENGTH_LONG).show();
+                                    Intent send = new Intent(Intent.ACTION_SEND);
+                                    send.setType("text/html");
+                                    send.putExtra(Intent.EXTRA_STREAM, u);
+                                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                    try { startActivity(Intent.createChooser(send, "Share Live Tracker HTML")); } catch (Throwable ignored) {}
+                                    return;
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                        Toast.makeText(MainActivity.this, "Live Share Token Active: " + tok, Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void triggerWalkaroundBurst() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        Toast.makeText(this, "Capturing 5-Angle 360° Walkaround Burst...", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONObject res = AssistantApiClient.fetchWalkaround(MainActivity.this, host);
+                handler.post(new Runnable() {
+                    @Override public void run() { showWalkaroundGallery(res); }
+                });
+            }
+        }).start();
+    }
+
+    private void showWalkaroundGallery(JSONObject res) {
+        JSONArray frames = res != null ? res.optJSONArray("frames") : null;
+        if (frames == null || frames.length() == 0) {
+            Toast.makeText(this, "Walkaround unavailable (AVM cameras must have power)", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ScrollView sv = new ScrollView(this);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(12), dp(8), dp(12), dp(8));
+        for (int i = 0; i < frames.length(); i++) {
+            JSONObject f = frames.optJSONObject(i);
+            if (f == null) continue;
+            TextView lbl = new TextView(this);
+            lbl.setText("View: " + f.optString("view", "").toUpperCase(Locale.US));
+            lbl.setTextColor(ACCENT_CYAN);
+            lbl.setTypeface(Typeface.DEFAULT_BOLD);
+            lbl.setPadding(0, dp(6), 0, dp(4));
+            col.addView(lbl);
+            byte[] b = android.util.Base64.decode(f.optString("b64", ""), android.util.Base64.DEFAULT);
+            Bitmap bmp = BitmapFactory.decodeByteArray(b, 0, b.length);
+            if (bmp != null) {
+                ImageView iv = new ImageView(this);
+                iv.setImageBitmap(bmp);
+                iv.setAdjustViewBounds(true);
+                col.addView(iv, new LinearLayout.LayoutParams(-1, dp(180)));
+            }
+        }
+        sv.addView(col);
+        new AlertDialog.Builder(this).setTitle("360° Walkaround Burst (" + frames.length() + " Angles)").setView(sv).setPositiveButton("Close", null).show();
+    }
+
+    private void showCarSettingsDialog() {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(18), dp(12), dp(18), dp(4));
+        final Spinner spCur = new Spinner(this);
+        final String[] curs = {"BAM", "EUR", "USD", "GBP"};
+        spCur.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, curs));
+        form.addView(spCur);
+        final EditText etPrice = dlgField(form, "Diesel Price per Liter (" + curSym + ")", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL,
+                String.format(Locale.US, "%.2f", curFuelPrice));
+        final EditText etTank = dlgField(form, "Tank Capacity (Liters)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, "70");
+        final EditText etCal = dlgField(form, "Gauge Calibration Offset (% e.g. 0 or -3)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED | InputType.TYPE_NUMBER_FLAG_DECIMAL, "0");
+        final EditText etFCal = dlgField(form, "OBD Fuel Multiplier (e.g. 1.00)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL,
+                String.format(Locale.US, "%.3f", curFuelCal));
+        final EditText etSpdLim = dlgField(form, "Offline Speed Limit TTS Alert (km/h, 0 = Off)", InputType.TYPE_CLASS_NUMBER,
+                String.valueOf(curSpeedLimKmh));
+        final CheckBox cbGala = new CheckBox(this);
+        cbGala.setText("GALA+ Speed-Sensitive Headunit Volume");
+        cbGala.setChecked(curGalaOn);
+        form.addView(cbGala);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Currency (BAM / KM), Tank & Alerts")
+                .setView(form)
+                .setPositiveButton("Apply", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        String sel = String.valueOf(spCur.getSelectedItem());
+                        String path = "/api/config?currency=" + sel
+                                + "&fuelPrice=" + parseD(etPrice.getText().toString(), 2.45)
+                                + "&tankL=" + parseD(etTank.getText().toString(), 70.0)
+                                + "&tankCal=" + parseD(etCal.getText().toString(), 0.0)
+                                + "&fuelCal=" + parseD(etFCal.getText().toString(), 1.0)
+                                + "&speedLimit=" + Math.round(parseD(etSpdLim.getText().toString(), 0.0))
+                                + "&gala=" + (cbGala.isChecked() ? "1" : "0");
+                        sendSimpleCmd(path, "Saved Car Config, Speed Limit & GALA+!");
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showMapToolsMenu() {
+        String[] opts = {"Set Geofence Zone Here", "View Geofence Zones", "Last-Park 360° Snapshot", "Refresh Trips & Routes"};
+        new AlertDialog.Builder(this)
+                .setTitle("Map & Zone Tools")
+                .setItems(opts, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        if (which == 0) showAddGeofenceDialog();
+                        else if (which == 1) showGeofencesDialog();
+                        else if (which == 2) showLastParkSnapDialog();
+                        else refreshTripsAsync();
+                    }
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void applySuggestedFuelCalibration() {
+        sendSimpleCmd(String.format(Locale.US, "/api/config?fuelCal=%.3f", lastSuggestedFuelCal),
+                String.format(Locale.US, "Calibrated OBD fuel ×%.3f!", lastSuggestedFuelCal));
+        if (tvFuelCalBanner != null) tvFuelCalBanner.setVisibility(View.GONE);
+    }
+
+    private void exportMechanicReportHtml() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        Toast.makeText(this, "Generating VW Passat B7 Mechanic Report...", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String html = AssistantApiClient.fetchMechanicReportHtml(MainActivity.this, host);
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (TextUtils.isEmpty(html)) {
+                            Toast.makeText(MainActivity.this, "Connect to car to generate live HTML report", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        try {
+                            String fname = "PassatB7_HealthReport_" + new SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(new Date()) + ".html";
+                            if (Build.VERSION.SDK_INT >= 29) {
+                                android.content.ContentValues cv = new android.content.ContentValues();
+                                cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fname);
+                                cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/html");
+                                cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/PassatB7_Reports");
+                                Uri u = getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                                if (u != null) {
+                                    try (java.io.OutputStream os = getContentResolver().openOutputStream(u)) {
+                                        os.write(html.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                                    }
+                                    Intent send = new Intent(Intent.ACTION_SEND);
+                                    send.setType("text/html");
+                                    send.putExtra(Intent.EXTRA_STREAM, u);
+                                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                    Toast.makeText(MainActivity.this, "Saved Downloads/PassatB7_Reports/" + fname, Toast.LENGTH_LONG).show();
+                                    try { startActivity(Intent.createChooser(send, "Share Mechanic Health Report")); } catch (Throwable ignored) {}
+                                    return;
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                        shareTextFile("PassatB7_MechanicReport.html", html);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void showServiceChecklistDialog() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONObject res = AssistantApiClient.fetchServiceChecklist(MainActivity.this, host);
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        final JSONArray items = res != null ? res.optJSONArray("items") : null;
+                        if (items == null || items.length() == 0) {
+                            Toast.makeText(MainActivity.this, "Connect to car to load service checklist", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        final double curOdo = res.optDouble("odometerKm", latestOdometerKm);
+                        String[] labels = new String[items.length()];
+                        for (int i = 0; i < items.length(); i++) {
+                            JSONObject it = items.optJSONObject(i);
+                            double left = it.optDouble("kmLeft", -999999.0);
+                            String dt = it.optString("dueDate", "");
+                            String st = left > -900000.0 ? String.format(Locale.US, "due in %.0f km", left)
+                                    : (!dt.isEmpty() ? ("date " + dt) : "Tap to set baseline");
+                            labels[i] = it.optString("title") + " — " + st;
+                        }
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("Passat B7 Maintenance Checklist")
+                                .setItems(labels, new DialogInterface.OnClickListener() {
+                                    @Override public void onClick(DialogInterface d, int w) {
+                                        final JSONObject it = items.optJSONObject(w);
+                                        if (it == null) return;
+                                        LinearLayout f = new LinearLayout(MainActivity.this);
+                                        f.setOrientation(LinearLayout.VERTICAL);
+                                        f.setPadding(dp(18), dp(12), dp(18), dp(4));
+                                        final EditText etOdo = dlgField(f, "Done at Odometer (km)", InputType.TYPE_CLASS_NUMBER,
+                                                curOdo > 0 ? String.format(Locale.US, "%.0f", curOdo) : "");
+                                        final EditText etIv = dlgField(f, "Next Interval (km, e.g. 15000 / 60000)", InputType.TYPE_CLASS_NUMBER,
+                                                String.format(Locale.US, "%.0f", it.optDouble("intervalKm", 15000)));
+                                        final EditText etCost = dlgField(f, "Service Cost (" + curSym + ", optional)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, "0");
+                                        final EditText etDate = dlgField(f, "Expiry / Due Date (optional, yyyy-mm-dd)", InputType.TYPE_CLASS_TEXT, it.optString("dueDate", ""));
+                                        new AlertDialog.Builder(MainActivity.this)
+                                                .setTitle("Log: " + it.optString("title"))
+                                                .setView(f)
+                                                .setPositiveButton("Mark Completed", new DialogInterface.OnClickListener() {
+                                                    @Override public void onClick(DialogInterface dd, int ww) {
+                                                        try {
+                                                            JSONObject p = new JSONObject();
+                                                            p.put("id", it.optLong("id"));
+                                                            p.put("title", it.optString("title"));
+                                                            p.put("odoKm", parseD(etOdo.getText().toString(), curOdo));
+                                                            p.put("intervalKm", parseD(etIv.getText().toString(), it.optDouble("intervalKm", 15000)));
+                                                            p.put("cost", parseD(etCost.getText().toString(), 0));
+                                                            p.put("dueDate", etDate.getText().toString().trim());
+                                                            postGarageCmd("/api/service/update", p, "Updated service checklist!");
+                                                        } catch (Throwable ignored) {}
+                                                    }
+                                                })
+                                                .setNegativeButton("Cancel", null)
+                                                .show();
+                                    }
+                                })
+                                .setPositiveButton("Close", null)
+                                .show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void showSentryLoopDialog() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONObject st = AssistantApiClient.fetchSentryStatus(MainActivity.this, host, "");
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        boolean active = st != null && st.optBoolean("active", false);
+                        long rem = st != null ? st.optLong("remainingSec", 0L) : 0L;
+                        JSONArray frames = st != null ? st.optJSONArray("frames") : null;
+                        ScrollView sv = new ScrollView(MainActivity.this);
+                        LinearLayout col = new LinearLayout(MainActivity.this);
+                        col.setOrientation(LinearLayout.VERTICAL);
+                        col.setPadding(dp(12), dp(8), dp(12), dp(8));
+                        TextView tv = new TextView(MainActivity.this);
+                        tv.setText(active ? ("Sentry Loop ACTIVE (" + (rem / 60) + "m " + (rem % 60) + "s left) — snaps on micro-vibration or every 20s")
+                                : "Sentry Loop Idle — arm for 10 min remote 360° frame watch over Wi-Fi / 4G.");
+                        tv.setPadding(0, 0, 0, dp(8));
+                        col.addView(tv);
+                        if (frames != null) {
+                            for (int i = 0; i < frames.length(); i++) {
+                                JSONObject f = frames.optJSONObject(i);
+                                if (f == null) continue;
+                                TextView lbl = new TextView(MainActivity.this);
+                                lbl.setText(dfShort.format(new Date(f.optLong("ts"))) + " · " + f.optString("reason"));
+                                lbl.setTextSize(11);
+                                col.addView(lbl);
+                                byte[] b = android.util.Base64.decode(f.optString("b64", ""), android.util.Base64.DEFAULT);
+                                Bitmap bmp = BitmapFactory.decodeByteArray(b, 0, b.length);
+                                if (bmp != null) {
+                                    ImageView iv = new ImageView(MainActivity.this);
+                                    iv.setImageBitmap(bmp);
+                                    iv.setAdjustViewBounds(true);
+                                    col.addView(iv, new LinearLayout.LayoutParams(-1, dp(160)));
+                                }
+                            }
+                        }
+                        sv.addView(col);
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("Remote 360° Sentry Loop")
+                                .setView(sv)
+                                .setPositiveButton(active ? "Disarm Sentry" : "Arm 10 Min", new DialogInterface.OnClickListener() {
+                                    @Override public void onClick(DialogInterface d, int w) {
+                                        sendSimpleCmd(active ? "/api/camera/sentry?action=stop" : "/api/camera/sentry?action=start&min=10",
+                                                active ? "Sentry Disarmed" : "Sentry Loop Armed (10 min)!");
+                                    }
+                                })
+                                .setNegativeButton("Close", null)
+                                .show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void exportFullBackupAsync() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        Toast.makeText(this, "Exporting full JSON database backup...", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONObject bk = AssistantApiClient.fetchBackup(MainActivity.this, host);
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (bk == null) {
+                            Toast.makeText(MainActivity.this, "Connect to car to export backup", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        try {
+                            String fname = "PassatB7_Backup_" + new SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(new Date()) + ".json";
+                            android.content.ContentValues cv = new android.content.ContentValues();
+                            cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, fname);
+                            cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/json");
+                            if (Build.VERSION.SDK_INT >= 29) {
+                                cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS + "/PassatB7_Backups");
+                                Uri u = getContentResolver().insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                                if (u != null) {
+                                    try (java.io.OutputStream os = getContentResolver().openOutputStream(u)) {
+                                        os.write(bk.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                                    }
+                                    Toast.makeText(MainActivity.this, "Saved Downloads/PassatB7_Backups/" + fname, Toast.LENGTH_LONG).show();
+                                    return;
+                                }
+                            }
+                            shareTextFile(fname, bk.toString());
+                        } catch (Throwable t) {
+                            Toast.makeText(MainActivity.this, "Backup err: " + t.getMessage(), Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void viewReceiptPhoto(String pathOrUri) {
+        try {
+            Bitmap bmp = null;
+            if (pathOrUri.startsWith("content://")) {
+                try (java.io.InputStream is = getContentResolver().openInputStream(Uri.parse(pathOrUri))) {
+                    bmp = BitmapFactory.decodeStream(is);
+                }
+            } else {
+                bmp = BitmapFactory.decodeFile(pathOrUri);
+            }
+            if (bmp == null) {
+                Toast.makeText(this, "Receipt image unavailable on this device", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            ImageView iv = new ImageView(this);
+            iv.setImageBitmap(bmp);
+            iv.setAdjustViewBounds(true);
+            new AlertDialog.Builder(this).setTitle("Service Receipt Photo").setView(iv).setPositiveButton("Close", null).show();
+        } catch (Throwable ignored) {}
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        final Uri uri = data.getData();
+        if (requestCode == REQ_RECEIPT_PHOTO) {
+            try {
+                getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Throwable ignored) {}
+            pendingReceiptPath = uri.toString();
+            if (tvPendingReceiptLbl != null) tvPendingReceiptLbl.setText("Receipt attached ✓");
+        } else if (requestCode == REQ_BACKUP_RESTORE) {
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try (java.io.InputStream is = getContentResolver().openInputStream(uri)) {
+                        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = is.read(buf)) > 0) baos.write(buf, 0, n);
+                        JSONObject bk = new JSONObject(new String(baos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8));
+                        final JSONObject res = AssistantApiClient.postJson(MainActivity.this,
+                                AssistantApiClient.getEffectiveHost(MainActivity.this), "/api/backup/restore", bk);
+                        handler.post(new Runnable() {
+                            @Override public void run() {
+                                Toast.makeText(MainActivity.this,
+                                        res != null && res.optBoolean("ok") ? ("Restored " + res.optInt("restored") + " records!") : "Restore failed",
+                                        Toast.LENGTH_LONG).show();
+                                refreshTripsAsync();
+                                refreshGarageAsync();
+                            }
+                        });
+                    } catch (Throwable t) {
+                        handler.post(new Runnable() {
+                            @Override public void run() { Toast.makeText(MainActivity.this, "Invalid backup file", Toast.LENGTH_SHORT).show(); }
+                        });
+                    }
+                }
+            }).start();
+        } else if (requestCode == REQ_HISTORY_IMPORT) {
+            importHistoryFromUri(uri);
+        } else if (requestCode == REQ_CAR_PHOTO_UPLOAD) {
+            savePickedCarPhoto(uri);
+        } else if (requestCode == REQ_CAR_3D_MODEL) {
+            savePicked3DModel(uri);
+        }
+    }
+
+    private void openParkedNavigation() {
+        double lat = lastParkedLat != 0.0 ? lastParkedLat : lastCarLat;
+        double lon = lastParkedLon != 0.0 ? lastParkedLon : lastCarLon;
+        if (lat == 0.0 && lon == 0.0) {
+            Toast.makeText(this, "No parked GPS location recorded yet", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Uri uri = Uri.parse(String.format(Locale.US, "geo:%f,%f?q=%f,%f(VW+Passat+B7)", lat, lon, lat, lon));
+        try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); } catch (Throwable ignored) {}
+    }
+
+    private void autoDiscoverAsync() {
+        Toast.makeText(this, "Scanning Hotspot / Wi-Fi / Tailscale...", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String found = AssistantApiClient.autoDiscoverHost(MainActivity.this);
+                handler.post(new Runnable() {
+                    @Override public void run() { etHostIp.setText(found); fetchLiveAsync(); }
+                });
+            }
+        }).start();
+    }
+
+    private void sendSimpleCmd(final String path, final String toastMsg) {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                AssistantApiClient.triggerCommand(MainActivity.this, host, path);
+                handler.post(new Runnable() {
+                    @Override public void run() { Toast.makeText(MainActivity.this, toastMsg, Toast.LENGTH_SHORT).show(); fetchLiveAsync(); }
+                });
+            }
+        }).start();
+    }
+
+    private boolean hasBtPerm() {
+        return Build.VERSION.SDK_INT < 31
+                || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void autoDetectHeadunitBt() {
+        if (!TextUtils.isEmpty(CarDispatcher.getTargetMac(this)) || !hasBtPerm()) return;
+        try {
+            BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
+            if (a == null) return;
+            for (BluetoothDevice d : a.getBondedDevices()) {
+                String n = d.getName() == null ? "" : d.getName().toLowerCase();
+                if (n.contains("k4811") || n.contains("car") || n.contains("vw") || n.contains("nwd") || n.contains("bt")) {
+                    CarDispatcher.saveTargetDevice(this, d.getName(), d.getAddress());
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void pickHeadunitBtDevice() {
+        if (!hasBtPerm()) {
+            requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, 101);
+            return;
+        }
+        BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
+        if (a == null) return;
+        final List<BluetoothDevice> devs = new ArrayList<>(a.getBondedDevices());
+        String[] labels = new String[devs.size()];
+        for (int i = 0; i < devs.size(); i++) labels[i] = devs.get(i).getName() + " (" + devs.get(i).getAddress() + ")";
+        new AlertDialog.Builder(this)
+                .setTitle("Select Paired Headunit Bluetooth")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        BluetoothDevice chosen = devs.get(w);
+                        CarDispatcher.saveTargetDevice(MainActivity.this, chosen.getName(), chosen.getAddress());
+                        refreshSyncStatus();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void refreshSyncStatus() {
+        if (btnTransportMode != null) {
+            int m = AssistantApiClient.getTransportMode(this);
+            btnTransportMode.setText(m == AssistantApiClient.MODE_BT_ONLY
+                    ? "Transport: BLUETOOTH ONLY"
+                    : (m == AssistantApiClient.MODE_REMOTE_RELAY
+                    ? "Transport: MOBILE 4G CLOUD RELAY (E2E)"
+                    : "Transport: AUTO (Wi-Fi -> BT -> 4G Relay)"));
+        }
+        if (tvRelayStatus != null) {
+            String key = RemoteRelayClient.getPairingKey(this);
+            tvRelayStatus.setText("Status: " + RemoteRelayClient.sStatus
+                    + "\nKey: " + (TextUtils.isEmpty(key) ? "Not synced yet (connect locally once or enter key)" : key));
+        }
+        if (etRelayKey != null && TextUtils.isEmpty(etRelayKey.getText().toString().trim())) {
+            String key = RemoteRelayClient.getPairingKey(this);
+            if (!TextUtils.isEmpty(key)) etRelayKey.setText(key);
+        }
+        if (btnSentryToggle != null) {
+            boolean sen = RemoteRelayClient.isSentryEnabled(this);
+            btnSentryToggle.setText("Park Guard Sentry Alerts (4G): " + (sen ? "ON" : "OFF"));
+        }
+        if (btnNotifFwd != null) {
+            boolean nf = CarDispatcher.isNotifForwardEnabled(this);
+            btnNotifFwd.setText(nf ? "All Phone Notifications -> Car Bubbles: ON" : "All Phone Notifications -> Car Bubbles: OFF");
+        }
+        if (tvFirebaseStatus != null) {
+            boolean fbOn = FirebaseCloudClient.isSignedIn(this);
+            tvFirebaseStatus.setText(fbOn
+                    ? ("Signed In: " + FirebaseCloudClient.getEmail(this) + " (" + FirebaseCloudClient.getUid(this) + ")\nDashboard: " + FirebaseCloudClient.DASHBOARD_URL)
+                    : "Not signed in yet — sign in once to enable Firestore Sync, Cloud Storage & Live Web Dashboard:\n" + FirebaseCloudClient.DASHBOARD_URL);
+        }
+        if (tvSyncStatus == null) return;
+        String flat = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners");
+        boolean hasNotif = flat != null && flat.contains(getPackageName());
+        String btName = CarDispatcher.getTargetName(this);
+        String btMac = CarDispatcher.getTargetMac(this);
+        String syncWall = cacheDb != null ? cacheDb.getMeta("last_phone_sync_wall", "") : "";
+        String syncTxt = TextUtils.isEmpty(syncWall) ? "Not synced yet" : dfShort.format(new Date(Long.parseLong(syncWall)));
+        int pend = cacheDb != null ? cacheDb.getPendingOps().size() : 0;
+        tvSyncStatus.setText(
+                "Notification Access: " + (hasNotif ? "ENABLED (Calls + All Bubbles)" : "NOT ENABLED")
+                + "\nPaired Car BT: " + (TextUtils.isEmpty(btMac) ? "Not selected" : btName + " (" + btMac + ")")
+                + "\nBluetooth RPC Socket: " + (BluetoothRpcClient.getInstance().isConnected() ? "CONNECTED" : ("Standby (Wi-Fi preferred)"
+                        + (TextUtils.isEmpty(BluetoothRpcClient.sLastError) ? "" : " - " + BluetoothRpcClient.sLastError)))
+                + "\nLast Offline Sync: " + syncTxt + (pend > 0 ? (" · Pending push: " + pend) : "")
+                + "\nLast Packet: " + CarDispatcher.sLastStatus);
+
+        if (tvSyncedLogs != null && cacheDb != null) {
+            JSONArray logs = cacheDb.getCachedLogs(150);
+            StringBuilder sb = new StringBuilder();
+            JSONArray dtcs = cacheDb.getCachedDtcHistory(10);
+            if (dtcs.length() > 0) {
+                sb.append("=== SYNCED DTC FAULTS ===\n");
+                for (int i = 0; i < dtcs.length(); i++) {
+                    JSONObject h = dtcs.optJSONObject(i);
+                    if (h == null) continue;
+                    sb.append(String.format(Locale.US, "%s [%s] %s @ %.0f km\n",
+                            dfShort.format(new Date(h.optLong("ts"))), h.optString("status"),
+                            h.optString("code"), h.optDouble("odometerKm")));
+                }
+                sb.append("\n");
+            }
+            JSONArray regs = cacheDb.getCachedDpfRegens(8);
+            if (regs.length() > 0) {
+                sb.append("=== SYNCED DPF REGENS ===\n");
+                for (int i = 0; i < regs.length(); i++) {
+                    JSONObject r = regs.optJSONObject(i);
+                    if (r == null) continue;
+                    sb.append(String.format(Locale.US, "%s [%s] %.0f->%.0f km (%d min · Peak %.0f°C)\n",
+                            dfShort.format(new Date(r.optLong("startMs"))), r.optString("status"),
+                            r.optDouble("startOdoKm"), r.optDouble("endOdoKm"),
+                            r.optLong("durationSec") / 60L,
+                            r.optDouble("peakTempC") > -40 ? r.optDouble("peakTempC") : 0.0));
+                }
+            }
+            tvSyncedLogs.setVisibility(sb.length() == 0 ? View.GONE : View.VISIBLE);
+            tvSyncedLogs.setText(sb.toString());
+
+            if (syncLogsContainer != null) {
+                List<JSONObject> logList = jsonArrayToList(logs);
+                if (logList.isEmpty()) {
+                    syncLogsContainer.removeAllViews();
+                    TextView tv = new TextView(this);
+                    tv.setText("No synced logs yet. Connects automatically over Wi-Fi or Bluetooth.");
+                    tv.setTextColor(TEXT_MUTED);
+                    syncLogsContainer.addView(tv);
+                } else {
+                    LogGroupHelper.renderGrouped(this, syncLogsContainer, logList,
+                            LogGroupHelper.MODE_LOGS, "L:", "ts", expandedGroups, curFuelPrice, curSym,
+                            new LogGroupHelper.ItemBinder() {
+                                @Override public void bindItem(LinearLayout parent, JSONObject o) {
+                                    TextView tv = new TextView(MainActivity.this);
+                                    tv.setText(String.format(Locale.US, "%s [%s/%s] %s",
+                                            dfShort.format(new Date(o.optLong("ts"))),
+                                            o.optString("level", "INFO"), o.optString("tag"), o.optString("msg")));
+                                    String lvl = o.optString("level", "INFO");
+                                    tv.setTextColor("WARN".equalsIgnoreCase(lvl) || "ERR".equalsIgnoreCase(lvl) ? 0xFFFCA5A5 : 0xFFCBD5E1);
+                                    tv.setTextSize(11);
+                                    tv.setTypeface(Typeface.MONOSPACE);
+                                    tv.setPadding(dp(4), dp(3), dp(4), dp(3));
+                                    parent.addView(tv);
+                                }
+                            });
+                }
+            }
+        }
+    }
+
+    private EditText dlgField(LinearLayout form, String hint, int inputType, String def) {
+        EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setInputType(inputType);
+        if (!TextUtils.isEmpty(def)) et.setText(def);
+        form.addView(et);
+        return et;
+    }
+
+    private static double parseD(String s, double def) {
+        try { return Double.parseDouble(s.trim()); } catch (Throwable ignored) { return def; }
+    }
+
+    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+    private LinearLayout cardLayout() {
+        LinearLayout ll = new LinearLayout(this);
+        ll.setOrientation(LinearLayout.VERTICAL);
+        ll.setPadding(dp(12), dp(10), dp(12), dp(10));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(BG_CARD);
+        bg.setCornerRadius(dp(16));
+        bg.setStroke(2, STROKE_CARD);
+        ll.setBackground(bg);
+        return ll;
+    }
+
+    private LinearLayout.LayoutParams cardLp(int topMargin) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = topMargin;
+        return lp;
+    }
+
+    private LinearLayout row2() {
+        LinearLayout ll = new LinearLayout(this);
+        ll.setOrientation(LinearLayout.HORIZONTAL);
+        return ll;
+    }
+
+    private LinearLayout.LayoutParams btnLp(int leftMargin) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(42), 1f);
+        lp.leftMargin = leftMargin;
+        return lp;
+    }
+
+    private TextView addStatCard(LinearLayout row, String label, String initVal, int valColor) {
+        LinearLayout card = cardLayout();
+        TextView tLbl = new TextView(this);
+        tLbl.setText(label);
+        tLbl.setTextColor(TEXT_MUTED);
+        tLbl.setTextSize(10);
+        tLbl.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(tLbl);
+
+        TextView tVal = new TextView(this);
+        tVal.setText(initVal);
+        tVal.setTextColor(valColor);
+        tVal.setTextSize(16);
+        tVal.setTypeface(Typeface.DEFAULT_BOLD);
+        tVal.setPadding(0, dp(4), 0, 0);
+        card.addView(tVal);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+        if (row.getChildCount() > 0) lp.leftMargin = dp(8);
+        row.addView(card, lp);
+        return tVal;
+    }
+
+    private Button actionBtn(String text, int color, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(12);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(12));
+        b.setBackground(bg);
+        b.setPadding(dp(8), 0, dp(8), 0);
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    private TextView pill(String txt, int bgCol, int fgCol) {
+        TextView tv = new TextView(this);
+        setPill(tv, txt, bgCol, fgCol);
+        tv.setTextSize(11);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setPadding(dp(10), dp(4), dp(10), dp(4));
+        return tv;
+    }
+
+    private void setPill(TextView tv, String txt, int bgCol, int fgCol) {
+        tv.setText(txt);
+        tv.setTextColor(fgCol);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(bgCol);
+        g.setCornerRadius(dp(20));
+        tv.setBackground(g);
+    }
+
+    private static String formatDuration(long sec) {
+        long h = sec / 3600L;
+        long m = (sec % 3600L) / 60L;
+        long s = sec % 60L;
+        return h > 0 ? String.format(Locale.US, "%dh %02dm", h, m) : String.format(Locale.US, "%02d:%02d", m, s);
+    }
+
+    private static String gearLabel(int g) {
+        if (g < 0) return "P";
+        if (g == 0) return "P";
+        if (g == 1) return "R";
+        if (g == 2) return "N";
+        if (g == 3) return "D";
+        if (g == 4) return "S";
+        return String.valueOf(g);
+    }
+
+    private void maybeCheckOtaOnStart() {
+        if (otaCheckedThisRun) return;
+        otaCheckedThisRun = true;
+        long last = getSharedPreferences("passatb7_phone_ota", MODE_PRIVATE).getLong("last_prompt_ms", 0L);
+        if ((System.currentTimeMillis() - last) < (4L * 3600_000L)) return;
+        checkAndShowOtaDialog(false);
+    }
+
+    private void checkAndShowOtaDialog(final boolean userInitiated) {
+        if (userInitiated) {
+            Toast.makeText(this, "Checking GitHub for updates...", Toast.LENGTH_SHORT).show();
+        }
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONObject rel = GitHubUpdater.checkRelease(MainActivity.this);
+                final JSONObject car = AssistantApiClient.checkCarUpdate(MainActivity.this, host);
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (!rel.optBoolean("ok", false)) {
+                            if (userInitiated) {
+                                Toast.makeText(MainActivity.this, "Update check failed: " + rel.optString("error", "Offline"), Toast.LENGTH_LONG).show();
+                            }
+                            return;
+                        }
+                        final boolean phoneNew = rel.optBoolean("phoneNewer", false);
+                        final boolean carNew = car != null && car.optBoolean("updateAvailable", false);
+                        if (!userInitiated && !phoneNew && !carNew) return;
+                        if (!userInitiated) {
+                            getSharedPreferences("passatb7_phone_ota", MODE_PRIVATE).edit()
+                                    .putLong("last_prompt_ms", System.currentTimeMillis()).apply();
+                        }
+
+                        StringBuilder msg = new StringBuilder();
+                        msg.append("Phone App (v").append(rel.optString("phoneInstalledVersion", com.passatb7.BuildStamp.VERSION_NAME))
+                           .append(" · ").append(rel.optString("phoneBuiltDate", "--")).append("): ")
+                           .append(phoneNew ? ("NEW v" + rel.optString("phoneRemoteVersion", "--") + " READY!") : "Up to date")
+                           .append("\nLatest Release: ").append(rel.optString("releaseTag", "--"))
+                           .append(" (v").append(rel.optString("phoneRemoteVersion", "--")).append(")")
+                           .append("\n\nHeadunit App (phone-release.apk): ");
+                        if (car != null && car.optBoolean("ok", false)) {
+                            String carInst = car.optString("installedVersion", "--");
+                            String carRem = car.optString("remoteVersion", "--");
+                            boolean carStaged = car.optBoolean("stagedPendingReboot", false);
+                            msg.append(carStaged ? ("STAGED v" + carRem + " (reboot car!)") : (carNew ? ("NEW v" + carRem + " READY!") : "Up to date"))
+                               .append(" (Car v").append(carInst).append(" · ").append(car.optString("builtDate", "--")).append(")");
+                        } else {
+                            msg.append("Car offline — connect to update headunit directly.");
+                        }
+
+                        AlertDialog.Builder ab = new AlertDialog.Builder(MainActivity.this)
+                                .setTitle(phoneNew || carNew ? "Passat B7 OTA Update Available" : "Passat B7 Up To Date")
+                                .setMessage(msg.toString());
+                        if (phoneNew || userInitiated) {
+                            final String pUrl = rel.optString("phoneUrl", "");
+                            final String pSha = rel.optString("phoneSha256", "");
+                            ab.setPositiveButton(phoneNew ? "Update Phone App" : "Reinstall Phone APK", new DialogInterface.OnClickListener() {
+                                @Override public void onClick(DialogInterface d, int w) {
+                                    Toast.makeText(MainActivity.this, "Downloading Phone APK...", Toast.LENGTH_SHORT).show();
+                                    new Thread(new Runnable() {
+                                        @Override public void run() {
+                                            final String st = GitHubUpdater.downloadAndPromptPhoneInstall(MainActivity.this, pUrl, pSha);
+                                            handler.post(new Runnable() {
+                                                @Override public void run() {
+                                                    Toast.makeText(MainActivity.this, st, Toast.LENGTH_LONG).show();
+                                                }
+                                            });
+                                        }
+                                    }).start();
+                                }
+                            });
+                        }
+                        if (car != null && car.optBoolean("ok", false) && (carNew || userInitiated)) {
+                            ab.setNeutralButton(carNew ? "Update Headunit Now" : "Reinstall Headunit", new DialogInterface.OnClickListener() {
+                                @Override public void onClick(DialogInterface d, int w) {
+                                    Toast.makeText(MainActivity.this, "Triggering Headunit OTA download & install...", Toast.LENGTH_SHORT).show();
+                                    new Thread(new Runnable() {
+                                        @Override public void run() {
+                                            final JSONObject res = AssistantApiClient.applyCarUpdate(MainActivity.this, host);
+                                            handler.post(new Runnable() {
+                                                @Override public void run() {
+                                                    String m = (res != null && res.optBoolean("ok", false))
+                                                            ? ("Headunit OTA OK: " + res.optString("method", "Installed"))
+                                                            : ("Headunit OTA failed: " + (res == null ? "No response" : res.optString("error", "err")));
+                                                    Toast.makeText(MainActivity.this, m, Toast.LENGTH_LONG).show();
+                                                }
+                                            });
+                                        }
+                                    }).start();
+                                }
+                            });
+                        }
+                        ab.setNegativeButton("Close", null).show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private List<JSONObject> jsonArrayToList(JSONArray arr) {
+        List<JSONObject> out = new ArrayList<>();
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o != null) out.add(o);
+        }
+        return out;
+    }
+
+    private void removeKeysWithPrefix(String prefix) {
+        java.util.Iterator<String> it = expandedGroups.iterator();
+        while (it.hasNext()) {
+            String k = it.next();
+            if (k.startsWith(prefix)) it.remove();
+        }
+    }
+
+    private void updateGarageTrackingTotalsUi(int trips, long firstTs, double km, long driveSec, long idleSec,
+                                              double fuelL, double driveFuelL, double idleFuelL) {
+        if (tvGarTrackDist == null) return;
+        String since = firstTs > 0 ? dfDate.format(new Date(firstTs)) : "Start";
+        tvGarTrackDist.setText(String.format(Locale.US, "%.1f km (%d trips · since %s)", km, trips, since));
+
+        double drvH = driveSec / 3600.0;
+        double idlH = idleSec / 3600.0;
+        long totSec = driveSec + idleSec;
+        long idlPct = totSec > 0 ? Math.round((idleSec * 100.0) / totSec) : 0;
+        tvGarTrackTime.setText(String.format(Locale.US, "Drv %.1fh (%s) · Idl %.1fh (%d%%)",
+                drvH, formatDuration(driveSec), idlH, idlPct));
+
+        tvGarTrackFuel.setText(String.format(Locale.US, "%.2f L (%.2f %s · Idl %.2fL)",
+                fuelL, fuelL * curFuelPrice, curSym, idleFuelL));
+
+        double avgL100 = km > 0.1 && fuelL > 0 ? (fuelL / km) * 100.0 : 0.0;
+        double kmPerL = fuelL > 0.01 && km > 0 ? (km / fuelL) : 0.0;
+        tvGarTrackEcon.setText(avgL100 > 0
+                ? String.format(Locale.US, "%.2f L/100 · %.1f km/L", avgL100, kmPerL)
+                : "-- L/100 · -- km/L");
+    }
+
+    private void renderVehicleProfileCard(JSONObject p, JSONObject g) {
+        if (tvVehicleProfileCard == null) return;
+        if (p == null) p = new JSONObject();
+        String model = p.optString("makeModel", "VW Passat B7 2.0 TDI 130kW DSG");
+        String plate = p.optString("plate", "--");
+        String vin = p.optString("vin", "--");
+        String eng = p.optString("engineCode", "CFGC 1968 ccm · 130 kW");
+        String buyDate = p.optString("purchaseDate", "");
+        double buyPrice = p.optDouble("purchasePrice", 0.0);
+        double buyOdo = p.optDouble("purchaseOdoKm", 0.0);
+        String buyPlace = p.optString("purchasePlace", "");
+        String regExp = p.optString("regExpiryDate", "");
+        double drivenSinceBuy = (latestOdometerKm > 0 && buyOdo > 0 && latestOdometerKm >= buyOdo) ? (latestOdometerKm - buyOdo) : 0.0;
+        double fuelPlusSvc = g != null ? (g.optDouble("totalFuelCost", 0.0) + g.optDouble("totalServiceCost", 0.0)) : 0.0;
+        StringBuilder sb = new StringBuilder();
+        sb.append(model).append(" (").append(p.optString("year", "2013")).append(")\n");
+        sb.append("Plate: ").append(plate.isEmpty() ? "Tap Edit" : plate)
+          .append("  |  VIN: ").append(vin.isEmpty() ? "--" : vin).append("\n");
+        sb.append("Engine: ").append(eng).append("\n");
+        if (!buyDate.isEmpty() || buyPrice > 0 || !buyPlace.isEmpty()) {
+            sb.append(String.format(Locale.US, "Bought: %s · %.0f %s @ %.0f km\nWhere: %s",
+                    buyDate.isEmpty() ? "--" : buyDate, buyPrice, curSym, buyOdo,
+                    buyPlace.isEmpty() ? "--" : buyPlace));
+            if (drivenSinceBuy > 0) {
+                sb.append(String.format(Locale.US, "  (Driven %.0f km since buy)", drivenSinceBuy));
+            }
+            if (buyPrice > 0) {
+                sb.append(String.format(Locale.US, "\nTotal Ownership Cost: %.0f %s", buyPrice + fuelPlusSvc, curSym));
+            }
+        } else {
+            sb.append("Purchase History: Tap 'Edit / Purchase' or 'Import Full History' to add when/price/where bought.");
+        }
+        if (!regExp.isEmpty()) sb.append("\nReg Expiry: ").append(regExp);
+        tvVehicleProfileCard.setText(sb.toString());
+    }
+
+    private void showVehicleProfileDialog() {
+        JSONObject p = cacheDb != null ? cacheDb.getCachedVehicleProfile() : new JSONObject();
+        ScrollView sv = new ScrollView(this);
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(16), dp(10), dp(16), dp(6));
+        sv.addView(form);
+
+        final EditText etPlate = dlgField(form, "License Plate (e.g. J78-E-684)", InputType.TYPE_CLASS_TEXT, p.optString("plate", ""));
+        final EditText etVin = dlgField(form, "VIN / Chassis Number", InputType.TYPE_CLASS_TEXT, p.optString("vin", ""));
+        final EditText etBuyDate = dlgField(form, "Purchase Date (YYYY-MM-DD, e.g. 2024-06-15)", InputType.TYPE_CLASS_TEXT, p.optString("purchaseDate", ""));
+        final EditText etBuyPrice = dlgField(form, "Purchase Price (" + curSym + ")", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL,
+                p.optDouble("purchasePrice", 0) > 0 ? String.format(Locale.US, "%.0f", p.optDouble("purchasePrice")) : "");
+        final EditText etBuyOdo = dlgField(form, "Odometer at Purchase (km)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL,
+                p.optDouble("purchaseOdoKm", 0) > 0 ? String.format(Locale.US, "%.0f", p.optDouble("purchaseOdoKm")) : "");
+        final EditText etBuyPlace = dlgField(form, "Where Bought (Dealer / City / Seller)", InputType.TYPE_CLASS_TEXT, p.optString("purchasePlace", ""));
+        final EditText etFirstReg = dlgField(form, "First Registration Date", InputType.TYPE_CLASS_TEXT, p.optString("firstRegDate", ""));
+        final EditText etRegExp = dlgField(form, "Registration Expiry Date", InputType.TYPE_CLASS_TEXT, p.optString("regExpiryDate", ""));
+        final EditText etIns = dlgField(form, "Insurance / Policy Info", InputType.TYPE_CLASS_TEXT, p.optString("insuranceInfo", ""));
+        final EditText etNotes = dlgField(form, "Ownership Notes", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, p.optString("notes", ""));
+
+        new AlertDialog.Builder(this)
+                .setTitle("Vehicle Profile & Purchase History")
+                .setView(sv)
+                .setPositiveButton("Save Profile", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        try {
+                            JSONObject upd = cacheDb != null ? cacheDb.getCachedVehicleProfile() : new JSONObject();
+                            upd.put("plate", etPlate.getText().toString().trim());
+                            upd.put("vin", etVin.getText().toString().trim());
+                            upd.put("purchaseDate", etBuyDate.getText().toString().trim());
+                            upd.put("purchasePrice", parseD(etBuyPrice.getText().toString(), 0));
+                            upd.put("purchaseOdoKm", parseD(etBuyOdo.getText().toString(), 0));
+                            upd.put("purchasePlace", etBuyPlace.getText().toString().trim());
+                            upd.put("firstRegDate", etFirstReg.getText().toString().trim());
+                            upd.put("regExpiryDate", etRegExp.getText().toString().trim());
+                            upd.put("insuranceInfo", etIns.getText().toString().trim());
+                            upd.put("notes", etNotes.getText().toString().trim());
+                            if (cacheDb != null) cacheDb.saveCachedVehicleProfile(upd);
+                            renderVehicleProfileCard(upd, lastGarageObj);
+                            postGarageCmd("/api/vehicle/profile", upd, "Vehicle profile saved & synced!");
+                        } catch (Throwable ignored) {}
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void copySampleHistoryCsv() {
+        String sample = "date,type,category,title,odometer_km,liters,cost,location_or_station,next_due_km,notes\n"
+                + "2024-05-12,purchase,Purchase,Bought VW Passat B7,182000,,18500,Tuzla Auto Salon,,2.0 TDI 130kW DSG\n"
+                + "2024-05-20,service,Timing,Timing Belt & Water Pump,182450,,680,Bosch Car Service,392450,INA + Contitech\n"
+                + "2024-06-01,service,Oil,Engine Oil + Filters,183100,,210,Castrol LL3 5W-30,198100,\n"
+                + "2024-06-15,refuel,Diesel,Full Tank,183850,54.2,132.8,Energopetrol Tuzla,,\n";
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("PassatB7_History_CSV", sample));
+        Toast.makeText(this, "Copied CSV template to clipboard!", Toast.LENGTH_LONG).show();
+    }
+
+    private void showImportHistoryDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(10), dp(16), dp(6));
+
+        TextView tip = new TextView(this);
+        tip.setText("Paste CSV (date,type,category,title,odo,liters,cost,location,due_km,notes) or JSON, OR pick a .csv/.json file:");
+        tip.setTextSize(12);
+        box.addView(tip);
+
+        final EditText etPaste = new EditText(this);
+        etPaste.setHint("Paste CSV or JSON car history here...");
+        etPaste.setMinLines(6);
+        etPaste.setGravity(Gravity.TOP | Gravity.START);
+        box.addView(etPaste, cardLp(dp(6)));
+
+        new AlertDialog.Builder(this)
+                .setTitle("Import Full Car History")
+                .setView(box)
+                .setPositiveButton("Import Pasted Text", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        String raw = etPaste.getText().toString().trim();
+                        if (!raw.isEmpty()) submitHistoryImportString(raw);
+                    }
+                })
+                .setNeutralButton("Pick CSV / JSON File", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        i.addCategory(Intent.CATEGORY_OPENABLE);
+                        i.setType("*/*");
+                        try { startActivityForResult(i, REQ_HISTORY_IMPORT); } catch (Throwable ignored) {}
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void importHistoryFromUri(final Uri uri) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try (java.io.InputStream is = getContentResolver().openInputStream(uri)) {
+                    java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = is.read(buf)) > 0) baos.write(buf, 0, n);
+                    final String txt = new String(baos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+                    handler.post(new Runnable() { @Override public void run() { submitHistoryImportString(txt); } });
+                } catch (Throwable t) {
+                    handler.post(new Runnable() { @Override public void run() {
+                        Toast.makeText(MainActivity.this, "Cannot read file", Toast.LENGTH_SHORT).show();
+                    }});
+                }
+            }
+        }).start();
+    }
+
+    private void submitHistoryImportString(final String raw) {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        Toast.makeText(this, "Importing car history...", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    JSONObject payload = raw.trim().startsWith("{") ? new JSONObject(raw) : new JSONObject().put("csv", raw);
+                    final JSONObject res = AssistantApiClient.importVehicleHistory(MainActivity.this, host, payload);
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            if (res != null && res.optBoolean("ok", false)) {
+                                if (res.has("profile") && cacheDb != null) {
+                                    cacheDb.saveCachedVehicleProfile(res.optJSONObject("profile"));
+                                }
+                                Toast.makeText(MainActivity.this, "Imported " + res.optInt("imported") + " car history records!", Toast.LENGTH_LONG).show();
+                                refreshGarageAsync();
+                            } else {
+                                Toast.makeText(MainActivity.this, "Import queued/failed (connect to car)", Toast.LENGTH_LONG).show();
+                            }
+                        }
+                    });
+                } catch (Throwable t) {
+                    handler.post(new Runnable() {
+                        @Override public void run() { Toast.makeText(MainActivity.this, "Import error: " + t.getMessage(), Toast.LENGTH_LONG).show(); }
+                    });
+                }
+            }
+        }).start();
+    }
+
+    private void showPhotoUploadPicker() {
+        final String[] labels = {
+                "Front View (slot_front.jpg)", "Rear View (slot_rear.jpg)", "Side Profile (slot_side.png)",
+                "Top View Closed (slot_top.png)", "Top View Doors Open (slot_top_open.png)",
+                "Registration / Docs Photo", "Custom Car Photo (Gallery)"
+        };
+        final String[] slots = {"front.jpg", "rear.jpg", "side.png", "top.png", "top_open.png", "doc_" + System.currentTimeMillis() + ".jpg", "custom_" + System.currentTimeMillis() + ".jpg"};
+        new AlertDialog.Builder(this)
+                .setTitle("Select Car Photo Slot to Upload")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        pendingPhotoSlot = slots[w];
+                        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        i.addCategory(Intent.CATEGORY_OPENABLE);
+                        i.setType("image/*");
+                        try { startActivityForResult(i, REQ_CAR_PHOTO_UPLOAD); } catch (Throwable ignored) {}
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void pickCustom3DModel() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        Toast.makeText(this, "Pick .glb, .obj, or .stl 3D car model", Toast.LENGTH_SHORT).show();
+        try { startActivityForResult(i, REQ_CAR_3D_MODEL); } catch (Throwable ignored) {}
+    }
+
+    private void savePickedCarPhoto(final Uri uri) {
+        final String slot = pendingPhotoSlot;
+        final String fileName = (slot.startsWith("doc_") || slot.startsWith("custom_")) ? slot : ("slot_" + slot);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                File dir = new File(getFilesDir(), "car_media");
+                dir.mkdirs();
+                final File dst = new File(dir, fileName);
+                final byte[] data = copyUriToFile(uri, dst, 6 * 1024 * 1024);
+                if (data != null && data.length > 0) {
+                    String host = AssistantApiClient.getEffectiveHost(MainActivity.this);
+                    AssistantApiClient.uploadVehicleMedia(MainActivity.this, host, fileName,
+                            android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP));
+                    if (FirebaseCloudClient.isSignedIn(MainActivity.this)) {
+                        FirebaseCloudClient.uploadToStorage(MainActivity.this, "photos", fileName,
+                                fileName.endsWith(".png") ? "image/png" : "image/jpeg", data, slot);
+                    }
+                }
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (data != null) {
+                            Toast.makeText(MainActivity.this, "Saved photo: " + fileName, Toast.LENGTH_SHORT).show();
+                            Car3DWebHelper.pushSavedMedia(car3dWeb, MainActivity.this);
+                            refreshCarPhotoGallery();
+                        } else {
+                            Toast.makeText(MainActivity.this, "Photo upload failed", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void savePicked3DModel(final Uri uri) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String origName = queryDisplayName(uri).toLowerCase(Locale.US);
+                String ext = origName.endsWith(".obj") ? "obj" : (origName.endsWith(".stl") ? "stl" : "glb");
+                File dir = new File(getFilesDir(), "car_media");
+                dir.mkdirs();
+                for (File old : dir.listFiles() != null ? dir.listFiles() : new File[0]) {
+                    if (old.getName().startsWith("custom_model.")) old.delete();
+                }
+                final File dst = new File(dir, "custom_model." + ext);
+                final byte[] data = copyUriToFile(uri, dst, 16 * 1024 * 1024);
+                if (data != null && data.length > 0 && data.length < 10 * 1024 * 1024) {
+                    String host = AssistantApiClient.getEffectiveHost(MainActivity.this);
+                    AssistantApiClient.uploadVehicleMedia(MainActivity.this, host, dst.getName(),
+                            android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP));
+                }
+                if (data != null && data.length > 0 && FirebaseCloudClient.isSignedIn(MainActivity.this)) {
+                    FirebaseCloudClient.uploadToStorage(MainActivity.this, "models", dst.getName(),
+                            "model/gltf-binary", data, "3d_model");
+                }
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (data != null) {
+                            Toast.makeText(MainActivity.this, "Loaded 3D Model (" + (data.length / 1024) + " KB)!", Toast.LENGTH_LONG).show();
+                            Car3DWebHelper.loadModelFileIntoWebView(car3dWeb, dst);
+                        } else {
+                            Toast.makeText(MainActivity.this, "Failed reading 3D model (max 16 MB)", Toast.LENGTH_LONG).show();
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private byte[] copyUriToFile(Uri uri, File dst, int maxBytes) {
+        try (java.io.InputStream is = getContentResolver().openInputStream(uri);
+             java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+             java.io.FileOutputStream fos = new java.io.FileOutputStream(dst)) {
+            byte[] buf = new byte[16384];
+            int n, tot = 0;
+            while ((n = is.read(buf)) > 0) {
+                if (tot + n > maxBytes) return null;
+                baos.write(buf, 0, n);
+                fos.write(buf, 0, n);
+                tot += n;
+            }
+            return baos.toByteArray();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private String queryDisplayName(Uri uri) {
+        try (android.database.Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) return c.getString(idx);
+            }
+        } catch (Throwable ignored) {}
+        String s = uri != null ? uri.getLastPathSegment() : "";
+        return s == null ? "" : s;
+    }
+
+    private void refreshCarPhotoGallery() {
+        if (carPhotosRow == null) return;
+        carPhotosRow.removeAllViews();
+        File dir = new File(getFilesDir(), "car_media");
+        String[][] builtIns = {
+                {"Side", "slot_side.png", "car/car_side.png"},
+                {"Front", "slot_front.jpg", "car/car_front.jpg"},
+                {"Rear", "slot_rear.jpg", "car/car_rear.jpg"},
+                {"Top", "slot_top.png", "car/car_top.png"},
+                {"Doors Open", "slot_top_open.png", "car/car_top_open.png"}
+        };
+        for (final String[] b : builtIns) {
+            File custom = new File(dir, b[1]);
+            Bitmap bmp = decodeThumb(custom.isFile() ? custom : null, b[2]);
+            addPhotoThumb(b[0], bmp, custom.isFile() ? custom : null, b[2]);
+        }
+        File[] extras = dir.exists() ? dir.listFiles() : null;
+        if (extras != null) {
+            for (final File f : extras) {
+                String n = f.getName();
+                if (!n.startsWith("doc_") && !n.startsWith("custom_")) continue;
+                Bitmap bmp = decodeThumb(f, null);
+                addPhotoThumb(n.startsWith("doc_") ? "Doc" : "Custom", bmp, f, null);
+            }
+        }
+    }
+
+    private Bitmap decodeThumb(File file, String assetPath) {
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = 4;
+            if (file != null && file.isFile()) return BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+            if (assetPath != null) {
+                try (java.io.InputStream is = getAssets().open(assetPath)) {
+                    return BitmapFactory.decodeStream(is, null, opts);
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private void addPhotoThumb(final String label, Bitmap bmp, final File file, final String assetPath) {
+        LinearLayout tile = new LinearLayout(this);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setGravity(Gravity.CENTER);
+        tile.setPadding(dp(4), dp(4), dp(4), dp(4));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFF0F172A);
+        bg.setCornerRadius(dp(10));
+        bg.setStroke(2, 0xFF26354D);
+        tile.setBackground(bg);
+
+        ImageView iv = new ImageView(this);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        if (bmp != null) iv.setImageBitmap(bmp);
+        tile.addView(iv, new LinearLayout.LayoutParams(dp(92), dp(64)));
+
+        TextView tv = new TextView(this);
+        tv.setText(label);
+        tv.setTextColor(0xFFCBD5E1);
+        tv.setTextSize(10);
+        tv.setGravity(Gravity.CENTER);
+        tile.addView(tv);
+
+        tile.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                ImageView full = new ImageView(MainActivity.this);
+                full.setAdjustViewBounds(true);
+                full.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                full.setBackgroundColor(0xFF070B12);
+                try {
+                    if (file != null && file.isFile()) full.setImageBitmap(BitmapFactory.decodeFile(file.getAbsolutePath()));
+                    else if (assetPath != null) try (java.io.InputStream is = getAssets().open(assetPath)) {
+                        full.setImageBitmap(BitmapFactory.decodeStream(is));
+                    }
+                } catch (Throwable ignored) {}
+                AlertDialog.Builder ab = new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("VW Passat B7 — " + label)
+                        .setView(full)
+                        .setPositiveButton("Close", null);
+                if (file != null && (file.getName().startsWith("doc_") || file.getName().startsWith("custom_"))) {
+                    ab.setNegativeButton("Delete", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            file.delete();
+                            refreshCarPhotoGallery();
+                        }
+                    });
+                }
+                ab.show();
+            }
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.rightMargin = dp(8);
+        carPhotosRow.addView(tile, lp);
+    }
+
+    private void openFullscreen3DStudio() {
+        WebView full3d = new WebView(this);
+        Car3DWebHelper.init(full3d, this);
+        int h = Math.round(getResources().getDisplayMetrics().heightPixels * 0.65f);
+        full3d.setLayoutParams(new LinearLayout.LayoutParams(-1, h));
+        new AlertDialog.Builder(this)
+                .setTitle("Passat B7 — 3D Studio & Model Viewer")
+                .setView(full3d)
+                .setPositiveButton("Close", null)
+                .show();
+    }
+
+    private void showFirebaseAuthDialog() {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(18), dp(10), dp(18), dp(6));
+        final EditText etEmail = dlgField(form, "Email (e.g. you@gmail.com)", InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, FirebaseCloudClient.getEmail(this));
+        final EditText etPass = dlgField(form, "Password (min 6 chars)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, "");
+
+        new AlertDialog.Builder(this)
+                .setTitle("Passat B7 Firebase Cloud Auth")
+                .setMessage("Sign in or create an account. Credentials automatically pair your connected Car Headunit too.")
+                .setView(form)
+                .setPositiveButton("Sign In", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        performFirebaseAuth(etEmail.getText().toString().trim(), etPass.getText().toString(), false);
+                    }
+                })
+                .setNeutralButton("Create Account", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        performFirebaseAuth(etEmail.getText().toString().trim(), etPass.getText().toString(), true);
+                    }
+                })
+                .setNegativeButton("Sign Out", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        FirebaseCloudClient.signOut(MainActivity.this);
+                        refreshSyncStatus();
+                    }
+                })
+                .show();
+    }
+
+    private void performFirebaseAuth(final String email, final String pass, final boolean createNew) {
+        if (email.isEmpty() || pass.length() < 6) {
+            Toast.makeText(this, "Enter email and 6+ char password", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this, "Authenticating with Firebase...", Toast.LENGTH_SHORT).show();
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONObject res = createNew
+                        ? FirebaseCloudClient.signUpEmailPassword(MainActivity.this, email, pass)
+                        : FirebaseCloudClient.signInEmailPassword(MainActivity.this, email, pass);
+                if (res != null && res.optBoolean("ok", false)) {
+                    // Push Firebase session to Headunit so user never types password on the car screen!
+                    try {
+                        android.content.SharedPreferences sp = getSharedPreferences("passatb7_firebase_cloud", MODE_PRIVATE);
+                        JSONObject pair = new JSONObject();
+                        pair.put("uid", sp.getString("uid", ""));
+                        pair.put("email", sp.getString("email", ""));
+                        pair.put("idToken", sp.getString("id_token", ""));
+                        pair.put("refreshToken", sp.getString("refresh_token", ""));
+                        AssistantApiClient.postJson(MainActivity.this, host, "/api/firebase/auth", pair);
+                    } catch (Throwable ignored) {}
+                    FirebaseCloudClient.syncGarageAndTripsToCloud(MainActivity.this, cacheDb);
+                }
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        refreshSyncStatus();
+                        String msg = (res != null && res.optBoolean("ok", false))
+                                ? "Cloud Connected! (" + res.optString("email") + ")"
+                                : ("Auth error: " + (res != null ? res.optString("error") : "failed"));
+                        Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void syncAndOpenFirebaseWeb() {
+        if (FirebaseCloudClient.isSignedIn(this)) {
+            Toast.makeText(this, "Syncing Garage & Trips to Firestore...", Toast.LENGTH_SHORT).show();
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    FirebaseCloudClient.syncGarageAndTripsToCloud(MainActivity.this, cacheDb);
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            Toast.makeText(MainActivity.this, "Firestore Cloud Synced!", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                }
+            }).start();
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(FirebaseCloudClient.DASHBOARD_URL)));
+        } catch (Throwable ignored) {}
+    }
+
+    private void triggerHeadunitCloudBackupOrRestore(final boolean restore) {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        Toast.makeText(this, restore ? "Restoring Headunit from Firestore..." : "Backing up ALL Headunit tables to Firestore...", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONObject res = AssistantApiClient.triggerCommand(MainActivity.this, host,
+                        restore ? "/api/firebase/restore" : "/api/firebase/sync?full=1");
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        String msg;
+                        if (res != null && res.optBoolean("ok", false)) {
+                            msg = restore
+                                    ? ("Restored " + res.optInt("restored") + " records on Headunit!")
+                                    : ("Backed up " + res.optInt("uploaded") + " cloud docs from Headunit!");
+                            refreshTripsAsync();
+                            refreshGarageAsync();
+                        } else {
+                            msg = "Headunit cloud op failed (ensure connected & signed in): " + (res == null ? "No response" : res.optString("error", "err"));
+                        }
+                        Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void toggleValetModeAsync() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        final boolean next = btnValetToggle == null || !btnValetToggle.getText().toString().contains("ON");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                JSONObject res = AssistantApiClient.setValet(MainActivity.this, host, next);
+                boolean queuedCloud = false;
+                if ((res == null || !res.optBoolean("ok", false)) && FirebaseCloudClient.isSignedIn(MainActivity.this)) {
+                    queuedCloud = enqueueCloudCommandSync(next ? "VALET_ON" : "VALET_OFF", 0.0, 0.0, "");
+                }
+                final boolean q = queuedCloud;
+                final JSONObject fr = res;
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (fr != null && fr.optBoolean("ok", false)) {
+                            boolean act = fr.optBoolean("active", next);
+                            if (btnValetToggle != null) btnValetToggle.setText(act ? "🔑 Valet: ON" : "🔑 Valet: OFF");
+                            Toast.makeText(MainActivity.this, act ? "Valet Mode ARMED!" : "Valet Mode Disarmed", Toast.LENGTH_SHORT).show();
+                        } else if (q) {
+                            Toast.makeText(MainActivity.this, "Valet command queued via Firestore Cloud!", Toast.LENGTH_LONG).show();
+                        } else {
+                            Toast.makeText(MainActivity.this, "Connect to car or sign in to Firebase", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private boolean enqueueCloudCommandSync(String action, double lat, double lon, String label) {
+        try {
+            if (!FirebaseCloudClient.isSignedIn(this)) return false;
+            long now = System.currentTimeMillis();
+            JSONObject c = new JSONObject();
+            c.put("action", action);
+            c.put("status", "PENDING");
+            c.put("createdMs", now);
+            c.put("updatedMs", now);
+            c.put("source", "phone_app");
+            if (lat != 0.0 || lon != 0.0) { c.put("lat", lat); c.put("lon", lon); }
+            if (!TextUtils.isEmpty(label)) c.put("label", label);
+            return FirebaseCloudClient.patchUserDoc(this, "commands/cmd_" + now, c);
+        } catch (Throwable ignored) { return false; }
+    }
+
+    private void showRemoteCommandsDialog() {
+        if (!FirebaseCloudClient.isSignedIn(this)) {
+            Toast.makeText(this, "Sign in to Firebase Cloud in Sync tab first!", Toast.LENGTH_LONG).show();
+            return;
+        }
+        final String[] labels = {
+                "📸 Snap 360° & Upload", "🔍 Scan OBD2 DTCs", "👁 Sentry Watch ON (15m)",
+                "👁 Sentry Watch OFF", "🔑 Arm Valet Mode", "🔑 Disarm Valet Mode", "☁️ Backup All Headunit DB"
+        };
+        final String[] actions = {
+                "SNAP_360", "SCAN_DTC", "SENTRY_ON", "SENTRY_OFF", "VALET_ON", "VALET_OFF", "BACKUP_ALL"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("Remote Two-Way Cloud Commands")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, final int which) {
+                        new Thread(new Runnable() {
+                            @Override public void run() {
+                                final boolean ok = enqueueCloudCommandSync(actions[which], 0.0, 0.0, labels[which]);
+                                handler.post(new Runnable() {
+                                    @Override public void run() {
+                                        Toast.makeText(MainActivity.this,
+                                                ok ? ("Queued: " + labels[which] + " (Headunit runs within ~12s)") : "Cloud queue failed",
+                                                Toast.LENGTH_LONG).show();
+                                    }
+                                });
+                            }
+                        }).start();
+                    }
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void showCommutesDialog() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        Toast.makeText(this, "Loading recurring commutes...", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONObject co = AssistantApiClient.fetchCommutes(MainActivity.this, host);
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        JSONArray arr = co != null ? co.optJSONArray("routes") : null;
+                        StringBuilder sb = new StringBuilder();
+                        if (arr != null && arr.length() > 0) {
+                            for (int i = 0; i < arr.length(); i++) {
+                                JSONObject r = arr.optJSONObject(i);
+                                if (r == null) continue;
+                                long bt = r.optLong("bestTimeSec", 0L);
+                                sb.append(String.format(Locale.US,
+                                        "#%d  %s (%d trips)\n  Dist %.1f km · Best %.2f L/100 (Avg %.2f) · Best %dm %ds · Last %.2f L (Score %d)\n\n",
+                                        i + 1, r.optString("routeName"), r.optInt("tripsCount"),
+                                        r.optDouble("avgDistKm"), r.optDouble("bestL100"), r.optDouble("avgL100"),
+                                        bt / 60L, bt % 60L, r.optDouble("lastFuelL"), r.optInt("lastScore")));
+                            }
+                        } else {
+                            sb.append("No recurring routes detected yet (drive the same A -> B route at least 2 times).");
+                        }
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("Commute Route Leaderboard")
+                                .setMessage(sb.toString())
+                                .setPositiveButton("Close", null)
+                                .show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private JSONObject lastTiresObj = new JSONObject();
+    private JSONObject lastDocsObj = new JSONObject();
+
+    private void renderTiresAndDocsCard(JSONObject tires, JSONObject docs) {
+        if (tires != null) lastTiresObj = tires;
+        if (docs != null) lastDocsObj = docs;
+        if (tvTiresDocsCard == null) return;
+        String activeSet = lastTiresObj.optString("activeSet", "Summer");
+        double sumKm = lastTiresObj.optDouble("summerKm", 0.0);
+        double winKm = lastTiresObj.optDouble("winterKm", 0.0);
+        String lawHint = lastTiresObj.optString("winterLawHint", "BiH Winter Law 15 Nov - 15 Apr");
+        long regD = lastDocsObj.optLong("regDaysLeft", -9999L);
+        long gcD = lastDocsObj.optLong("greenCardDaysLeft", -9999L);
+        long vigD = lastDocsObj.optLong("vignetteDaysLeft", -9999L);
+        tvTiresDocsCard.setText(String.format(Locale.US,
+                "Active Tires: %s  |  Summer: %.0f km (%.1fmm)  |  Winter: %.0f km (%.1fmm)\n%s\nReg: %s (%s)  |  Green Card: %s (%s)%s",
+                activeSet, sumKm, lastTiresObj.optDouble("summerTreadMm", 6.5),
+                winKm, lastTiresObj.optDouble("winterTreadMm", 7.0),
+                lawHint,
+                lastDocsObj.optString("regExpiry", "--"), regD > -9000 ? (regD + "d") : "--",
+                lastDocsObj.optString("greenCardExpiry", "--"), gcD > -9000 ? (gcD + "d") : "--",
+                vigD > -9000 ? String.format(Locale.US, "\nVignette (%s): %s (%dd)",
+                        lastDocsObj.optString("vignetteCountry", ""), lastDocsObj.optString("vignetteExpiry", ""), vigD) : ""));
+        tvTiresDocsCard.setTextColor(lastTiresObj.optBoolean("winterLawDue", false) || (regD > -9000 && regD <= 21)
+                ? ACCENT_AMBER : 0xFFE2E8F0);
+    }
+
+    private void showTiresDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(10), dp(18), dp(6));
+        final EditText etSumKm = new EditText(this);
+        etSumKm.setHint("Summer Set km");
+        etSumKm.setText(String.format(Locale.US, "%.0f", lastTiresObj.optDouble("summerKm", 0.0)));
+        box.addView(etSumKm);
+        final EditText etSumT = new EditText(this);
+        etSumT.setHint("Summer Tread mm (e.g. 6.5)");
+        etSumT.setText(String.format(Locale.US, "%.1f", lastTiresObj.optDouble("summerTreadMm", 6.5)));
+        box.addView(etSumT);
+        final EditText etWinKm = new EditText(this);
+        etWinKm.setHint("Winter Set km");
+        etWinKm.setText(String.format(Locale.US, "%.0f", lastTiresObj.optDouble("winterKm", 0.0)));
+        box.addView(etWinKm);
+        final EditText etWinT = new EditText(this);
+        etWinT.setHint("Winter Tread mm (e.g. 7.0)");
+        etWinT.setText(String.format(Locale.US, "%.1f", lastTiresObj.optDouble("winterTreadMm", 7.0)));
+        box.addView(etWinT);
+        final boolean curWinter = "Winter".equalsIgnoreCase(lastTiresObj.optString("activeSet", "Summer"));
+        new AlertDialog.Builder(this)
+                .setTitle("Tire Sets (Active: " + (curWinter ? "Winter" : "Summer") + ")")
+                .setView(box)
+                .setPositiveButton("Save Current", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        saveTiresEdit(curWinter ? "Winter" : "Summer", etSumKm, etSumT, etWinKm, etWinT);
+                    }
+                })
+                .setNeutralButton(curWinter ? "Swap -> Summer" : "Swap -> Winter", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        saveTiresEdit(curWinter ? "Summer" : "Winter", etSumKm, etSumT, etWinKm, etWinT);
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void saveTiresEdit(final String activeSet, EditText etSK, EditText etST, EditText etWK, EditText etWT) {
+        final JSONObject p = new JSONObject();
+        try {
+            p.put("activeSet", activeSet);
+            p.put("summerKm", Double.parseDouble(etSK.getText().toString().trim()));
+            p.put("summerTreadMm", Double.parseDouble(etST.getText().toString().trim()));
+            p.put("winterKm", Double.parseDouble(etWK.getText().toString().trim()));
+            p.put("winterTreadMm", Double.parseDouble(etWT.getText().toString().trim()));
+            p.put("updatedMs", System.currentTimeMillis());
+        } catch (Throwable ignored) {}
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                JSONObject r = AssistantApiClient.saveTires(MainActivity.this, host, p);
+                if (FirebaseCloudClient.isSignedIn(MainActivity.this)) {
+                    FirebaseCloudClient.patchUserDoc(MainActivity.this, "profile/tires", r != null ? r : p);
+                }
+                final JSONObject fr = r != null ? r : p;
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        renderTiresAndDocsCard(fr, null);
+                        Toast.makeText(MainActivity.this, "Tire sets updated (" + activeSet + ")", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void showDocsDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(10), dp(18), dp(6));
+        final EditText etReg = new EditText(this);
+        etReg.setHint("Registration Expiry (YYYY-MM-DD)");
+        etReg.setText(lastDocsObj.optString("regExpiry", "2026-09-10"));
+        box.addView(etReg);
+        final EditText etGc = new EditText(this);
+        etGc.setHint("Green Card Expiry (YYYY-MM-DD)");
+        etGc.setText(lastDocsObj.optString("greenCardExpiry", "2026-09-10"));
+        box.addView(etGc);
+        final EditText etVig = new EditText(this);
+        etVig.setHint("Vignette Expiry (YYYY-MM-DD)");
+        etVig.setText(lastDocsObj.optString("vignetteExpiry", ""));
+        box.addView(etVig);
+        final EditText etVigC = new EditText(this);
+        etVigC.setHint("Vignette Country (e.g. SI / AT / HU)");
+        etVigC.setText(lastDocsObj.optString("vignetteCountry", "HR / SI / AT"));
+        box.addView(etVigC);
+        new AlertDialog.Builder(this)
+                .setTitle("BiH Registration, Green Card & Vignettes")
+                .setView(box)
+                .setPositiveButton("Save", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        final JSONObject p = new JSONObject();
+                        try {
+                            p.put("regExpiry", etReg.getText().toString().trim());
+                            p.put("greenCardExpiry", etGc.getText().toString().trim());
+                            p.put("vignetteExpiry", etVig.getText().toString().trim());
+                            p.put("vignetteCountry", etVigC.getText().toString().trim());
+                            p.put("updatedMs", System.currentTimeMillis());
+                        } catch (Throwable ignored) {}
+                        final String host = AssistantApiClient.getEffectiveHost(MainActivity.this);
+                        new Thread(new Runnable() {
+                            @Override public void run() {
+                                JSONObject r = AssistantApiClient.saveDocs(MainActivity.this, host, p);
+                                if (FirebaseCloudClient.isSignedIn(MainActivity.this)) {
+                                    FirebaseCloudClient.patchUserDoc(MainActivity.this, "profile/docs", r != null ? r : p);
+                                }
+                                final JSONObject fd = r != null ? r : p;
+                                handler.post(new Runnable() {
+                                    @Override public void run() {
+                                        renderTiresAndDocsCard(null, fd);
+                                        Toast.makeText(MainActivity.this, "Saved document expiry reminders!", Toast.LENGTH_SHORT).show();
+                                    }
+                                });
+                            }
+                        }).start();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void publishServicePassport() {
+        if (!FirebaseCloudClient.isSignedIn(this)) {
+            Toast.makeText(this, "Sign in to Firebase Cloud in Sync tab to publish a Service Passport link!", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Toast.makeText(this, "Creating 48h Service & Health Passport link...", Toast.LENGTH_SHORT).show();
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    long now = System.currentTimeMillis();
+                    String sid = "pass_" + Long.toString(now, 36);
+                    JSONObject g = AssistantApiClient.fetchGarage(MainActivity.this, host);
+                    if (g == null) g = cacheDb.getCachedGarage();
+                    JSONObject svc = AssistantApiClient.fetchServiceChecklist(MainActivity.this, host);
+                    String rawLive = cacheDb.getMeta("last_live_json", "");
+                    JSONObject live = !TextUtils.isEmpty(rawLive) ? new JSONObject(rawLive) : null;
+                    JSONObject prof = cacheDb.getCachedVehicleProfile();
+                    JSONObject share = new JSONObject();
+                    share.put("type", "passport");
+                    share.put("ownerUid", FirebaseCloudClient.getUid(MainActivity.this));
+                    share.put("active", true);
+                    share.put("createdMs", now);
+                    share.put("updatedMs", now);
+                    share.put("expiresMs", now + 48L * 3600_000L);
+                    String mm = prof != null ? prof.optString("makeModel", "VW Passat B7 2.0 TDI 130kW DSG") : "VW Passat B7 2.0 TDI 130kW DSG";
+                    share.put("title", mm);
+                    share.put("makeModel", mm);
+                    share.put("year", 2013);
+                    share.put("engineCode", prof != null ? prof.optString("engineCode", "CFGC 1968 ccm · 130 kW") : "CFGC 1968 ccm · 130 kW");
+                    share.put("plate", prof != null ? prof.optString("plate", "J78-E-684") : "J78-E-684");
+                    if (g != null) {
+                        share.put("latestOdometerKm", g.optDouble("latestOdometerKm", 0.0));
+                        share.put("trackDistanceKm", g.optDouble("trackDistanceKm", 0.0));
+                        share.put("avgL100", g.optDouble("avgL100", 0.0));
+                        share.put("expensesCount", g.optInt("expenseCount", 0));
+                    }
+                    if (live != null) {
+                        share.put("dpfRegenCount", live.optInt("dpfRegenCount", 0));
+                        share.put("milOn", live.optBoolean("obdMilOn", false));
+                        share.put("vntStatus", live.optString("vntStatus", "OK"));
+                        share.put("glowHealthSummary", live.optString("glowHealthSummary", ""));
+                    }
+                    if (svc != null && svc.has("items")) {
+                        share.put("serviceItemsJson", svc.optJSONArray("items").toString());
+                    }
+                    if (lastTiresObj != null && lastTiresObj.length() > 0) {
+                        share.put("tiresJson", lastTiresObj.toString());
+                    }
+                    final boolean ok = FirebaseCloudClient.patchShareDoc(MainActivity.this, sid, share);
+                    final String url = FirebaseCloudClient.DASHBOARD_URL + "/?passport=" + sid;
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            if (ok) {
+                                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                                if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("PassatB7 Passport", url));
+                                new AlertDialog.Builder(MainActivity.this)
+                                        .setTitle("Public Service & Health Passport Ready (48h)")
+                                        .setMessage("Copied non-PII buyer/mechanic passport URL to clipboard:\n\n" + url)
+                                        .setPositiveButton("Open in Browser", new DialogInterface.OnClickListener() {
+                                            @Override public void onClick(DialogInterface d, int w) {
+                                                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))); } catch (Throwable ignored) {}
+                                            }
+                                        })
+                                        .setNegativeButton("Done", null)
+                                        .show();
+                            } else {
+                                Toast.makeText(MainActivity.this, "Failed publishing passport to Firestore", Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                    });
+                } catch (Throwable ignored) {}
+            }
+        }).start();
+    }
+
+    private void showTripTagPicker(final long tripId, String curTag) {
+        final String[] opts = {"Business", "Private", "Cross-Border", "Commute", ""};
+        final String[] labels = {"💼 Business", "🏠 Private", "🛂 Cross-Border", "🚗 Commute", "Clear Tag"};
+        new AlertDialog.Builder(this)
+                .setTitle("Tag Trip #" + tripId + (TextUtils.isEmpty(curTag) ? "" : (" [" + curTag + "]")))
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, final int w) {
+                        final String chosen = opts[w];
+                        final String host = AssistantApiClient.getEffectiveHost(MainActivity.this);
+                        new Thread(new Runnable() {
+                            @Override public void run() {
+                                final JSONObject r = AssistantApiClient.setTripTag(MainActivity.this, host, tripId, chosen);
+                                handler.post(new Runnable() {
+                                    @Override public void run() {
+                                        if (r != null && r.optBoolean("ok")) {
+                                            Toast.makeText(MainActivity.this,
+                                                    chosen.isEmpty() ? "Cleared trip tag" : ("Tagged as " + chosen),
+                                                    Toast.LENGTH_SHORT).show();
+                                            refreshTripsAsync();
+                                        } else {
+                                            Toast.makeText(MainActivity.this, "Connect to car to update trip tag", Toast.LENGTH_SHORT).show();
+                                        }
+                                    }
+                                });
+                            }
+                        }).start();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showStationsAndTagsDialog() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        Toast.makeText(this, "Ranking fuel stations & trip categories...", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONObject res = AssistantApiClient.fetchStations(MainActivity.this, host);
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        StringBuilder sb = new StringBuilder("=== FUEL STATION RANKING ===\n");
+                        JSONArray st = res != null ? res.optJSONArray("stations") : null;
+                        if (st != null && st.length() > 0) {
+                            for (int i = 0; i < st.length(); i++) {
+                                JSONObject o = st.optJSONObject(i);
+                                sb.append(String.format(Locale.US, "• %s (%d fills · %.1f L · %.2f %s)\n  Avg Price: %.3f/L · Tank Avg: %s\n",
+                                        o.optString("station"), o.optInt("fills"), o.optDouble("liters"), o.optDouble("cost"), curSym,
+                                        o.optDouble("avgPricePerL"),
+                                        o.optDouble("avgL100") > 0 ? String.format(Locale.US, "%.2f L/100", o.optDouble("avgL100")) : "--"));
+                            }
+                        } else {
+                            sb.append("Log refuels with station names to rank stations.\n");
+                        }
+                        sb.append("\n=== TRIP CATEGORY TOTALS ===\n");
+                        JSONObject tags = res != null ? res.optJSONObject("tags") : null;
+                        if (tags != null && tags.length() > 0) {
+                            java.util.Iterator<String> it = tags.keys();
+                            while (it.hasNext()) {
+                                String k = it.next();
+                                JSONObject r = tags.optJSONObject(k);
+                                if (r == null) continue;
+                                sb.append(String.format(Locale.US, "• %s: %d trips · %.1f km · %.2f L\n",
+                                        k, r.optInt("trips"), r.optDouble("km"), r.optDouble("liters")));
+                            }
+                        } else {
+                            sb.append("Long-press any trip in Map & Trips to tag Business / Private / Cross-Border.\n");
+                        }
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("Fuel Stations & Trip Categories")
+                                .setMessage(sb.toString())
+                                .setPositiveButton("Close", null)
+                                .show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void openMonthlyPdfReport() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        Toast.makeText(this, "Generating printable Monthly Car Report...", Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final String html = AssistantApiClient.fetchMonthlyReportHtml(MainActivity.this, host);
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        if (TextUtils.isEmpty(html)) {
+                            Toast.makeText(MainActivity.this, "Connect to car to generate report", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        try {
+                            WebView pw = new WebView(MainActivity.this);
+                            pw.setWebViewClient(new android.webkit.WebViewClient() {
+                                @Override public void onPageFinished(WebView view, String url) {
+                                    android.print.PrintManager pm = (android.print.PrintManager) getSystemService(Context.PRINT_SERVICE);
+                                    if (pm != null) {
+                                        pm.print("PassatB7_Monthly_Report", view.createPrintDocumentAdapter("PassatB7_Report"), null);
+                                    }
+                                }
+                            });
+                            pw.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
+                        } catch (Throwable t) {
+                            Toast.makeText(MainActivity.this, "Print err: " + t.getMessage(), Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void showHazardsDialog() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONArray arr = AssistantApiClient.fetchHazards(MainActivity.this, host);
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        StringBuilder sb = new StringBuilder();
+                        if (arr != null && arr.length() > 0) {
+                            for (int i = 0; i < arr.length(); i++) {
+                                JSONObject c = arr.optJSONObject(i);
+                                sb.append(String.format(Locale.US, "• %s (%d km/h)\n  %.5f, %.5f\n",
+                                        c.optString("name"), c.optInt("limitKmh", 60), c.optDouble("lat"), c.optDouble("lon")));
+                            }
+                        } else {
+                            sb.append("Connect to headunit to view/add offline radar cameras.");
+                        }
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("Offline Speed Cameras & Hazards")
+                                .setMessage(sb.toString())
+                                .setPositiveButton("+ Add Here", new DialogInterface.OnClickListener() {
+                                    @Override public void onClick(DialogInterface d, int w) { addHazardAtCarDialog(); }
+                                })
+                                .setNegativeButton("Close", null)
+                                .show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void addHazardAtCarDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(18), dp(10), dp(18), dp(6));
+        final EditText etName = new EditText(this);
+        etName.setHint("Camera / Hazard Name");
+        etName.setText("Speed Radar");
+        box.addView(etName);
+        final EditText etLim = new EditText(this);
+        etLim.setHint("Speed Limit km/h");
+        etLim.setText("60");
+        box.addView(etLim);
+        new AlertDialog.Builder(this)
+                .setTitle("Add Hazard at Current Car GPS")
+                .setView(box)
+                .setPositiveButton("Save", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        try {
+                            final JSONObject cam = new JSONObject();
+                            cam.put("name", etName.getText().toString().trim());
+                            cam.put("lat", lastCarLat != 0.0 ? lastCarLat : lastParkedLat);
+                            cam.put("lon", lastCarLon != 0.0 ? lastCarLon : lastParkedLon);
+                            cam.put("limitKmh", Integer.parseInt(etLim.getText().toString().trim()));
+                            final String host = AssistantApiClient.getEffectiveHost(MainActivity.this);
+                            new Thread(new Runnable() {
+                                @Override public void run() {
+                                    AssistantApiClient.addHazard(MainActivity.this, host, cam);
+                                    handler.post(new Runnable() {
+                                        @Override public void run() { Toast.makeText(MainActivity.this, "Saved offline radar point!", Toast.LENGTH_SHORT).show(); }
+                                    });
+                                }
+                            }).start();
+                        } catch (Throwable ignored) {}
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void showOemPartsDialog() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONArray arr = AssistantApiClient.fetchOemParts(MainActivity.this, host);
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        StringBuilder sb = new StringBuilder();
+                        if (arr != null && arr.length() > 0) {
+                            for (int i = 0; i < arr.length(); i++) {
+                                JSONObject o = arr.optJSONObject(i);
+                                sb.append(String.format(Locale.US, "• %s\n  OEM: %s\n  Spec: %s\n\n",
+                                        o.optString("part"), o.optString("oem"), o.optString("spec")));
+                            }
+                        } else {
+                            sb.append("• Engine Oil: VW 507.00 5W-30 (4.3L · 30 Nm)\n"
+                                    + "• Oil Filter: 03L 115 562 (20 Nm)\n"
+                                    + "• Fuel Filter: 3C0 127 434 (Prime with VCDS!)\n"
+                                    + "• DQ250 DSG: G 052 182 A2 (6L) + Filter 02E 305 051 C (20 Nm)\n"
+                                    + "• Timing Kit: 03L 198 119 F (210k km)\n"
+                                    + "• Wheel Lugs: 120 Nm | Rear EPB requires VCDS wind-back\n");
+                        }
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("Passat B7 CFGC + DQ250 OEM Parts & Specs")
+                                .setMessage(sb.toString())
+                                .setPositiveButton("Close", null)
+                                .show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void showDriversDialog() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final JSONArray arr = AssistantApiClient.fetchDrivers(MainActivity.this, host);
+                final JSONObject live = AssistantApiClient.fetchLive(MainActivity.this, host);
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        LinearLayout box = new LinearLayout(MainActivity.this);
+                        box.setOrientation(LinearLayout.VERTICAL);
+                        box.setPadding(dp(18), dp(10), dp(18), dp(6));
+                        StringBuilder ex = new StringBuilder("Configured Profiles:\n");
+                        if (arr != null && arr.length() > 0) {
+                            for (int i = 0; i < arr.length(); i++) {
+                                JSONObject o = arr.optJSONObject(i);
+                                ex.append("• ").append(o.optString("name")).append(" [").append(o.optString("mac")).append("] · Tag: ")
+                                  .append(o.optString("defaultTag")).append(" · Lim: ").append(o.optInt("speedLimitWarnKmh")).append("\n");
+                            }
+                        } else ex.append("None yet — save your connected phone MAC below.\n");
+                        TextView tv = new TextView(MainActivity.this);
+                        tv.setText(ex.toString());
+                        tv.setTextSize(12);
+                        box.addView(tv);
+                        final EditText etMac = dlgField(box, "Phone BT MAC (from HFP)", InputType.TYPE_CLASS_TEXT,
+                                live != null ? live.optString("activeDriverMac", "") : "");
+                        final EditText etNm = dlgField(box, "Driver Name", InputType.TYPE_CLASS_TEXT,
+                                live != null ? live.optString("activeDriverName", "Driver 1") : "Driver 1");
+                        final EditText etTag = dlgField(box, "Auto Trip Tag (Business/Private)", InputType.TYPE_CLASS_TEXT, "Private");
+                        final EditText etLim = dlgField(box, "Speed Warn km/h (0=off)", InputType.TYPE_CLASS_NUMBER, "0");
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("Multi-Driver BT HFP Profiles")
+                                .setView(box)
+                                .setPositiveButton("Save Profile", new DialogInterface.OnClickListener() {
+                                    @Override public void onClick(DialogInterface d, int w) {
+                                        try {
+                                            final JSONObject p = new JSONObject();
+                                            p.put("mac", etMac.getText().toString().trim());
+                                            p.put("name", etNm.getText().toString().trim());
+                                            p.put("defaultTag", etTag.getText().toString().trim());
+                                            p.put("speedLimitWarnKmh", Integer.parseInt(etLim.getText().toString().trim()));
+                                            p.put("ttsEnabled", true);
+                                            new Thread(new Runnable() {
+                                                @Override public void run() {
+                                                    AssistantApiClient.saveDriver(MainActivity.this, host, p);
+                                                    handler.post(new Runnable() {
+                                                        @Override public void run() { Toast.makeText(MainActivity.this, "Driver profile saved!", Toast.LENGTH_SHORT).show(); }
+                                                    });
+                                                }
+                                            }).start();
+                                        } catch (Throwable ignored) {}
+                                    }
+                                })
+                                .setNegativeButton("Cancel", null)
+                                .show();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void exportReimburseCsv() {
+        final String[] tags = {"", "Business", "Cross-Border", "Private", "Commute"};
+        final String[] labels = {"All Trips", "💼 Business Only", "🛂 Cross-Border Only", "🏠 Private Only", "🚗 Commute Only"};
+        new AlertDialog.Builder(this)
+                .setTitle("Export Expense & Journey CSV")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, final int w) {
+                        final String host = AssistantApiClient.getEffectiveHost(MainActivity.this);
+                        new Thread(new Runnable() {
+                            @Override public void run() {
+                                final String csv = AssistantApiClient.fetchReimburseCsv(MainActivity.this, host, tags[w]);
+                                handler.post(new Runnable() {
+                                    @Override public void run() {
+                                        if (TextUtils.isEmpty(csv)) {
+                                            Toast.makeText(MainActivity.this, "Connect to car to export CSV", Toast.LENGTH_SHORT).show();
+                                            return;
+                                        }
+                                        shareTextFile("PassatB7_Trips_" + (tags[w].isEmpty() ? "All" : tags[w]) + ".csv", csv);
+                                    }
+                                });
+                            }
+                        }).start();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+}

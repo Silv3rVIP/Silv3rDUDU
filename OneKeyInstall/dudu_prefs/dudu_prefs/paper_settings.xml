@@ -1,0 +1,5 @@
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <string name="ZDATA_WIDGET_PAPER_FILE_PATHS_NIGHT">|/data/user/0/com.dudu.autoui/cache/paper/C446BD66D3CCC745E90F08AE2EE59497.png||/data/user/0/com.dudu.autoui/cache/paper/20E7DA07A47DDE0CE355B5BDA077C3ED.png||/data/user/0/com.dudu.autoui/cache/paper/73BEC782538E0CF68DE1164220ADA38B.png|</string>
+    <string name="ZDATA_WIDGET_PAPER_FILE_PATHS_DAY">|/data/user/0/com.dudu.autoui/cache/paper/C446BD66D3CCC745E90F08AE2EE59497.png||/data/user/0/com.dudu.autoui/cache/paper/20E7DA07A47DDE0CE355B5BDA077C3ED.png||/data/user/0/com.dudu.autoui/cache/paper/73BEC782538E0CF68DE1164220ADA38B.png|</string>
+</map>

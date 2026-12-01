@@ -1,0 +1,137 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<FactoryRuleList>
+		<!--
+		bit 0 ://软件版本
+		bit 1 ://车型配置
+		bit 2 ://Can盒提供商
+		bit 3 ://Can版本信息
+		bit 4 ://使用本地文件升级
+		bit 5 ://升级按钮
+		bit 6 ://APPVER
+	-->
+	<!--Can软件版本里面项的显示配置，总共5项  软件版本从0位共6项, 无效：65535-->
+	<version_settings>65535</version_settings>
+  
+  <!-- can定制化设置 
+      默认:  0
+     	蘑菇智行:  1
+     	云车:  2
+  -->
+  <can_customer>0</can_customer>
+  
+  <!-- 时间设置
+   1.locktime_settings:屏保自动弹起时间设置, 1代表30s, 2代表60s, 3代表90秒,最大到5  无效：0xff
+   2.radar_delaytime_settings:倒车雷达界面延时时间, 单位：毫秒  无效：0xff
+   3.cartype_time_settings:轮询发送车型码时间间隔, 0代表不轮询发, 1代表1s, 2代表1s, 3代表1秒,最大到5  无效：0xff
+   -->
+  <funtion_time locktime_settings="255" radar_delaytime_settings="255"  cartype_time_settings="255"></funtion_time>
+  
+	<!--
+		track_switch_dislay ://倒车轨迹
+		backcar_radar_dislay ://倒车雷达
+		run_radar_dislay ://行车雷达 
+		track_reversal_dislay ://轨迹反向
+		door_show_dislay ://车门常显 	
+		door_not_show_dislay ://车门不显示
+		door_big_show_dislay ://显示大车门									 
+		door_front_revese_dislay ://前车门反向
+		door_back_revese_dislay ://后车门反向 					 
+		warnning_title_dislay ://倒车警示语		
+		right_camera_dislay ://右视全景开关
+		turn_light_dislay ://左右转向开关
+		right_camera_mirror_dislay ://右视镜像
+		turn_light_revese_dislay ://转向灯反向
+		air_temp_reverse_dislay ://左右温度反向
+		car_no_outtemp_dislay ://不显示室外温度
+		car_time_nosync_dislay ://原车仪表时间不同步
+		can_float_menu_dislay ://Can浮动快捷方式
+		air_temp_unit_dislay ://华氏温度
+		air_switch_dislay ：//空调开关
+		single_air_dislay ：//单区空调
+		large_air_dislay ://显示大空调
+		control_3rd_player_dislay ://方控控制第三方播放器
+		radar_on_right_dislay ://雷达显示右侧
+		front_radar_360warnning_dislay ://前雷达360预警显示
+		lock_switch_dislay ://仪表屏保设置
+		can_function_selection_dislay://原车功能选择
+		reset_all_dislay ://恢复出厂设置
+	-->
+	<!--原车功能里面的开关项的显示配置，总共15项, 1:显示,0:隐藏-->
+	<funtion_display track_switch_dislay="1" backcar_radar_dislay="1" run_radar_dislay="1" track_reversal_dislay="1" 
+					door_show_dislay="1" door_not_show_dislay="1" door_big_show_dislay="1" door_front_revese_dislay="1" 
+					door_back_revese_dislay="1" warnning_title_dislay="1" right_camera_dislay="1" turn_light_dislay="1" car_no_outtemp_dislay="1"  
+					right_camera_mirror_dislay="1" turn_light_revese_dislay="1" car_time_nosync_dislay="1" can_float_menu_dislay="1" air_temp_reverse_dislay="1" 
+					air_temp_unit_dislay="1" air_switch_dislay="1" single_air_dislay="1" large_air_dislay="1" control_3rd_player_dislay="1" radar_on_right_dislay="1" lock_switch_dislay="1"
+					front_radar_360warnning_dislay="1" can_function_selection_dislay="1" reset_all_dislay="1"></funtion_display>
+  
+  
+	
+		<!--
+		track_switch ://倒车轨迹               [有车型控制]
+		backcar_radar ://倒车雷达              [有车型控制]
+		run_radar ://行车雷达                  [有车型控制]
+		track_reversal ://轨迹反向             [原软件默认为off]
+		door_show ://车门常显 							   [原软件默认为off]
+		door_not_show ://车门不显示	           [原软件默认为off]
+		door_big_show ://显示大车门            [原软件默认为off]
+		door_front_revese ://前车门反向 			 [原软件默认为off]
+		door_back_revese ://后车门反向 				 [原软件默认为off]
+		warnning_title ://倒车警示语				   [原软件默认为on]
+		right_camera://右视全景开关  					 [原软件默认为on]
+		turn_light://左右转向开关              [原软件默认为off]
+		right_camera_mirror://右视镜像         [原软件默认为off]
+		turn_light_revese://转向灯反向				 [原软件默认为off]
+		car_no_outtemp://不显示室外温度				 [原软件默认为off]
+		car_time_nosync://原车仪表时间不同步   [原软件默认为off]
+		can_float_menu://Can浮动快捷方式       [原软件默认为off]
+		air_temp_reverse://左右温度反向        [原软件默认为off]
+		air_temp_unit ://华氏温度              [原软件默认为off]
+		air_switch ：//空调开关				 [原软件默认为on]
+		single_air ：//单区空调        [原软件默认为false]
+		large_air ://显示大空调				 [原软件默认为false]
+		control_3rd_player://方控控制第三方播放器 [原软件默认为off]
+		radar_on_right://雷达显示右侧 [原软件默认为off]
+		lock_switch ://仪表屏保开关            [原软件默认为off]
+	  front_radar_360_warnning_switch://前雷达360预警显示            [原软件默认为off]
+	  有车型控制的选项，配置funtion_onoffs后 ，车型控制将失效，而以funtion_onoffs 的配置为准！
+	-->
+	
+	<!--功能配置,2:不起作用,1:打开,0:关闭-->
+	<funtion_onoffs track_switch="1" backcar_radar="1" run_radar="2" new_radar="2" track_reversal="2" 
+					door_show="2" door_not_show="2" door_big_show="2" door_front_revese="2" door_revese="2" 
+					door_back_revese="2" warnning_title="2" right_camera="2" turn_light="2" car_no_outtemp="2"  
+					right_camera_mirror="2" turn_light_revese="2" car_time_nosync="2" can_float_menu="2" air_temp_reverse="2" 
+					air_temp_unit="2" air_switch="1" single_air="2" large_air="0" control_3rd_player="1" radar_on_right="2"
+					lock_switch="2" front_radar_360_warnning_switch="2"></funtion_onoffs>
+					
+	
+	<!--Note: CarKeyEventManager looks up mClickKeyMap[xmlByte], so pass CanConstant$SWCKey bytes (255=default, 254=disable):
+	17=KEYCODE_SPEECH (Voice/Google), 19=KEYCODE_NAVI, 23=KEYCODE_PLAYPAUSE, 62=KEYCODE_EQ (DSP), 15=KEYCODE_CANCEL_CALL
+	-->
+	<function_define_car_key_long_click KEYCODE_SRC="62" KEYCODE_MUTE="23" KEYCODE_PHONE="15" KEYCODE_ACCEPT_CALL="255"
+		KEYCODE_CANCEL_CALL="255" KEYCODE_EJECT="255" KEYCODE_MIC="17" KEYCODE_SPEECH="19" KEYCODE_NAVI="255"
+		KEYCODE_SETUP="255" KEYCODE_DISPLAY="255"></function_define_car_key_long_click>
+		
+		
+	<!--  my car应用的一些显示隐藏  1:显示,0:隐藏-->
+	<!--
+	  icon_dislay ://头像
+		mycar_dislay ://My Car
+		setting_dislay ://行车设置
+		ota_dislay ://OTA升级
+		remote_dislay ://远程控车
+		sales_dislay ://售后诊断
+		sys_dislay ://系统升级
+		mcu_dislay ://mcu升级
+		can_dislay ://can升级
+		box_dislay ://box升级
+		log_dislay ://更新日志
+		direct_feedback_dislay ://直接反馈
+		open_feedback_dislay ://反馈建议
+		close_feedback_dislay ://关闭反馈
+		-->
+	<car_display icon_dislay="1" mycar_dislay="1" setting_dislay="1" ota_dislay="1" remote_dislay="0" sales_dislay="1" 
+		sys_dislay="1" mcu_dislay="1" can_dislay="1" box_dislay="1" log_dislay="1" 
+		direct_feedback_dislay="1" open_feedback_dislay="1" close_feedback_dislay="1"></car_display>
+	
+</FactoryRuleList>

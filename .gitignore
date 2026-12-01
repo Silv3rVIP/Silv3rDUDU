@@ -3,12 +3,20 @@ dudu_src/build/
 **/build/
 /tmp/
 *.idsig
+*.class
 *.apk copy
 dudu_mod_unsigned*
 *unsigned*.apk
 *aligned*.apk
+firebase_cloud/.firebase/
 
-# Keys, certs and dex
+# Packaged release binaries (hosted on GitHub Releases)
+K4811_APKs_Mod/*.apk
+PassatB7_1_Fresh_Install.zip
+PassatB7_2_Mod_Update.zip
+PassatB7_Full_Restore_Module*.zip
+
+# Keys, certs and dex (keep AOSP testkey/platform under keys/ for build_tools.py)
 platform.*
 testkey.*
 *.der
@@ -16,6 +24,8 @@ testkey.*
 *.dex
 unpacked_classes.dex
 release_apks/
+!keys/
+!keys/*
 
 # OS files
 .DS_Store

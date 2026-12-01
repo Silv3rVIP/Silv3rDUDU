@@ -1,0 +1,711 @@
+package com.passatb7.headunit;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.text.TextUtils;
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Headunit Firebase Cloud sync client (Firestore REST + Firebase Auth + Storage + Crash Logs + Remote Config).
+ * Works cleanly on rooted K4811 without needing Google Play Services / Gradle SDK bloat.
+ */
+public final class FirebaseCloudClient {
+    public static final String PROJECT_ID = "passatb7-car-cloud";
+    public static final String DATABASE_ID = "(default)";
+    public static final String API_KEY = "AIzaSyCpXuvVcp3ga3TBznDoUaw_xxo_L1toqm8";
+    public static final String APP_ID = "1:1027842534100:android:371b45775f1fa8119ee941";
+    public static final String STORAGE_BUCKET = "passatb7-car-cloud.firebasestorage.app";
+
+    private static final String PREFS = "passatb7_headunit_firebase";
+    private static volatile boolean crashInstalled = false;
+    private static volatile long lastTelemetryPushMs = 0L;
+    private static volatile long lastHistoryPushMs = 0L;
+    private static volatile long lastCmdPollMs = 0L;
+    public static volatile String sLastCloudStatus = "Not signed in";
+
+    private FirebaseCloudClient() {}
+
+    public static boolean isSignedIn(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        return !TextUtils.isEmpty(sp.getString("uid", "")) && !TextUtils.isEmpty(sp.getString("refresh_token", ""));
+    }
+
+    public static String getUid(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("uid", "");
+    }
+
+    public static String getEmail(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("email", "");
+    }
+
+    public static long getLastSyncWallMs(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong("last_cloud_sync_wall", 0L);
+    }
+
+    public static void signOut(Context ctx) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply();
+        sLastCloudStatus = "Signed out";
+    }
+
+    public static JSONObject signInEmailPassword(Context ctx, String email, String pass) {
+        return authRequest(ctx,
+                "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=" + API_KEY,
+                email, pass);
+    }
+
+    public static JSONObject signUpEmailPassword(Context ctx, String email, String pass) {
+        return authRequest(ctx,
+                "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=" + API_KEY,
+                email, pass);
+    }
+
+    public static void adoptTokensFromPhone(Context ctx, String uid, String email, String idToken, String refreshToken) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString("uid", uid)
+                .putString("email", email == null ? "" : email)
+                .putString("id_token", idToken == null ? "" : idToken)
+                .putString("refresh_token", refreshToken == null ? "" : refreshToken)
+                .putLong("exp_ms", System.currentTimeMillis() + 3000_000L)
+                .apply();
+    }
+
+    private static JSONObject authRequest(Context ctx, String urlStr, String email, String pass) {
+        JSONObject out = new JSONObject();
+        try {
+            JSONObject body = new JSONObject();
+            body.put("email", email);
+            body.put("password", pass);
+            body.put("returnSecureToken", true);
+            JSONObject resp = httpJson("POST", urlStr, null, body.toString(), 8000);
+            if (resp != null && !resp.has("error") && !TextUtils.isEmpty(resp.optString("idToken"))) {
+                saveTokens(ctx, resp.optString("localId"), resp.optString("email", email),
+                        resp.optString("idToken"), resp.optString("refreshToken"), resp.optLong("expiresIn", 3600L));
+                out.put("ok", true);
+                out.put("uid", resp.optString("localId"));
+            } else {
+                out.put("ok", false);
+                out.put("error", resp != null && resp.has("error") ? resp.optJSONObject("error").optString("message") : "Network error");
+            }
+        } catch (Throwable t) {
+            try { out.put("ok", false); out.put("error", String.valueOf(t.getMessage())); } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    private static void saveTokens(Context ctx, String uid, String email, String idTok, String refTok, long expSec) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString("uid", uid)
+                .putString("email", email)
+                .putString("id_token", idTok)
+                .putString("refresh_token", refTok)
+                .putLong("exp_ms", System.currentTimeMillis() + (Math.max(300L, expSec - 120L) * 1000L))
+                .apply();
+    }
+
+    public static synchronized String ensureIdToken(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String tok = sp.getString("id_token", "");
+        String ref = sp.getString("refresh_token", "");
+        long exp = sp.getLong("exp_ms", 0L);
+        if (!TextUtils.isEmpty(tok) && System.currentTimeMillis() < exp) return tok;
+        if (TextUtils.isEmpty(ref)) return "";
+        try {
+            String form = "grant_type=refresh_token&refresh_token=" + URLEncoder.encode(ref, "UTF-8");
+            JSONObject r = httpForm("https://securetoken.googleapis.com/v1/token?key=" + API_KEY, form);
+            if (r != null && !TextUtils.isEmpty(r.optString("id_token"))) {
+                saveTokens(ctx, sp.getString("uid", ""), sp.getString("email", ""),
+                        r.optString("id_token"), r.optString("refresh_token", ref), r.optLong("expires_in", 3600L));
+                return r.optString("id_token");
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    public static void onTelemetryTick(final Context ctx, final CarTelemetry t, final TripDatabase tripDb) {
+        onTelemetryTick(ctx, t, tripDb, HeadunitMasterService.sInstance);
+    }
+
+    public static void onTelemetryTick(final Context ctx, final CarTelemetry t, final TripDatabase tripDb, final HeadunitMasterService svc) {
+        if (t == null || tripDb == null || !isSignedIn(ctx) || "Offline".equals(t.networkType)) return;
+        final long now = System.currentTimeMillis();
+        final boolean pollCmds = (now - lastCmdPollMs) >= 12_000L;
+        if (pollCmds) lastCmdPollMs = now;
+
+        long telInterval = t.effectiveSpeedKmh() >= 2.0f ? 15000L : 60000L;
+        final boolean pushLive = (now - lastTelemetryPushMs) >= telInterval;
+        if (pushLive) lastTelemetryPushMs = now;
+        final boolean pushHistory = pushLive && (now - lastHistoryPushMs) > 300_000L;
+        if (pushHistory) lastHistoryPushMs = now;
+        if (!pollCmds && !pushLive) return;
+
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    String uid = getUid(ctx);
+                    String tok = ensureIdToken(ctx);
+                    if (TextUtils.isEmpty(uid) || TextUtils.isEmpty(tok)) return;
+                    if (pushLive) {
+                        TripDatabase.ActiveTripSummary s = tripDb.getSummary(t);
+                        JSONObject live = buildCompactLiveJson(t, s);
+                        patchRawDoc(tok, "users/" + uid + "/telemetry/live", live);
+                    }
+                    if (pollCmds && svc != null) {
+                        pollAndExecuteCommands(ctx, uid, tok, svc, tripDb, t);
+                    }
+                    if (pushHistory) {
+                        syncAllToCloudBlocking(ctx, tripDb, t, false);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }).start();
+    }
+
+    private static void pollAndExecuteCommands(Context ctx, String uid, String tok,
+                                               HeadunitMasterService svc, TripDatabase tripDb, CarTelemetry t) {
+        try {
+            String url = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID
+                    + "/databases/" + URLEncoder.encode(DATABASE_ID, "UTF-8")
+                    + "/documents/users/" + uid + "/commands?pageSize=20";
+            JSONObject res = httpJson("GET", url, "Bearer " + tok, null, 7000);
+            JSONArray docs = res != null ? res.optJSONArray("documents") : null;
+            if (docs == null) return;
+            for (int i = 0; i < docs.length(); i++) {
+                JSONObject rawDoc = docs.optJSONObject(i);
+                if (rawDoc == null || !rawDoc.has("fields")) continue;
+                String fullName = rawDoc.optString("name", "");
+                String docId = fullName.contains("/") ? fullName.substring(fullName.lastIndexOf('/') + 1) : "";
+                if (TextUtils.isEmpty(docId)) continue;
+                JSONObject c = fromFirestoreFields(rawDoc.optJSONObject("fields"));
+                if (!"PENDING".equalsIgnoreCase(c.optString("status"))) continue;
+                String act = c.optString("action", "").toUpperCase(java.util.Locale.US);
+                String result = executeCloudCommand(svc, tripDb, t, act, c);
+                c.put("status", "DONE");
+                long now = System.currentTimeMillis();
+                c.put("executedMs", now);
+                c.put("updatedMs", now);
+                c.put("result", result);
+                patchRawDoc(tok, "users/" + uid + "/commands/" + docId, c);
+                tripDb.logEvent("INFO", "CLOUD_CMD", act + " -> " + result);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static String executeCloudCommand(HeadunitMasterService svc, TripDatabase tripDb, CarTelemetry t, String act, JSONObject c) {
+        try {
+            if ("SNAP_360".equals(act)) {
+                if (svc.getRemoteRelay() != null) svc.getRemoteRelay().captureAndPushParkSnap();
+                return "360 park snapshot captured & uploaded";
+            }
+            if ("SCAN_DTC".equals(act)) {
+                if (svc.getObdMonitor() != null) svc.getObdMonitor().requestDtcScan();
+                return "OBD2 DTC scan queued";
+            }
+            if ("SENTRY_ON".equals(act)) {
+                if (svc.getRemoteRelay() != null) svc.getRemoteRelay().setSentryLoop(true, 15);
+                return "Sentry armed 15m";
+            }
+            if ("SENTRY_OFF".equals(act)) {
+                if (svc.getRemoteRelay() != null) svc.getRemoteRelay().setSentryLoop(false, 0);
+                return "Sentry disarmed";
+            }
+            if ("VALET_ON".equals(act)) {
+                tripDb.setValetMode(true, t);
+                return "Valet mode armed (50 km/h / 3000 RPM / 500m)";
+            }
+            if ("VALET_OFF".equals(act)) {
+                tripDb.setValetMode(false, t);
+                return "Valet mode disarmed";
+            }
+            if ("NAV_PUSH".equals(act)) {
+                boolean ok = svc.launchCarNavigation(c.optDouble("lat", 0.0), c.optDouble("lon", 0.0), c.optString("label", "Destination"));
+                return ok ? "Navigation launched" : "Navigation failed";
+            }
+            if ("BACKUP_ALL".equals(act)) {
+                JSONObject r = syncAllToCloudBlocking(svc, tripDb, t, true);
+                return "Cloud sync +" + r.optInt("uploaded", 0) + " docs";
+            }
+            return "Unknown action: " + act;
+        } catch (Throwable e) {
+            return "Error: " + e.getMessage();
+        }
+    }
+
+    public static JSONObject uploadToStorage(Context ctx, String folder, String fileName, String contentType, byte[] data, String slot) {
+        JSONObject out = new JSONObject();
+        try {
+            String uid = getUid(ctx);
+            String tok = ensureIdToken(ctx);
+            if (TextUtils.isEmpty(uid) || TextUtils.isEmpty(tok) || data == null) return out;
+            String objPath = "users/" + uid + "/" + folder + "/" + fileName;
+            String encObj = URLEncoder.encode(objPath, "UTF-8");
+            String url = "https://firebasestorage.googleapis.com/v0/b/" + STORAGE_BUCKET + "/o?uploadType=media&name=" + encObj;
+            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(20000);
+            conn.setRequestProperty("Authorization", "Firebase " + tok);
+            conn.setRequestProperty("Content-Type", contentType == null ? "image/jpeg" : contentType);
+            try (OutputStream os = conn.getOutputStream()) { os.write(data); }
+            int code = conn.getResponseCode();
+            String resp = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            conn.disconnect();
+            if (code >= 200 && code < 300) {
+                JSONObject meta = new JSONObject(resp);
+                String dlTok = meta.optString("downloadTokens", "");
+                String firstTok = dlTok.contains(",") ? dlTok.substring(0, dlTok.indexOf(',')) : dlTok;
+                String dlUrl = "https://firebasestorage.googleapis.com/v0/b/" + STORAGE_BUCKET
+                        + "/o/" + encObj + "?alt=media&token=" + firstTok;
+                JSONObject idx = new JSONObject();
+                idx.put("name", fileName);
+                idx.put("slot", slot == null ? fileName : slot);
+                idx.put("folder", folder);
+                idx.put("size", data.length);
+                idx.put("downloadUrl", dlUrl);
+                idx.put("updatedMs", System.currentTimeMillis());
+                String docId = fileName.replaceAll("[^a-zA-Z0-9_-]", "_");
+                patchRawDoc(tok, "users/" + uid + "/media_index/" + docId, idx);
+                out.put("ok", true);
+                out.put("downloadUrl", dlUrl);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    public static synchronized JSONObject syncAllToCloudBlocking(Context ctx, TripDatabase tripDb, CarTelemetry t, boolean fullScan) {
+        JSONObject res = new JSONObject();
+        int uploaded = 0;
+        try {
+            String uid = getUid(ctx);
+            String tok = ensureIdToken(ctx);
+            if (TextUtils.isEmpty(uid) || TextUtils.isEmpty(tok) || tripDb == null) {
+                res.put("ok", false);
+                res.put("error", "Not signed in to Firebase");
+                return res;
+            }
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            if (fullScan) {
+                sp.edit().putLong("max_trip_id", 0).putLong("max_refuel_id", 0).putLong("max_exp_id", 0)
+                        .putLong("max_dtc_id", 0).putLong("max_dpf_id", 0).putLong("max_perf_id", 0)
+                        .putLong("max_log_id", 0).apply();
+            }
+
+            if (patchRawDoc(tok, "users/" + uid + "/settings/car_config", tripDb.getCarSettingsJson(t))) uploaded++;
+            if (patchRawDoc(tok, "users/" + uid + "/profile/vehicle", tripDb.getVehicleProfileJson())) uploaded++;
+            if (patchRawDoc(tok, "users/" + uid + "/profile/tires", tripDb.getTiresJson())) uploaded++;
+            if (patchRawDoc(tok, "users/" + uid + "/profile/docs", tripDb.getDocsJson())) uploaded++;
+            if (patchRawDoc(tok, "users/" + uid + "/summary/totals", tripDb.getCloudTotalsJson(t))) uploaded++;
+
+            long mTrip = sp.getLong("max_trip_id", 0L);
+            JSONArray trips = tripDb.listTripsAfterIdJson(mTrip, fullScan ? 400 : 50);
+            for (int i = 0; i < trips.length(); i++) {
+                JSONObject o = trips.optJSONObject(i);
+                if (o == null) continue;
+                long id = o.optLong("id");
+                if (patchRawDoc(tok, "users/" + uid + "/trips/t_" + id, o)) {
+                    uploaded++;
+                    if (id > mTrip) mTrip = id;
+                    JSONObject route = tripDb.getCompactTripRouteJson(id, 220);
+                    if (route.optInt("count", 0) > 0) {
+                        if (patchRawDoc(tok, "users/" + uid + "/trip_routes/r_" + id, route)) uploaded++;
+                    }
+                }
+            }
+
+            long mRef = sp.getLong("max_refuel_id", 0L);
+            JSONArray refs = tripDb.listRefuelsAfterIdJson(mRef, fullScan ? 300 : 50);
+            for (int i = 0; i < refs.length(); i++) {
+                JSONObject r = refs.optJSONObject(i);
+                if (r == null) continue;
+                long id = r.optLong("id");
+                if (patchRawDoc(tok, "users/" + uid + "/refuels/r_" + id, r)) {
+                    uploaded++;
+                    if (id > mRef) mRef = id;
+                }
+            }
+
+            long mExp = sp.getLong("max_exp_id", 0L);
+            JSONArray exps = tripDb.listExpensesAfterIdJson(mExp, fullScan ? 300 : 50);
+            for (int i = 0; i < exps.length(); i++) {
+                JSONObject e = exps.optJSONObject(i);
+                if (e == null) continue;
+                long id = e.optLong("id");
+                if (patchRawDoc(tok, "users/" + uid + "/expenses/e_" + id, e)) {
+                    uploaded++;
+                    if (id > mExp) mExp = id;
+                }
+            }
+
+            JSONObject svc = tripDb.listServiceChecklistJson(t);
+            JSONArray svcArr = svc.optJSONArray("items");
+            if (svcArr != null) {
+                for (int i = 0; i < svcArr.length(); i++) {
+                    JSONObject s = svcArr.optJSONObject(i);
+                    if (s == null || TextUtils.isEmpty(s.optString("title"))) continue;
+                    if (patchRawDoc(tok, "users/" + uid + "/service_items/s_" + s.optLong("id"), s)) uploaded++;
+                }
+            }
+
+            long mDtc = sp.getLong("max_dtc_id", 0L);
+            JSONArray dtcs = tripDb.listDtcAfterIdJson(mDtc, fullScan ? 300 : 60);
+            for (int i = 0; i < dtcs.length(); i++) {
+                JSONObject d = dtcs.optJSONObject(i);
+                if (d == null) continue;
+                long id = d.optLong("id");
+                if (patchRawDoc(tok, "users/" + uid + "/dtc_history/d_" + id, d)) {
+                    uploaded++;
+                    if (id > mDtc) mDtc = id;
+                }
+            }
+
+            long mDpf = sp.getLong("max_dpf_id", 0L);
+            JSONArray dpfs = tripDb.listDpfAfterIdJson(mDpf, fullScan ? 200 : 40);
+            for (int i = 0; i < dpfs.length(); i++) {
+                JSONObject p = dpfs.optJSONObject(i);
+                if (p == null) continue;
+                long id = p.optLong("id");
+                if (patchRawDoc(tok, "users/" + uid + "/dpf_regens/p_" + id, p)) {
+                    uploaded++;
+                    if (id > mDpf) mDpf = id;
+                }
+            }
+
+            long mPerf = sp.getLong("max_perf_id", 0L);
+            JSONArray perfs = tripDb.listPerfAfterIdJson(mPerf, fullScan ? 200 : 40);
+            for (int i = 0; i < perfs.length(); i++) {
+                JSONObject pr = perfs.optJSONObject(i);
+                if (pr == null) continue;
+                long id = pr.optLong("id");
+                if (patchRawDoc(tok, "users/" + uid + "/perf_runs/pr_" + id, pr)) {
+                    uploaded++;
+                    if (id > mPerf) mPerf = id;
+                }
+            }
+
+            JSONArray zones = tripDb.listGeofencesJson();
+            for (int i = 0; i < zones.length(); i++) {
+                JSONObject z = zones.optJSONObject(i);
+                if (z == null || TextUtils.isEmpty(z.optString("name"))) continue;
+                if (patchRawDoc(tok, "users/" + uid + "/geofences/g_" + z.optLong("id"), z)) uploaded++;
+            }
+
+            long mLog = sp.getLong("max_log_id", 0L);
+            JSONArray logs = tripDb.listEventLogsAfterIdJson(mLog, fullScan ? 300 : 80);
+            for (int i = 0; i < logs.length(); i++) {
+                JSONObject l = logs.optJSONObject(i);
+                if (l == null) continue;
+                long id = l.optLong("id");
+                if (patchRawDoc(tok, "users/" + uid + "/event_logs/l_" + id, l)) {
+                    uploaded++;
+                    if (id > mLog) mLog = id;
+                }
+            }
+
+            flushPendingCrash(ctx);
+            long now = System.currentTimeMillis();
+            sp.edit().putLong("max_trip_id", mTrip).putLong("max_refuel_id", mRef)
+                    .putLong("max_exp_id", mExp).putLong("max_dtc_id", mDtc)
+                    .putLong("max_dpf_id", mDpf).putLong("max_perf_id", mPerf)
+                    .putLong("max_log_id", mLog).putLong("last_cloud_sync_wall", now).apply();
+            sLastCloudStatus = "Synced +" + uploaded + " docs";
+            res.put("ok", true);
+            res.put("uploaded", uploaded);
+        } catch (Throwable e) {
+            try { res.put("ok", false); res.put("error", String.valueOf(e.getMessage())); } catch (Throwable ignored) {}
+        }
+        return res;
+    }
+
+    public static synchronized JSONObject restoreAllFromCloudBlocking(Context ctx, TripDatabase tripDb, CarTelemetry t) {
+        JSONObject res = new JSONObject();
+        try {
+            String uid = getUid(ctx);
+            String tok = ensureIdToken(ctx);
+            if (TextUtils.isEmpty(uid) || TextUtils.isEmpty(tok) || tripDb == null) {
+                res.put("ok", false);
+                res.put("error", "Not signed in to Firebase");
+                return res;
+            }
+            JSONObject settings = getRawDoc(tok, "users/" + uid + "/settings/car_config");
+            JSONObject profile = getRawDoc(tok, "users/" + uid + "/profile/vehicle");
+            JSONObject tires = getRawDoc(tok, "users/" + uid + "/profile/tires");
+            JSONObject docs = getRawDoc(tok, "users/" + uid + "/profile/docs");
+            if (tires != null && tires.length() > 0) tripDb.saveTiresJson(tires, t);
+            if (docs != null && docs.length() > 0) tripDb.saveDocsJson(docs);
+            JSONObject totals = getRawDoc(tok, "users/" + uid + "/summary/totals");
+            JSONArray trips = listAllRawDocs(tok, "users/" + uid + "/trips", 400);
+            JSONArray routes = listAllRawDocs(tok, "users/" + uid + "/trip_routes", 400);
+            JSONArray refuels = listAllRawDocs(tok, "users/" + uid + "/refuels", 400);
+            JSONArray expenses = listAllRawDocs(tok, "users/" + uid + "/expenses", 400);
+            JSONArray services = listAllRawDocs(tok, "users/" + uid + "/service_items", 100);
+            JSONArray dtcs = listAllRawDocs(tok, "users/" + uid + "/dtc_history", 400);
+            JSONArray dpfs = listAllRawDocs(tok, "users/" + uid + "/dpf_regens", 200);
+            JSONArray perfs = listAllRawDocs(tok, "users/" + uid + "/perf_runs", 200);
+            JSONArray zones = listAllRawDocs(tok, "users/" + uid + "/geofences", 100);
+            JSONArray logs = listAllRawDocs(tok, "users/" + uid + "/event_logs", 400);
+
+            int cnt = tripDb.restoreFromCloudData(settings, profile, totals, trips, routes,
+                    refuels, expenses, services, dtcs, dpfs, perfs, zones, logs, t);
+            sLastCloudStatus = "Restored " + cnt + " records from Cloud";
+            res.put("ok", true);
+            res.put("restored", cnt);
+        } catch (Throwable e) {
+            try { res.put("ok", false); res.put("error", String.valueOf(e.getMessage())); } catch (Throwable ignored) {}
+        }
+        return res;
+    }
+
+    private static JSONObject getRawDoc(String tok, String docPath) {
+        try {
+            String url = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID
+                    + "/databases/" + URLEncoder.encode(DATABASE_ID, "UTF-8") + "/documents/" + docPath;
+            JSONObject res = httpJson("GET", url, "Bearer " + tok, null, 8000);
+            if (res == null || res.has("error") || !res.has("fields")) return null;
+            return fromFirestoreFields(res.optJSONObject("fields"));
+        } catch (Throwable ignored) { return null; }
+    }
+
+    private static JSONArray listAllRawDocs(String tok, String colPath, int limit) {
+        JSONArray out = new JSONArray();
+        try {
+            String pageTok = "";
+            while (out.length() < limit) {
+                String url = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID
+                        + "/databases/" + URLEncoder.encode(DATABASE_ID, "UTF-8") + "/documents/" + colPath
+                        + "?pageSize=100" + (TextUtils.isEmpty(pageTok) ? "" : ("&pageToken=" + URLEncoder.encode(pageTok, "UTF-8")));
+                JSONObject res = httpJson("GET", url, "Bearer " + tok, null, 10000);
+                if (res == null || res.has("error")) break;
+                JSONArray docs = res.optJSONArray("documents");
+                if (docs != null) {
+                    for (int i = 0; i < docs.length(); i++) {
+                        JSONObject d = docs.optJSONObject(i);
+                        if (d != null && d.has("fields")) out.put(fromFirestoreFields(d.optJSONObject("fields")));
+                    }
+                }
+                pageTok = res.optString("nextPageToken", "");
+                if (TextUtils.isEmpty(pageTok)) break;
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    private static JSONObject fromFirestoreFields(JSONObject fields) {
+        JSONObject out = new JSONObject();
+        if (fields == null) return out;
+        try {
+            Iterator<String> it = fields.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                JSONObject fv = fields.optJSONObject(k);
+                if (fv == null) continue;
+                if (fv.has("stringValue")) out.put(k, fv.optString("stringValue"));
+                else if (fv.has("integerValue")) out.put(k, Long.parseLong(fv.optString("integerValue", "0")));
+                else if (fv.has("doubleValue")) out.put(k, fv.optDouble("doubleValue", 0.0));
+                else if (fv.has("booleanValue")) out.put(k, fv.optBoolean("booleanValue", false));
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    public static void installCrashHandler(final Context ctx, final String buildDate) {
+        if (crashInstalled) return;
+        crashInstalled = true;
+        final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override public void uncaughtException(Thread t, Throwable e) {
+                try {
+                    StringWriter sw = new StringWriter();
+                    e.printStackTrace(new PrintWriter(sw));
+                    String trace = sw.toString();
+                    if (trace.length() > 3500) trace = trace.substring(0, 3500);
+                    JSONObject c = new JSONObject();
+                    c.put("ts", System.currentTimeMillis());
+                    c.put("device", "headunit");
+                    c.put("buildDate", buildDate);
+                    c.put("thread", t != null ? t.getName() : "main");
+                    c.put("message", String.valueOf(e.getMessage()));
+                    c.put("stackTrace", trace);
+                    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                            .putString("pending_crash", c.toString()).commit();
+                } catch (Throwable ignored) {}
+                if (prev != null) prev.uncaughtException(t, e);
+            }
+        });
+    }
+
+    public static void flushPendingCrash(Context ctx) {
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String raw = sp.getString("pending_crash", "");
+            if (TextUtils.isEmpty(raw) || !isSignedIn(ctx)) return;
+            String uid = getUid(ctx), tok = ensureIdToken(ctx);
+            if (TextUtils.isEmpty(tok)) return;
+            JSONObject c = new JSONObject(raw);
+            if (patchRawDoc(tok, "users/" + uid + "/crash_logs/c_" + c.optLong("ts", System.currentTimeMillis()), c)) {
+                sp.edit().remove("pending_crash").apply();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static JSONObject buildCompactLiveJson(CarTelemetry t, TripDatabase.ActiveTripSummary s) throws Exception {
+        JSONObject j = new JSONObject();
+        j.put("updatedMs", System.currentTimeMillis());
+        j.put("speed", t.effectiveSpeedKmh());
+        j.put("rpm", t.effectiveRpm());
+        Object[] gear = t.computeGearTelemetry();
+        j.put("shiftHint", gear != null && gear.length > 3 ? String.valueOf(gear[3]) : "P");
+        j.put("coolantC", t.effectiveCoolantC());
+        j.put("obdOilTempC", t.obdOilTempC);
+        j.put("volt", t.effectiveVoltage());
+        j.put("bestOdoKm", s != null && s.bestOdoKm > 0 ? s.bestOdoKm : t.canTotalMileageKm);
+        j.put("doorMask", t.doorMask);
+        j.put("canHandbrake", (int) t.canHandbrake);
+        j.put("lat", t.lat);
+        j.put("lon", t.lon);
+        j.put("bearing", t.bearing);
+        j.put("parkedLat", t.parkedLat);
+        j.put("parkedLon", t.parkedLon);
+        j.put("parkedValid", t.parkedValid);
+        j.put("dpfRegenActive", t.dpfRegenActive);
+        j.put("dpfTempC", t.effectiveDpfTempC());
+        float boost = t.obdMapKpa > 100 ? (t.obdMapKpa - (t.obdBaroKpa > 60 ? t.obdBaroKpa : 101.3f)) / 100f : 0f;
+        j.put("boostBar", boost);
+        j.put("fuelRateLh", t.computeInstantLitersPerHour());
+        if (t.dpfSootMassG >= 0f) j.put("dpfSootMassG", t.dpfSootMassG);
+        if (t.dpfSootMeasuredG >= -10f) j.put("dpfSootMeasuredG", t.dpfSootMeasuredG);
+        if (t.dpfOilAshL >= 0f) j.put("dpfOilAshL", t.dpfOilAshL);
+        if (t.glowPreHeatMinV > 0f) j.put("glowPreHeatMinV", t.glowPreHeatMinV);
+        if (t.crankDurationMs > 0L) j.put("crankDurationMs", t.crankDurationMs);
+        j.put("glowHealthSummary", t.glowHealthSummary);
+        j.put("vntStatus", t.vntStatus);
+        j.put("valetActive", t.valetActive);
+        j.put("valetAlerts", t.valetAlerts);
+        if (t.dsgOilTempC > -100f) j.put("dsgOilTempC", t.dsgOilTempC);
+        if (t.dsgK1Bar >= 0f) j.put("dsgK1Bar", t.dsgK1Bar);
+        if (t.dsgK2Bar >= 0f) j.put("dsgK2Bar", t.dsgK2Bar);
+        j.put("dsgHealthSummary", t.dsgHealthSummary);
+        if (!TextUtils.isEmpty(t.injDevCsv)) j.put("injDevCsv", t.injDevCsv);
+        j.put("injBalanceStatus", t.injBalanceStatus);
+        if (t.bemSohPct >= 0) j.put("bemSohPct", t.bemSohPct);
+        j.put("bemSohSummary", t.bemSohSummary);
+        if (!TextUtils.isEmpty(t.hazardAlert)) j.put("hazardAlert", t.hazardAlert);
+        j.put("tpmsDiffPct", t.tpmsDiffPct);
+        j.put("tpmsStatus", t.tpmsStatus);
+        j.put("brakeDragStatus", t.brakeDragStatus);
+        j.put("egrSwirlStatus", t.egrSwirlStatus);
+        j.put("curbCamEnabled", t.curbCamEnabled);
+        j.put("activeDriverName", t.activeDriverName);
+        if (!TextUtils.isEmpty(t.currentCountry)) j.put("currentCountry", t.currentCountry);
+        if (!TextUtils.isEmpty(t.borderVignetteAlert)) j.put("borderVignetteAlert", t.borderVignetteAlert);
+        if (s != null) {
+            j.put("tripKm", s.distanceKm);
+            j.put("totalDistanceKm", s.totalKm);
+            j.put("totalDriveSec", s.totalDriveSec);
+            j.put("totalIdleSec", s.totalIdleSec);
+            j.put("totalFuelLiters", s.totalFuelLiters);
+            j.put("totalTrips", s.totalTrips);
+        }
+        return j;
+    }
+
+    private static boolean patchRawDoc(String idToken, String docPath, JSONObject data) {
+        try {
+            String url = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID
+                    + "/databases/" + URLEncoder.encode(DATABASE_ID, "UTF-8") + "/documents/" + docPath;
+            JSONObject body = new JSONObject();
+            body.put("fields", toFirestoreFields(data));
+            JSONObject res = httpJson("PATCH", url, "Bearer " + idToken, body.toString(), 7000);
+            return res != null && !res.has("error") && res.has("name");
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static JSONObject toFirestoreFields(JSONObject src) throws Exception {
+        JSONObject fields = new JSONObject();
+        Iterator<String> it = src.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            Object v = src.get(k);
+            if (v == null || v == JSONObject.NULL) continue;
+            JSONObject fv = new JSONObject();
+            if (v instanceof Boolean) fv.put("booleanValue", (Boolean) v);
+            else if (v instanceof Integer || v instanceof Long) fv.put("integerValue", String.valueOf(((Number) v).longValue()));
+            else if (v instanceof Double || v instanceof Float) {
+                double d = ((Number) v).doubleValue();
+                if (!Double.isNaN(d) && !Double.isInfinite(d)) fv.put("doubleValue", d);
+                else continue;
+            } else if (v instanceof JSONObject || v instanceof JSONArray) {
+                fv.put("stringValue", v.toString());
+            } else {
+                fv.put("stringValue", String.valueOf(v));
+            }
+            fields.put(k, fv);
+        }
+        return fields;
+    }
+
+    private static JSONObject httpJson(String method, String urlStr, String authHdr, String body, int timeoutMs) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod(method);
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            if (!TextUtils.isEmpty(authHdr)) conn.setRequestProperty("Authorization", authHdr);
+            if (body != null) {
+                conn.setDoOutput(true);
+                try (OutputStream os = conn.getOutputStream()) { os.write(body.getBytes(StandardCharsets.UTF_8)); }
+            }
+            int code = conn.getResponseCode();
+            String s = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            return s.isEmpty() ? null : new JSONObject(s);
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static JSONObject httpForm(String urlStr, String form) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(7000);
+            conn.setReadTimeout(7000);
+            conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+            try (OutputStream os = conn.getOutputStream()) { os.write(form.getBytes(StandardCharsets.UTF_8)); }
+            int code = conn.getResponseCode();
+            String s = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            return s.isEmpty() ? null : new JSONObject(s);
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String readStream(InputStream is) throws Exception {
+        if (is == null) return "";
+        BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
+        StringBuilder sb = new StringBuilder();
+        String line;
+        while ((line = br.readLine()) != null) sb.append(line);
+        return sb.toString();
+    }
+}

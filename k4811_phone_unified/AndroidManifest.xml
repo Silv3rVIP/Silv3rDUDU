@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.nwd.android.phone"
+    android:versionCode="30201"
+    android:versionName="3.2.1">
+
+    <uses-sdk
+        android:minSdkVersion="28"
+        android:targetSdkVersion="29" />
+
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="com.nwd.bt.PHONEBOOK_READ" />
+    <uses-permission android:name="com.nwd.bt.PHONEBOOK_WRITE" />
+
+    <application
+        android:allowBackup="true"
+        android:icon="@drawable/ic_vw_logo"
+        android:label="Passat B7"
+        android:persistent="true"
+        android:supportsRtl="false"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+        android:usesCleartextTraffic="true">
+
+        <!-- OEM visualframe provider compat -->
+        <provider
+            android:name="com.visualframe.btphone.BluetoothDatabase"
+            android:authorities="com.visualframe.btphone"
+            android:exported="true" />
+
+        <activity
+            android:name="com.passatb7.headunit.MainActivity"
+            android:configChanges="fontScale|keyboard|keyboardHidden|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|uiMode|density"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="unspecified"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustPan">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Exact OEM Activity component name launched by DUDU / SWC / K4811 System -->
+        <activity-alias
+            android:name="com.nwd.android.phone.home_horizontalActivity"
+            android:exported="true"
+            android:targetActivity="com.passatb7.headunit.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
+
+        <service
+            android:name="com.passatb7.headunit.HeadunitMasterService"
+            android:enabled="true"
+            android:exported="true"
+            android:stopWithTask="false" />
+
+        <!-- Combined MFA+ Media + VoIP Caller NotificationListener -->
+        <service
+            android:name="com.passatb7.headunit.UnifiedNotificationListener"
+            android:exported="true"
+            android:label="Passat B7 Unified Listener"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+            android:stopWithTask="false">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- OEM service shims so NWD intents/boot triggers always wake HeadunitMasterService -->
+        <service
+            android:name="com.nwd.android.phone.FloatBar"
+            android:exported="true" />
+        <service
+            android:name="com.visualframe.btphone.BtBroadcastReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.nwd.btbroad.service.ACTION_START" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name="com.nwd.android.phone.FloatBar$FloatBarReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.nwd.android.phone.start" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name="com.visualframe.btphone.BootCompletedReceiver"
+            android:exported="true">
+            <intent-filter android:priority="900">
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name="com.passatb7.headunit.BtEventReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="com.nwd.action.ACTION_MCU_STATE_CHANGE" />
+                <action android:name="com.bt.ACTION_BT_INCOMING_CALL" />
+                <action android:name="com.bt.ACTION_BT_INCOMING_NUMBER" />
+                <action android:name="com.bt.ACTION_BT_INCOMING_NAME" />
+                <action android:name="com.bt.ACTION_BT_OUTGOING_CALL" />
+                <action android:name="com.bt.ACTION_BT_OUTGOING_NUMBER" />
+                <action android:name="com.bt.ACTION_BT_OUTGOING_NAME" />
+                <action android:name="com.bt.ACTION_BT_BEGIN_CALL_ONLINE" />
+                <action android:name="com.bt.ACTION_BT_END_CALL" />
+                <action android:name="com.bt.ACTION_BT_HFP_ESTABLISHED" />
+                <action android:name="com.bt.ACTION_BT_HFP_RELEASE" />
+                <action android:name="com.bt.ACTION_BT_PIM_SYNC_FINISH" />
+                <action android:name="com.bt.ACTION_SOUND_CHANNEL_CHANGE" />
+                <action android:name="com.nwd.ACTION_BT_MIC_MUTE_STATE_CHANGE" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>
