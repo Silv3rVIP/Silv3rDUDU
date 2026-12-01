@@ -51,16 +51,20 @@
     .cal-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:12px}
     .cal-weekdays,.cal-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
     .cal-weekdays span{text-align:center;font-size:11px;font-weight:700;color:var(--muted);padding:4px 0}
-    .cal-pad{min-height:60px;border-radius:10px;background:#080e1a;border:1px dashed #162238}
-    .cal-day{min-height:60px;border-radius:10px;border:1px solid #1e2d44;background:rgba(37,99,235,var(--km-alpha,0.04));padding:6px 5px;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;text-align:left;transition:border-color .15s}
+    .cal-pad{min-height:70px;border-radius:10px;background:#080e1a;border:1px dashed #162238}
+    .cal-day{min-height:70px;border-radius:10px;border:1px solid #1e2d44;background:rgba(37,99,235,var(--km-alpha,0.04));padding:6px 5px;display:flex;flex-direction:column;justify-content:space-between;align-items:stretch;text-align:left;transition:border-color .15s;min-inline-size:0}
     .cal-day:hover{border-color:var(--cyan)}
     .cal-day[aria-pressed="true"]{border-color:var(--cyan);box-shadow:0 0 0 1px var(--cyan) inset}
     .cal-day.is-today{border-color:var(--green)}
-    .cal-day .dn{font-size:12px;font-weight:700;color:#e2e8f0;display:flex;width:100%;justify-content:space-between;align-items:center}
+    .cal-day .dn{font-size:12px;font-weight:700;color:#e2e8f0;display:grid;grid-template-columns:1fr auto 1fr;width:100%;align-items:center;gap:2px}
+    .cal-day .dn .d-day{justify-self:start}
+    .cal-day .dn .d-fuel{justify-self:center;font-size:11px;line-height:1}
+    .cal-day .dn .d-svc{justify-self:end;font-size:11px;line-height:1;color:#f472b6}
     .cal-day .dkm{font-size:12px;font-weight:700;color:var(--cyan);font-variant-numeric:tabular-nums;white-space:nowrap}
+    .cal-day .dodo{font-size:10px;font-weight:700;color:var(--amber);font-variant-numeric:tabular-nums;white-space:nowrap;min-height:13px}
     .cal-day.zero .dkm{color:#475569;font-weight:500}
     @container (max-width:210px){.kpi-val{font-size:21px}}
-    @media (max-width:640px){.cal-day,.cal-pad{min-height:50px;padding:4px}.cal-day .dkm{font-size:10px}}
+    @media (max-width:640px){.cal-day,.cal-pad{min-height:58px;padding:4px}.cal-day .dkm{font-size:10px}.cal-day .dodo{font-size:9px}}
   </style>
 </head>
 <body>
@@ -129,6 +133,7 @@
       <div class="cal-head">
         <div class="row">
           <h2 style="margin:0" id="calTitle">Driving Calendar</h2>
+          <span class="pill" id="calOdoTotal" style="color:var(--amber)">Odo -- km</span>
           <span class="pill" id="calMonthSummary">0.0 km · 0 trips</span>
         </div>
         <div class="row">
@@ -141,7 +146,7 @@
         <span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span>
       </div>
       <div class="cal-grid" id="calGrid"></div>
-      <div id="calDayDetails" style="margin-top:12px;font-size:12px;color:#cbd5e1">Tap a day above to inspect trips and refuels for that date.</div>
+      <div id="calDayDetails" style="margin-top:12px;font-size:12px;color:#cbd5e1">Tap a day above to inspect trips, refuels, and services for that date.</div>
     </section>
 
     <div class="card">
@@ -169,6 +174,7 @@
         <button class="sec" onclick="sendCloudCmd('VALET_ON')">🔑 Valet ON</button>
         <button class="sec" onclick="sendCloudCmd('VALET_OFF')">🔑 Valet OFF</button>
         <button class="sec" onclick="sendCloudCmd('BACKUP_ALL')">☁️ Full Backup</button>
+        <button class="sec" onclick="sendCloudCmd('RESTORE_ALL')">☁️ Restore Cloud</button>
       </div>
       <div class="row" style="margin-top:8px">
         <input id="navLabel" placeholder="Send Destination (e.g. Tuzla Center or lat,lon)" style="min-width:260px;flex:1" />
@@ -407,7 +413,9 @@
             } else if (x._kind === 'refuel') {
               div.textContent = `⛽ ${(x.liters||0).toFixed(2)} L (${(x.totalCost||0).toFixed(2)} KM) @ ${(x.odometerKm||0).toFixed(0)} km · ${x.station||''}`;
             } else {
-              div.textContent = `🔧 [${x.category||'Service'}] ${x.title||''} · ${(x.cost||0).toFixed(2)} KM @ ${(x.odometerKm||0).toFixed(0)} km`;
+              const odoTxt = (x.odometerKm || 0) > 0 ? ` @ ${Math.round(x.odometerKm)} km` : '';
+              const noteTxt = x.notes ? ` · ${x.notes}` : '';
+              div.textContent = `🔧 [${x.category||'Service'}] ${x.title||''} · ${(x.cost||0).toFixed(2)} KM${odoTxt}${noteTxt}`;
             }
             dbDiv.appendChild(div);
           }
@@ -440,18 +448,145 @@
     let calYear = nowDt.getFullYear(), calMonth = nowDt.getMonth(), selectedDayKey = toIsoDateKey(Date.now()), calAutoFocused = false;
     let liveDoc = null, tripsCache = [], refCache = [], expCache = [], svcCache = [], cfgData = null, totData = null, perfList = [];
 
-    const renderDayPanel = (dayKey, dayTrips, dayRefs) => {
+    const groupByKey = (arr, keyFn) => {
+      if (typeof Map.groupBy === 'function') return Map.groupBy(arr, keyFn);
+      const map = new Map();
+      for (const item of arr) {
+        const k = keyFn(item);
+        const list = map.get(k);
+        if (list) list.push(item);
+        else map.set(k, [item]);
+      }
+      return map;
+    };
+
+    const buildOdoModel = (latestOdoKm) => {
+      const ascTrips = tripsCache.filter(t => (t.startMs || 0) > 0).toSorted((a, b) => (a.startMs || 0) - (b.startMs || 0));
+      const n = ascTrips.length;
+      const ascStartMs = new Array(n);
+      const ascCumDist = new Array(n);
+      let cum = 0;
+      for (let i = 0; i < n; i++) {
+        const t = ascTrips[i];
+        ascStartMs[i] = t.startMs || 0;
+        cum += Math.max(0, t.distanceKm || 0);
+        ascCumDist[i] = cum;
+      }
+
+      const rawAnchors = [];
+      let maxTrusted = 0;
+      for (const r of refCache) {
+        if ((r.odometerKm || 0) > 0 && (r.ts || 0) > 0) {
+          rawAnchors.push({ ts: r.ts, odoKm: r.odometerKm });
+          if (r.odometerKm > maxTrusted) maxTrusted = r.odometerKm;
+        }
+      }
+      for (const e of expCache) {
+        if ((e.odometerKm || 0) > 0 && (e.ts || 0) > 0) {
+          rawAnchors.push({ ts: e.ts, odoKm: e.odometerKm });
+          if (e.odometerKm > maxTrusted) maxTrusted = e.odometerKm;
+        }
+      }
+      for (const t of ascTrips) {
+        const endOdo = t.endOdoKm || 0;
+        const src = String(t.odoSource || '');
+        if (endOdo > 0 && (src === 'CAN' || src === 'OBD')) {
+          rawAnchors.push({ ts: (t.endMs || 0) > 0 ? t.endMs : t.startMs, odoKm: endOdo });
+          if (endOdo > maxTrusted) maxTrusted = endOdo;
+        }
+      }
+      if (latestOdoKm > maxTrusted + 0.5) {
+        const lastTripTs = n > 0 ? Math.max(ascTrips[n - 1].endMs || 0, ascStartMs[n - 1] || 0) : 0;
+        rawAnchors.push({ ts: Math.max(Date.now(), lastTripTs), odoKm: latestOdoKm });
+      }
+      if (!rawAnchors.length) {
+        for (const t of ascTrips) {
+          if ((t.endOdoKm || 0) > 0) {
+            rawAnchors.push({ ts: (t.endMs || 0) > 0 ? t.endMs : t.startMs, odoKm: t.endOdoKm });
+          }
+        }
+        if (!rawAnchors.length && latestOdoKm > 0) rawAnchors.push({ ts: Date.now(), odoKm: latestOdoKm });
+      }
+
+      const sorted = rawAnchors.toSorted((a, b) => (a.ts - b.ts) || (a.odoKm - b.odoKm));
+      const peak = sorted.reduce((m, a) => Math.max(m, a.odoKm), 0);
+      const anchors = [];
+      let floor = 0;
+      for (const a of sorted) {
+        if (peak > 5000 && a.odoKm < 50) continue;
+        if (a.odoKm + 5 < floor) continue;
+        if (anchors.length && anchors[anchors.length - 1].ts === a.ts) {
+          if (a.odoKm > anchors[anchors.length - 1].odoKm) anchors[anchors.length - 1] = a;
+        } else {
+          anchors.push(a);
+        }
+        if (a.odoKm > floor) floor = a.odoKm;
+      }
+
+      const cumDistAt = (ts) => {
+        if (!n || ts < ascStartMs[0]) return 0;
+        let lo = 0, hi = n - 1, ans = -1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >>> 1;
+          if (ascStartMs[mid] <= ts) { ans = mid; lo = mid + 1; }
+          else hi = mid - 1;
+        }
+        return ans >= 0 ? ascCumDist[ans] : 0;
+      };
+
+      const calcOdoAt = (ts) => {
+        if (!anchors.length) return cumDistAt(ts);
+        if (ts <= anchors[0].ts) return Math.max(0, anchors[0].odoKm - (cumDistAt(anchors[0].ts) - cumDistAt(ts)));
+        const last = anchors[anchors.length - 1];
+        if (ts >= last.ts) return last.odoKm + (cumDistAt(ts) - cumDistAt(last.ts));
+        for (let i = 0; i < anchors.length - 1; i++) {
+          const a = anchors[i], b = anchors[i + 1];
+          if (ts <= b.ts) {
+            const odoSpan = Math.max(0, b.odoKm - a.odoKm);
+            const tripSpan = cumDistAt(b.ts) - cumDistAt(a.ts);
+            const tripPart = cumDistAt(ts) - cumDistAt(a.ts);
+            return tripSpan > 0.1 ? a.odoKm + odoSpan * (tripPart / tripSpan) : a.odoKm;
+          }
+        }
+        return last.odoKm;
+      };
+
+      const headTs = Math.max(Date.now(), n > 0 ? ascStartMs[n - 1] : 0);
+      return { calcOdoAt, totalCalcOdo: Math.max(latestOdoKm, calcOdoAt(headTs)) };
+    };
+
+    const dayEndMsFromKey = (key) => {
+      const p = String(key || '').split('-').map(Number);
+      if (p.length === 3 && p[0] > 1970) return new Date(p[0], p[1] - 1, p[2], 23, 59, 59, 999).getTime();
+      return Date.now();
+    };
+
+    const renderDayPanel = (dayKey, dayTrips, dayRefs, dayExps, dayOdo) => {
       const box = $('calDayDetails');
+      const sym = cfgData?.currencySymbol || 'KM';
       const nodes = [];
       const kmSum = dayTrips.reduce((a, t) => a + (t.distanceKm || 0), 0);
       const lSum = dayTrips.reduce((a, t) => a + (t.fuelLiters || 0), 0);
-      const avg = kmSum > 0.1 && lSum > 0 ? `${(lSum / kmSum * 100).toFixed(2)} L/100` : '--';
+      const avg = kmSum > 0.1 && lSum > 0 ? ` (${(lSum / kmSum * 100).toFixed(2)} L/100)` : '';
+      const odoTxt = dayOdo > 0 ? ` · Odo ${nfInt.format(Math.round(dayOdo))} km` : '';
       const hdr = document.createElement('div');
-      hdr.innerHTML = `<b>${dayKey}</b> · ${dayTrips.length} trips · ${kmSum.toFixed(1)} km · ${lSum.toFixed(2)} L (${avg})` + (dayRefs.length ? ` · ⛽ ${dayRefs.length} refuel(s)` : '');
+      const b = document.createElement('b'); b.textContent = dayKey;
+      hdr.append(b, document.createTextNode(
+        ` · ${dayTrips.length} trips · ${kmSum.toFixed(1)} km · ${lSum.toFixed(2)} L${avg}${odoTxt}`
+        + (dayRefs.length ? ` · ⛽ ${dayRefs.length}` : '')
+        + (dayExps.length ? ` · 🔧 ${dayExps.length}` : '')
+      ));
       nodes.push(hdr);
       for (const r of dayRefs) {
-        const div = document.createElement('div'); div.className = 'item';
-        div.textContent = `⛽ ${new Date(r.ts).toLocaleTimeString()} · +${(r.liters||0).toFixed(2)} L (${(r.totalCost||0).toFixed(2)} KM) @ ${nfInt.format(r.odometerKm||0)} km · ${r.station||'Station'}`;
+        const div = document.createElement('div'); div.className = 'item'; div.style.color = '#10b981';
+        div.textContent = `⛽ ${new Date(r.ts).toLocaleTimeString()} · +${(r.liters||0).toFixed(2)} L (${(r.totalCost||0).toFixed(2)} ${sym}) @ ${nfInt.format(r.odometerKm||0)} km · ${r.station||'Station'}`;
+        nodes.push(div);
+      }
+      for (const e of dayExps) {
+        const div = document.createElement('div'); div.className = 'item'; div.style.color = '#f472b6';
+        const eOdo = (e.odometerKm || 0) > 0 ? ` @ ${nfInt.format(Math.round(e.odometerKm))} km` : '';
+        const eNotes = e.notes ? ` · ${e.notes}` : '';
+        div.textContent = `🔧 ${new Date(e.ts).toLocaleTimeString()} · [${e.category||'Service'}] ${e.title||'Service'} · ${(e.cost||0).toFixed(2)} ${sym}${eOdo}${eNotes}`;
         nodes.push(div);
       }
       for (const t of dayTrips) {
@@ -464,9 +599,9 @@
         }
         nodes.push(div);
       }
-      if (!dayTrips.length && !dayRefs.length) {
+      if (!dayTrips.length && !dayRefs.length && !dayExps.length) {
         const empty = document.createElement('div'); empty.style.color = 'var(--muted)'; empty.style.marginTop = '4px';
-        empty.textContent = 'No synced drives or refuels on this day.';
+        empty.textContent = 'No synced drives, refuels, or services on this day.';
         nodes.push(empty);
       }
       box.replaceChildren(...nodes);
@@ -476,18 +611,17 @@
       const monthStart = new Date(calYear, calMonth, 1);
       const monthKey = `${calYear}-${String(calMonth + 1).padStart(2, '0')}`;
       $('calTitle').textContent = `Driving Calendar · ${monthStart.toLocaleString('en-US', { month: 'long', year: 'numeric' })}`;
-      const byDayTrips = new Map(), byDayRefs = new Map();
-      for (const t of tripsCache) {
-        const k = toIsoDateKey(t.startMs);
-        if (!byDayTrips.has(k)) byDayTrips.set(k, []);
-        byDayTrips.get(k).push(t);
-      }
-      for (const r of refCache) {
-        const k = toIsoDateKey(r.ts);
-        if (!byDayRefs.has(k)) byDayRefs.set(k, []);
-        byDayRefs.get(k).push(r);
-      }
-      let monthKm = 0, monthL = 0, monthTrips = 0, maxDayKm = 1;
+
+      const knownLatestOdo = Math.max(liveDoc?.bestOdoKm || 0, totData?.runningOdoKm || 0, totData?.latestOdometerKm || 0);
+      const odoModel = buildOdoModel(knownLatestOdo);
+      $('calOdoTotal').textContent = odoModel.totalCalcOdo > 0
+        ? `Odo ${nfInt.format(Math.round(odoModel.totalCalcOdo))} km` : 'Odo -- km';
+
+      const byDayTrips = groupByKey(tripsCache.filter(t => (t.startMs || 0) > 0), t => toIsoDateKey(t.startMs));
+      const byDayRefs = groupByKey(refCache.filter(r => (r.ts || 0) > 0), r => toIsoDateKey(r.ts));
+      const byDayExps = groupByKey(expCache.filter(e => (e.ts || 0) > 0), e => toIsoDateKey(e.ts));
+
+      let monthKm = 0, monthL = 0, monthTrips = 0, monthRefs = 0, monthExps = 0, maxDayKm = 1;
       const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
       for (let day = 1; day <= daysInMonth; day++) {
         const k = `${monthKey}-${String(day).padStart(2, '0')}`;
@@ -496,9 +630,13 @@
         const dL = ts.reduce((a, x) => a + (x.fuelLiters || 0), 0);
         monthKm += dKm; monthL += dL; monthTrips += ts.length;
         if (dKm > maxDayKm) maxDayKm = dKm;
+        monthRefs += (byDayRefs.get(k) || []).length;
+        monthExps += (byDayExps.get(k) || []).length;
       }
       const mAvg = monthKm > 0.1 && monthL > 0 ? ` · ${(monthL / monthKm * 100).toFixed(2)} L/100` : '';
-      $('calMonthSummary').textContent = `${monthKm.toFixed(1)} km · ${monthTrips} trips${mAvg}`;
+      const mRef = monthRefs > 0 ? ` · ⛽ ${monthRefs}` : '';
+      const mExp = monthExps > 0 ? ` · 🔧 ${monthExps}` : '';
+      $('calMonthSummary').textContent = `${monthKm.toFixed(1)} km · ${monthTrips} trips${mAvg}${mRef}${mExp}`;
 
       const startPad = (monthStart.getDay() + 6) % 7;
       const todayKey = toIsoDateKey(Date.now());
@@ -511,20 +649,32 @@
         const k = `${monthKey}-${String(day).padStart(2, '0')}`;
         const ts = byDayTrips.get(k) || [];
         const rs = byDayRefs.get(k) || [];
+        const es = byDayExps.get(k) || [];
         const dKm = ts.reduce((a, x) => a + (x.distanceKm || 0), 0);
+        const isToday = k === todayKey;
+        const dayOdo = odoModel.calcOdoAt(new Date(calYear, calMonth, day, 23, 59, 59, 999).getTime());
+        const showOdo = dayOdo > 0 && (dKm > 0 || rs.length || es.length || isToday);
+
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'cal-day' + (dKm > 0 ? '' : ' zero') + (k === todayKey ? ' is-today' : '');
+        btn.className = 'cal-day' + (dKm > 0 ? '' : ' zero') + (isToday ? ' is-today' : '');
         btn.setAttribute('aria-pressed', String(k === selectedDayKey));
         const alpha = dKm > 0 ? (0.12 + 0.34 * Math.min(1, dKm / maxDayKm)).toFixed(2) : '0.03';
         btn.style.setProperty('--km-alpha', alpha);
+
         const top = document.createElement('span'); top.className = 'dn';
-        const dayNum = document.createElement('span'); dayNum.textContent = String(day);
-        top.appendChild(dayNum);
-        if (rs.length) { const badge = document.createElement('span'); badge.textContent = '⛽'; top.appendChild(badge); }
+        const dayNum = document.createElement('span'); dayNum.className = 'd-day'; dayNum.textContent = String(day);
+        const fuelMid = document.createElement('span'); fuelMid.className = 'd-fuel'; fuelMid.textContent = rs.length ? '⛽' : '';
+        const svcRight = document.createElement('span'); svcRight.className = 'd-svc'; svcRight.textContent = es.length ? '🔧' : '';
+        top.append(dayNum, fuelMid, svcRight);
+
         const kmEl = document.createElement('span'); kmEl.className = 'dkm';
         kmEl.textContent = dKm > 0 ? `${dKm >= 100 ? dKm.toFixed(0) : dKm.toFixed(1)} km` : '—';
-        btn.append(top, kmEl);
+
+        const odoEl = document.createElement('span'); odoEl.className = 'dodo';
+        odoEl.textContent = showOdo ? `${nfInt.format(Math.round(dayOdo))} km` : '';
+
+        btn.append(top, kmEl, odoEl);
         btn.addEventListener('click', () => {
           selectedDayKey = k;
           renderDriveCalendar();
@@ -532,7 +682,13 @@
         cells.push(btn);
       }
       $('calGrid').replaceChildren(...cells);
-      renderDayPanel(selectedDayKey, byDayTrips.get(selectedDayKey) || [], byDayRefs.get(selectedDayKey) || []);
+      renderDayPanel(
+        selectedDayKey,
+        byDayTrips.get(selectedDayKey) || [],
+        byDayRefs.get(selectedDayKey) || [],
+        byDayExps.get(selectedDayKey) || [],
+        odoModel.calcOdoAt(dayEndMsFromKey(selectedDayKey))
+      );
     };
 
     $('calPrev').onclick = () => { calMonth--; if (calMonth < 0) { calMonth = 11; calYear--; } renderDriveCalendar(); };
@@ -818,7 +974,7 @@
     }));
 
     const mergeGar = () => {
-      const all = [...refCache.map(x=>({...x,_kind:'refuel'})), ...expCache.map(x=>({...x,_kind:'expense'}))].sort((a,b)=>(b.ts||0)-(a.ts||0));
+      const all = [...refCache.map(x=>({...x,_kind:'refuel'})), ...expCache.map(x=>({...x,_kind:'expense'}))].toSorted((a,b)=>(b.ts||0)-(a.ts||0));
       renderGrouped($('garageTree'), all, 'ts', 'garage');
       renderTopOverview();
     };
