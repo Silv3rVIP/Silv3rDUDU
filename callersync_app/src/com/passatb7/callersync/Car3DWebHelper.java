@@ -45,16 +45,36 @@ public final class Car3DWebHelper {
                 q(front), q(rear), q(side), q(top), q(topOpen));
         wv.evaluateJavascript(js, null);
 
+        boolean loadedCustom = false;
         File[] fs = dir.exists() ? dir.listFiles() : null;
         if (fs != null) {
             for (File f : fs) {
                 String n = f.getName().toLowerCase(Locale.US);
                 if (n.startsWith("custom_model.") && (n.endsWith(".glb") || n.endsWith(".obj") || n.endsWith(".stl"))) {
                     loadModelFileIntoWebView(wv, f);
+                    loadedCustom = true;
                     break;
                 }
             }
         }
+        if (!loadedCustom) {
+            loadAssetGlbIntoWebView(wv, ctx, "car/passat_b7.glb");
+        }
+    }
+
+    private static void loadAssetGlbIntoWebView(WebView wv, Context ctx, String assetPath) {
+        if (wv == null || ctx == null) return;
+        try (java.io.InputStream is = ctx.getAssets().open(assetPath)) {
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+            byte[] all = bos.toByteArray();
+            if (all.length > 0 && all.length <= 16 * 1024 * 1024) {
+                String b64 = Base64.encodeToString(all, Base64.NO_WRAP);
+                wv.evaluateJavascript("if(window.loadModelB64)loadModelB64('glb'," + q(b64) + ");", null);
+            }
+        } catch (Throwable ignored) {}
     }
 
     public static void loadModelFileIntoWebView(WebView wv, File f) {
@@ -113,12 +133,15 @@ public final class Car3DWebHelper {
             + "<button id='bMesh' style='display:none' onclick=\"toggleMode()\">3D Mesh</button>"
             + "</div><script>"
             + "var IMGS={side:'car_side.png',front:'car_front.jpg',rear:'car_rear.jpg',top:'car_top.png',top_open:'car_top_open.png'};"
-            + "var ANGLES=['side','front','rear','top']; var curAngle='side', doorsOpen=false, spinning=false, meshMode=false, hasMesh=false;"
-            + "var rotY=0.5, rotX=0.25, zoom=1.0, flip=1, drag=false, lx=0, ly=0;"
+            + "var ANGLES=['side','front','rear','top']; var curAngle='side', doorsOpen=false, doorTarget=0, doorCur=0, spinning=false, meshMode=false, hasMesh=false;"
+            + "var rotY=0.65, rotX=0.28, zoom=1.0, flip=1, drag=false, lx=0, ly=0;"
             + "function setCarImages(f,r,s,t,to){IMGS.front=f;IMGS.rear=r;IMGS.side=s;IMGS.top=t;IMGS.top_open=to;applyPhoto();}"
-            + "function setDoorsOpen(o){doorsOpen=!!o;bDoors.textContent=doorsOpen?'Doors: Open':'Doors: Closed';if(doorsOpen){bDoors.className='on';setAngle('top');}else{bDoors.className='';applyPhoto();}}"
+            + "function setDoorsOpen(o){doorsOpen=!!o;doorTarget=doorsOpen?0.92:0;bDoors.textContent=doorsOpen?'Doors: Open':'Doors: Closed';"
+            + "bDoors.className=doorsOpen?'on':'';if(!meshMode){if(doorsOpen)setAngle('top');else applyPhoto();}}"
             + "function toggleDoors(){setDoorsOpen(!doorsOpen);}"
-            + "function setAngle(a){curAngle=a;meshMode=false;gl.style.display='none';photoWrap.style.display='flex';"
+            + "function setAngle(a){curAngle=a;if(meshMode){"
+            + "if(a==='side'){rotY=0.0;rotX=0.08;}else if(a==='front'){rotY=-1.57;rotX=0.14;}else if(a==='rear'){rotY=1.57;rotX=0.14;}else if(a==='top'){rotY=0.0;rotX=1.35;}"
+            + "return;}meshMode=false;gl.style.display='none';photoWrap.style.display='flex';"
             + "['bSide','bFront','bRear','bTop'].forEach(function(id){document.getElementById(id).className='';});"
             + "document.getElementById('b'+a.charAt(0).toUpperCase()+a.slice(1)).className='on';"
             + "if(a!=='side')flip=1; applyPhoto();}"
@@ -127,39 +150,62 @@ public final class Car3DWebHelper {
             + "badge.textContent=curAngle.toUpperCase()+(doorsOpen&&curAngle==='top'?' · DOORS OPEN':'')+' · PASSAT B7';}"
             + "function toggleSpin(){spinning=!spinning;bSpin.className=spinning?'on':'';}"
             + "function toggleMode(){if(!hasMesh)return;meshMode=!meshMode;gl.style.display=meshMode?'block':'none';photoWrap.style.display=meshMode?'none':'flex';"
-            + "bMesh.className=meshMode?'on':'';badge.textContent=meshMode?'INTERACTIVE WEBGL 3D MESH':'360° PASSAT B7 STUDIO';}"
-            + "setInterval(function(){if(!spinning)return;if(meshMode){rotY+=0.025;}else{var idx=(ANGLES.indexOf(curAngle)+1)%ANGLES.length;setAngle(ANGLES[idx]);}},meshMode?30:1800);"
+            + "bMesh.className=meshMode?'on':'';badge.textContent=meshMode?'PASSAT B7 3D MODEL (J78-E-684)':'360° PASSAT B7 STUDIO';}"
+            + "setInterval(function(){if(!spinning||meshMode)return;var idx=(ANGLES.indexOf(curAngle)+1)%ANGLES.length;setAngle(ANGLES[idx]);},1800);"
             + "stage.addEventListener('pointerdown',function(e){drag=true;lx=e.clientX;ly=e.clientY;});"
             + "window.addEventListener('pointerup',function(){drag=false;});"
             + "stage.addEventListener('pointermove',function(e){if(!drag)return;var dx=e.clientX-lx,dy=e.clientY-ly;lx=e.clientX;ly=e.clientY;"
-            + "if(meshMode){rotY+=dx*0.012;rotX=Math.max(-1.4,Math.min(1.4,rotX+dy*0.01));}else{rotY+=dx*0.02;if(Math.abs(dx)>28){var i=ANGLES.indexOf(curAngle);setAngle(ANGLES[(i+(dx>0?1:3))%4]);lx=e.clientX;}applyPhoto();}});"
-            + "stage.addEventListener('wheel',function(e){e.preventDefault();zoom=Math.max(0.4,Math.min(2.8,zoom-(e.deltaY>0?0.12:-0.12)));if(!meshMode)applyPhoto();},{passive:false});"
-            // Embedded lightweight WebGL 3D Mesh renderer (.glb / .obj / .stl)
-            + "var glCtx=null,prog=null,vBuf=null,nBuf=null,vCount=0;"
+            + "if(meshMode){rotY+=dx*0.012;rotX=Math.max(-1.45,Math.min(1.45,rotX+dy*0.01));}else{rotY+=dx*0.02;if(Math.abs(dx)>28){var i=ANGLES.indexOf(curAngle);setAngle(ANGLES[(i+(dx>0?1:3))%4]);lx=e.clientX;}applyPhoto();}});"
+            + "stage.addEventListener('wheel',function(e){e.preventDefault();zoom=Math.max(0.45,Math.min(2.6,zoom-(e.deltaY>0?0.1:-0.1)));if(!meshMode)applyPhoto();},{passive:false});"
+            // Embedded multi-material WebGL 3D Engine (glTF 2.0 Nodes + PBR Colors + Animated Doors + Glass Blend)
+            + "var glCtx=null,prog=null,glbParts=[],simpleBuf=null,animStarted=false;"
             + "function initGl(){if(glCtx)return glCtx;glCtx=gl.getContext('webgl')||gl.getContext('experimental-webgl');if(!glCtx)return null;"
-            + "var vs='attribute vec3 p;attribute vec3 n;uniform mat4 m;varying vec3 vN;void main(){vN=mat3(m)*n;gl_Position=m*vec4(p,1.0);}';"
-            + "var fs='precision mediump float;varying vec3 vN;void main(){vec3 l=normalize(vec3(0.5,0.8,0.6));float d=max(dot(normalize(vN),l),0.18);vec3 c=vec3(0.22,0.52,0.92)*d+vec3(0.08,0.12,0.18);gl_FragColor=vec4(c,1.0);}';"
+            + "var vs='attribute vec3 p;attribute vec3 n;uniform mat4 mvp;uniform mat4 mv;varying vec3 vN;varying vec3 vP;void main(){vN=mat3(mv)*n;vP=vec3(mv*vec4(p,1.0));gl_Position=mvp*vec4(p,1.0);}';"
+            + "var fs='precision mediump float;varying vec3 vN;varying vec3 vP;uniform vec4 uCol;uniform vec3 uEm;void main(){"
+            + "vec3 N=normalize(vN);if(!gl_FrontFacing)N=-N;vec3 V=normalize(-vP);"
+            + "vec3 L1=normalize(vec3(0.45,0.85,0.55)),L2=normalize(vec3(-0.6,0.35,-0.5));"
+            + "float d1=max(dot(N,L1),0.0),d2=max(dot(N,L2),0.0)*0.45;"
+            + "vec3 H=normalize(L1+V);float sp=pow(max(dot(N,H),0.0),28.0)*0.45;"
+            + "float fres=pow(1.0-max(dot(N,V),0.0),2.5)*0.22;"
+            + "vec3 c=uCol.rgb*(0.28+0.78*d1+d2)+vec3(sp)+vec3(0.28,0.55,0.9)*fres+uEm*0.85;"
+            + "gl_FragColor=vec4(clamp(c,0.0,1.0),uCol.a);}';"
             + "function sh(t,s){var o=glCtx.createShader(t);glCtx.shaderSource(o,s);glCtx.compileShader(o);return o;}"
             + "prog=glCtx.createProgram();glCtx.attachShader(prog,sh(glCtx.VERTEX_SHADER,vs));glCtx.attachShader(prog,sh(glCtx.FRAGMENT_SHADER,fs));glCtx.linkProgram(prog);glCtx.useProgram(prog);"
-            + "glCtx.enable(glCtx.DEPTH_TEST);requestAnimationFrame(drawGl);return glCtx;}"
-            + "function drawGl(){requestAnimationFrame(drawGl);if(!glCtx||!meshMode||vCount<=0)return;"
+            + "glCtx.enable(glCtx.DEPTH_TEST);glCtx.enable(glCtx.BLEND);glCtx.blendFunc(glCtx.SRC_ALPHA,glCtx.ONE_MINUS_SRC_ALPHA);"
+            + "if(!animStarted){animStarted=true;requestAnimationFrame(drawGl);}return glCtx;}"
+            + "function m4Mul(a,b){var o=new Float32Array(16);for(var c=0;c<4;c++)for(var r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];return o;}"
+            + "function m4Persp(fovy,asp,zn,zf){var f=1/Math.tan(fovy/2),nf=1/(zn-zf);return new Float32Array([f/asp,0,0,0, 0,f,0,0, 0,0,(zf+zn)*nf,-1, 0,0,2*zf*zn*nf,0]);}"
+            + "function m4RotX(a){var c=Math.cos(a),s=Math.sin(a);return new Float32Array([1,0,0,0, 0,c,s,0, 0,-s,c,0, 0,0,0,1]);}"
+            + "function m4RotY(a){var c=Math.cos(a),s=Math.sin(a);return new Float32Array([c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,0,1]);}"
+            + "function m4Tr(x,y,z){return new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, x,y,z,1]);}"
+            + "function drawGl(){requestAnimationFrame(drawGl);if(!glCtx||!meshMode)return;"
+            + "if(spinning)rotY+=0.012;"
+            + "if(Math.abs(doorCur-doorTarget)>0.002)doorCur+=(doorTarget-doorCur)*0.15;"
             + "var w=gl.clientWidth,h=gl.clientHeight;if(gl.width!==w||gl.height!==h){gl.width=w;gl.height=h;glCtx.viewport(0,0,w,h);}"
             + "glCtx.clearColor(0.03,0.05,0.09,1);glCtx.clear(glCtx.COLOR_BUFFER_BIT|glCtx.DEPTH_BUFFER_BIT);"
-            + "var cy=Math.cos(rotY),sy=Math.sin(rotY),cx=Math.cos(rotX),sx=Math.sin(rotX),asp=w/Math.max(1,h),sc=zoom/Math.max(1,asp);"
-            + "var m=[cy*sc,sx*sy*sc,-cx*sy*sc,0, 0,cx*sc*asp,sx*sc*asp,0, sy*sc,-sx*cy*sc,cx*cy*sc,0, 0,0,0,1];"
-            + "glCtx.uniformMatrix4fv(glCtx.getUniformLocation(prog,'m'),false,new Float32Array(m));"
+            + "var P=m4Persp(0.68,w/Math.max(1,h),0.2,30.0);"
+            + "var V=m4Mul(m4Tr(0,-0.08,-5.3/Math.max(0.45,zoom)),m4Mul(m4RotX(rotX),m4RotY(rotY)));"
             + "var lp=glCtx.getAttribLocation(prog,'p'),ln=glCtx.getAttribLocation(prog,'n');"
-            + "glCtx.bindBuffer(glCtx.ARRAY_BUFFER,vBuf);glCtx.enableVertexAttribArray(lp);glCtx.vertexAttribPointer(lp,3,glCtx.FLOAT,false,0,0);"
-            + "glCtx.bindBuffer(glCtx.ARRAY_BUFFER,nBuf);glCtx.enableVertexAttribArray(ln);glCtx.vertexAttribPointer(ln,3,glCtx.FLOAT,false,0,0);"
-            + "glCtx.drawArrays(glCtx.TRIANGLES,0,vCount);}"
-            + "function setMesh(pos,norm){if(!pos||pos.length<9)return;initGl();var mn=[1e9,1e9,1e9],mx=[-1e9,-1e9,-1e9];"
-            + "for(var i=0;i<pos.length;i++){var a=i%3;if(pos[i]<mn[a])mn[a]=pos[i];if(pos[i]>mx[a])mx[a]=pos[i];}"
-            + "var cx=(mn[0]+mx[0])/2,cy=(mn[1]+mx[1])/2,cz=(mn[2]+mx[2])/2,span=Math.max(mx[0]-mn[0],mx[1]-mn[1],mx[2]-mn[2])||1,sc=1.55/span;"
-            + "for(var i=0;i<pos.length;i+=3){pos[i]=(pos[i]-cx)*sc;pos[i+1]=(pos[i+1]-cy)*sc;pos[i+2]=(pos[i+2]-cz)*sc;}"
-            + "vBuf=glCtx.createBuffer();glCtx.bindBuffer(glCtx.ARRAY_BUFFER,vBuf);glCtx.bufferData(glCtx.ARRAY_BUFFER,new Float32Array(pos),glCtx.STATIC_DRAW);"
-            + "nBuf=glCtx.createBuffer();glCtx.bindBuffer(glCtx.ARRAY_BUFFER,nBuf);glCtx.bufferData(glCtx.ARRAY_BUFFER,new Float32Array(norm),glCtx.STATIC_DRAW);"
-            + "vCount=pos.length/3;hasMesh=true;bMesh.style.display='inline-block';meshMode=true;gl.style.display='block';photoWrap.style.display='none';"
-            + "bMesh.className='on';badge.textContent='3D MODEL LOADED ('+(vCount/3|0)+' TRIS)';}"
+            + "var uMvp=glCtx.getUniformLocation(prog,'mvp'),uMv=glCtx.getUniformLocation(prog,'mv'),uCol=glCtx.getUniformLocation(prog,'uCol'),uEm=glCtx.getUniformLocation(prog,'uEm');"
+            + "function renderPass(blendPass){glCtx.depthMask(!blendPass);for(var i=0;i<glbParts.length;i++){var pt=glbParts[i];if(!!pt.blend!==blendPass)continue;"
+            + "var da=0;if(pt.node==='Door_FL')da=-doorCur;else if(pt.node==='Door_FR')da=doorCur;else if(pt.node==='Door_RL')da=-doorCur*0.92;else if(pt.node==='Door_RR')da=doorCur*0.92;"
+            + "var M=m4Tr(pt.tx,pt.ty-0.58,pt.tz);if(da!==0)M=m4Mul(M,m4RotY(da));var MV=m4Mul(V,M),MVP=m4Mul(P,MV);"
+            + "glCtx.uniformMatrix4fv(uMvp,false,MVP);glCtx.uniformMatrix4fv(uMv,false,MV);"
+            + "glCtx.uniform4fv(uCol,pt.col);glCtx.uniform3fv(uEm,pt.em);"
+            + "glCtx.bindBuffer(glCtx.ARRAY_BUFFER,pt.vb);glCtx.enableVertexAttribArray(lp);glCtx.vertexAttribPointer(lp,3,glCtx.FLOAT,false,0,0);"
+            + "glCtx.bindBuffer(glCtx.ARRAY_BUFFER,pt.nb);glCtx.enableVertexAttribArray(ln);glCtx.vertexAttribPointer(ln,3,glCtx.FLOAT,false,0,0);"
+            + "glCtx.drawArrays(glCtx.TRIANGLES,0,pt.cnt);}}"
+            + "renderPass(false);renderPass(true);glCtx.depthMask(true);}"
+            + "function setMesh(pos,norm){if(!pos||pos.length<9)return;initGl();"
+            + "var mn=[1e9,1e9,1e9],mx=[-1e9,-1e9,-1e9];for(var i=0;i<pos.length;i++){var a=i%3;if(pos[i]<mn[a])mn[a]=pos[i];if(pos[i]>mx[a])mx[a]=pos[i];}"
+            + "var cx=(mn[0]+mx[0])/2,cy=(mn[1]+mx[1])/2,cz=(mn[2]+mx[2])/2,sp=Math.max(mx[0]-mn[0],mx[1]-mn[1],mx[2]-mn[2])||1,sc=4.2/sp;"
+            + "for(var i=0;i<pos.length;i+=3){pos[i]=(pos[i]-cx)*sc;pos[i+1]=(pos[i+1]-cy)*sc+0.58;pos[i+2]=(pos[i+2]-cz)*sc;}"
+            + "var vb=glCtx.createBuffer();glCtx.bindBuffer(glCtx.ARRAY_BUFFER,vb);glCtx.bufferData(glCtx.ARRAY_BUFFER,new Float32Array(pos),glCtx.STATIC_DRAW);"
+            + "var nb=glCtx.createBuffer();glCtx.bindBuffer(glCtx.ARRAY_BUFFER,nb);glCtx.bufferData(glCtx.ARRAY_BUFFER,new Float32Array(norm),glCtx.STATIC_DRAW);"
+            + "glbParts=[{node:'Root',tx:0,ty:0,tz:0,col:[0.22,0.52,0.92,1],em:[0,0,0],blend:false,vb:vb,nb:nb,cnt:pos.length/3}];"
+            + "showMeshReady(pos.length/9|0);}"
+            + "function showMeshReady(tris){hasMesh=true;bMesh.style.display='inline-block';bMesh.textContent='3D Model';meshMode=true;gl.style.display='block';photoWrap.style.display='none';"
+            + "bMesh.className='on';badge.textContent='PASSAT B7 3D MODEL ('+tris+' TRIS)';}"
             + "function loadModelB64(ext,b64){var bin=atob(b64),u8=new Uint8Array(bin.length);for(var i=0;i<bin.length;i++)u8[i]=bin.charCodeAt(i);"
             + "if(ext==='stl')parseStl(u8);else if(ext==='obj')parseObj(new TextDecoder().decode(u8));else if(ext==='glb')parseGlb(u8);}"
             + "function pushTri(outP,outN,ax,ay,az,bx,by,bz,cx,cy,cz){outP.push(ax,ay,az,bx,by,bz,cx,cy,cz);"
@@ -177,14 +223,26 @@ public final class Car3DWebHelper {
             + "var idxs=[];for(var k=1;k<p.length;k++){var vi=parseInt(p[k].split('/')[0],10);idxs.push(vi>0?vi-1:vs.length+vi);}"
             + "for(var k=1;k<idxs.length-1;k++){var a=vs[idxs[0]],b=vs[idxs[k]],c=vs[idxs[k+1]];if(a&&b&&c)pushTri(pos,nrm,a[0],a[1],a[2],b[0],b[1],b[2],c[0],c[1],c[2]);}}}"
             + "setMesh(pos,nrm);}"
-            + "function parseGlb(u8){try{var dv=new DataView(u8.buffer),jl=dv.getUint32(12,true),js=JSON.parse(new TextDecoder().decode(u8.slice(20,20+jl)));"
-            + "var bOff=28+jl,bin=u8.buffer,bdv=new DataView(bin,bOff),pos=[],nrm=[];"
+            + "function parseGlb(u8){try{initGl();var dv=new DataView(u8.buffer),jl=dv.getUint32(12,true),js=JSON.parse(new TextDecoder().decode(u8.slice(20,20+jl)));"
+            + "var bOff=28+jl,bin=u8.buffer,bdv=new DataView(bin,bOff);glbParts=[];var totalTris=0;"
             + "function accData(ai){var ac=js.accessors[ai],bv=js.bufferViews[ac.bufferView],off=(bv.byteOffset||0)+(ac.byteOffset||0),cnt=ac.count;"
             + "var comp=ac.componentType,tp=ac.type,num=(tp==='VEC3'?3:(tp==='VEC2'?2:1)),stride=bv.byteStride||(num*(comp===5126?4:(comp===5125?4:2))),out=[];"
             + "for(var i=0;i<cnt;i++){var o=off+i*stride;for(var c=0;c<num;c++){if(comp===5126)out.push(bdv.getFloat32(o+c*4,true));else if(comp===5123)out.push(bdv.getUint16(o+c*2,true));else if(comp===5125)out.push(bdv.getUint32(o+c*4,true));}}return out;}"
-            + "(js.meshes||[]).forEach(function(m){(m.primitives||[]).forEach(function(pr){if(pr.attributes.POSITION===undefined)return;"
-            + "var vp=accData(pr.attributes.POSITION),idx=pr.indices!==undefined?accData(pr.indices):null;var cnt=idx?idx.length:vp.length/3;"
+            + "var nodes=js.nodes||[];if(!nodes.length&&js.meshes)nodes=js.meshes.map(function(_,i){return{name:'M'+i,mesh:i};});"
+            + "nodes.forEach(function(nd){if(nd.mesh===undefined)return;var m=js.meshes[nd.mesh];var tr=nd.translation||[0,0,0];"
+            + "(m.primitives||[]).forEach(function(pr){if(pr.attributes.POSITION===undefined)return;"
+            + "var vp=accData(pr.attributes.POSITION),vn=pr.attributes.NORMAL!==undefined?accData(pr.attributes.NORMAL):null,idx=pr.indices!==undefined?accData(pr.indices):null;"
+            + "var pos=[],nrm=[],cnt=idx?idx.length:vp.length/3;"
             + "for(var i=0;i+2<cnt;i+=3){var ia=idx?idx[i]:i,ib=idx?idx[i+1]:i+1,ic=idx?idx[i+2]:i+2;"
-            + "pushTri(pos,nrm,vp[ia*3],vp[ia*3+1],vp[ia*3+2],vp[ib*3],vp[ib*3+1],vp[ib*3+2],vp[ic*3],vp[ic*3+1],vp[ic*3+2]);}});});setMesh(pos,nrm);}catch(e){}}"
+            + "if(vn){pos.push(vp[ia*3],vp[ia*3+1],vp[ia*3+2],vp[ib*3],vp[ib*3+1],vp[ib*3+2],vp[ic*3],vp[ic*3+1],vp[ic*3+2]);"
+            + "nrm.push(vn[ia*3],vn[ia*3+1],vn[ia*3+2],vn[ib*3],vn[ib*3+1],vn[ib*3+2],vn[ic*3],vn[ic*3+1],vn[ic*3+2]);}"
+            + "else{pushTri(pos,nrm,vp[ia*3],vp[ia*3+1],vp[ia*3+2],vp[ib*3],vp[ib*3+1],vp[ib*3+2],vp[ic*3],vp[ic*3+1],vp[ic*3+2]);}}"
+            + "var mat=pr.material!==undefined&&js.materials?js.materials[pr.material]:null;"
+            + "var col=(mat&&mat.pbrMetallicRoughness&&mat.pbrMetallicRoughness.baseColorFactor)?mat.pbrMetallicRoughness.baseColorFactor:[0.18,0.22,0.30,1];"
+            + "var em=(mat&&mat.emissiveFactor)?mat.emissiveFactor:[0,0,0];var bl=mat&&mat.alphaMode==='BLEND';"
+            + "var vb=glCtx.createBuffer();glCtx.bindBuffer(glCtx.ARRAY_BUFFER,vb);glCtx.bufferData(glCtx.ARRAY_BUFFER,new Float32Array(pos),glCtx.STATIC_DRAW);"
+            + "var nb=glCtx.createBuffer();glCtx.bindBuffer(glCtx.ARRAY_BUFFER,nb);glCtx.bufferData(glCtx.ARRAY_BUFFER,new Float32Array(nrm),glCtx.STATIC_DRAW);"
+            + "totalTris+=(pos.length/9|0);glbParts.push({node:nd.name||'',tx:tr[0],ty:tr[1],tz:tr[2],col:col,em:em,blend:!!bl,vb:vb,nb:nb,cnt:pos.length/3});});});"
+            + "if(glbParts.length)showMeshReady(totalTris);}catch(e){}}"
             + "</script></body></html>";
 }
