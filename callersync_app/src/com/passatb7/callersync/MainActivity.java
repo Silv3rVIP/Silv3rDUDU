@@ -1939,7 +1939,8 @@ public class MainActivity extends Activity {
         }
         if (drivingCalendar != null) {
             JSONObject gar = lastGarageObj != null ? lastGarageObj : (cacheDb != null ? cacheDb.getCachedGarage() : null);
-            double calOdo = Math.max(latestOdometerKm, gar != null ? gar.optDouble("latestOdometerKm", 0.0) : 0.0);
+            double calOdo = Math.max(latestOdometerKm, gar != null
+                    ? Math.max(gar.optDouble("latestOdometerKm", 0.0), gar.optDouble("runningOdoKm", 0.0)) : 0.0);
             drivingCalendar.setData(
                     lastTripsArr,
                     gar != null ? gar.optJSONArray("refuels") : null,
@@ -2080,7 +2081,7 @@ public class MainActivity extends Activity {
                     JSONArray cExps = FirebaseCloudClient.listUserCollectionPaged(MainActivity.this, "expenses", 400);
                     JSONObject cTot = FirebaseCloudClient.getUserDoc(MainActivity.this, "summary/totals");
                     JSONObject cProf = FirebaseCloudClient.getUserDoc(MainActivity.this, "profile/vehicle");
-                    if ((cRefs != null && cRefs.length() > 0) || cTot != null) {
+                    if ((cRefs != null && cRefs.length() > 0) || (cExps != null && cExps.length() > 0) || cTot != null) {
                         try {
                             g = cTot != null ? cTot : new JSONObject();
                             if (cRefs != null) g.put("refuels", cRefs);
@@ -2124,7 +2125,19 @@ public class MainActivity extends Activity {
         double costKm = g.optDouble("totalCostPerKm", 0.0);
         double fTot = g.optDouble("totalFuelCost", 0.0);
         double sTot = g.optDouble("totalServiceCost", 0.0);
+        int expCnt = g.optInt("expenseCount", 0);
+        JSONArray expArr = g.optJSONArray("expenses");
+        if (expArr != null && expArr.length() > 0 && (expCnt <= 0 || sTot <= 0.0)) {
+            double sum = 0.0;
+            for (int i = 0; i < expArr.length(); i++) {
+                JSONObject e = expArr.optJSONObject(i);
+                if (e != null) sum += e.optDouble("cost", 0.0);
+            }
+            if (expCnt <= 0) expCnt = expArr.length();
+            if (sTot <= 0.0) sTot = sum;
+        }
         double odo = g.optDouble("latestOdometerKm", 0.0);
+        if (odo <= 0.0) odo = g.optDouble("runningOdoKm", 0.0);
         if (odo > 0) latestOdometerKm = odo;
         String nextTitle = g.optString("nextServiceTitle", "");
         double nextKm = g.optDouble("nextServiceKmLeft", -1.0);
@@ -2132,7 +2145,7 @@ public class MainActivity extends Activity {
         tvGarAvgL100.setText(avgL > 0 ? String.format(Locale.US, "%.2f L/100 (%.1f km/L)", avgL, 100.0 / avgL) : "-- L/100");
         tvGarCost100.setText(cost100 > 0 ? String.format(Locale.US, "%.2f %s/100 · %.2f/km", cost100, curSym, costKm) : ("-- " + curSym));
         tvGarFuelTot.setText(String.format(Locale.US, "%.2f %s (%.0fL)", fTot, curSym, g.optDouble("totalLiters", 0.0)));
-        tvGarSvcTot.setText(String.format(Locale.US, "%.2f %s (%d)", sTot, curSym, g.optInt("expenseCount", 0)));
+        tvGarSvcTot.setText(String.format(Locale.US, "%.2f %s (%d)", sTot, curSym, expCnt));
         tvGarOdo.setText(odo > 0 ? String.format(Locale.US, "%.0f km", odo) : "-- km");
         tvGarNextSvc.setText(!nextTitle.isEmpty()
                 ? (nextTitle + String.format(Locale.US, " (%.0f km)", nextKm)) : "Tap for Checklist");
@@ -2164,7 +2177,7 @@ public class MainActivity extends Activity {
         JSONArray refuels = g.optJSONArray("refuels");
         fuelChart.setRefuels(refuels);
         if (drivingCalendar != null) {
-            double calOdo = Math.max(latestOdometerKm, g.optDouble("latestOdometerKm", 0.0));
+            double calOdo = Math.max(latestOdometerKm, Math.max(g.optDouble("latestOdometerKm", 0.0), g.optDouble("runningOdoKm", 0.0)));
             drivingCalendar.setData(lastTripsArr, refuels, g.optJSONArray("expenses"), calOdo, curSym);
         }
 
@@ -2259,11 +2272,14 @@ public class MainActivity extends Activity {
             card.addView(t1);
 
             double due = item.optDouble("nextDueKm", 0.0);
+            double eOdo = item.optDouble("odometerKm", 0.0);
+            String eNotes = item.optString("notes", "").trim();
             TextView t2 = new TextView(this);
-            t2.setText(String.format(Locale.US, "%s · Odo %.0f km%s %s",
-                    dfDate.format(new Date(item.optLong("ts"))), item.optDouble("odometerKm"),
+            t2.setText(String.format(Locale.US, "%s%s%s%s",
+                    dfDate.format(new Date(item.optLong("ts"))),
+                    eOdo > 0 ? String.format(Locale.US, " · Odo %.0f km", eOdo) : "",
                     due > 0 ? String.format(Locale.US, " · Next due %.0f km", due) : "",
-                    item.optString("notes", "")));
+                    eNotes.isEmpty() ? "" : (" · " + eNotes)));
             t2.setTextColor(TEXT_MUTED);
             t2.setTextSize(12);
             card.addView(t2);

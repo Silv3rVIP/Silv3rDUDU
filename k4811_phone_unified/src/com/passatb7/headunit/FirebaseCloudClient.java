@@ -236,6 +236,10 @@ public final class FirebaseCloudClient {
                 JSONObject r = syncAllToCloudBlocking(svc, tripDb, t, true);
                 return "Cloud sync +" + r.optInt("uploaded", 0) + " docs";
             }
+            if ("RESTORE_ALL".equals(act)) {
+                JSONObject r = restoreAllFromCloudBlocking(svc, tripDb, t);
+                return "Cloud restore +" + r.optInt("restored", 0) + " docs";
+            }
             return "Unknown action: " + act;
         } catch (Throwable e) {
             return "Error: " + e.getMessage();
@@ -300,6 +304,21 @@ public final class FirebaseCloudClient {
                 sp.edit().putLong("max_trip_id", 0).putLong("max_refuel_id", 0).putLong("max_exp_id", 0)
                         .putLong("max_dtc_id", 0).putLong("max_dpf_id", 0).putLong("max_perf_id", 0)
                         .putLong("max_log_id", 0).apply();
+            }
+
+            if (tripDb.getGarageSummary(t).expenseCount == 0) {
+                JSONArray cloudExps = listAllRawDocs(tok, "users/" + uid + "/expenses", 400);
+                if (cloudExps != null && cloudExps.length() > 0) {
+                    tripDb.restoreFromCloudData(null, null, null, null, null, null, cloudExps,
+                            null, null, null, null, null, null, t);
+                    JSONArray importedExps = tripDb.listExpensesAfterIdJson(0L, 400);
+                    long maxImp = sp.getLong("max_exp_id", 0L);
+                    for (int i = 0; i < importedExps.length(); i++) {
+                        JSONObject ie = importedExps.optJSONObject(i);
+                        if (ie != null && ie.optLong("id") > maxImp) maxImp = ie.optLong("id");
+                    }
+                    sp.edit().putLong("max_exp_id", maxImp).apply();
+                }
             }
 
             if (patchRawDoc(tok, "users/" + uid + "/settings/car_config", tripDb.getCarSettingsJson(t))) uploaded++;
