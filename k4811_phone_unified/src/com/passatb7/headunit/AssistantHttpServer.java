@@ -181,7 +181,7 @@ public final class AssistantHttpServer {
                 return;
             }
             if ("/api/trips".equals(path)) {
-                send(os, 200, "application/json", tripDb.listTripsJson(400).toString());
+                send(os, 200, "application/json", tripDb.listTripsJson(5000).toString());
                 return;
             }
             if ("/api/trip".equals(path)) {

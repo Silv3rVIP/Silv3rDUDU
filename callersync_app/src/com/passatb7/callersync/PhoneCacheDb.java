@@ -268,7 +268,7 @@ public final class PhoneCacheDb extends SQLiteOpenHelper {
     public synchronized JSONArray getCachedTrips() {
         JSONArray arr = new JSONArray();
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT json FROM trips_cache ORDER BY start_ms DESC LIMIT 400", null)) {
+                "SELECT json FROM trips_cache ORDER BY start_ms DESC LIMIT 5000", null)) {
             while (c.moveToNext()) {
                 try { arr.put(new JSONObject(c.getString(0))); } catch (Throwable ignored) {}
             }

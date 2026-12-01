@@ -292,8 +292,8 @@ public final class CarTelemetry {
             return canInstantFuelL100;
         }
         // CAN instant L/100km while moving
-        if (canConnected && spd >= 5f && canInstantFuelL100 > 0.2f && canInstantFuelL100 < 50f) {
-            return (canInstantFuelL100 * spd) / 100f;
+        if (canConnected && spd >= 5f && canInstantFuelL100 > 0.2f && canInstantFuelL100 <= 45f) {
+            return Math.max(0.3f, Math.min(30.0f, (canInstantFuelL100 * spd) / 100f));
         }
         // OBD2 MAF sensor (supports both driving & idling with diesel lambda estimation)
         float density = isDiesel ? 835f : 745f;
@@ -306,22 +306,26 @@ public final class CarTelemetry {
                 afr = 14.7f;
             }
             float lph = (obdMafGs * 3600f * fuelCalFactor) / (afr * density);
-            if (lph >= 0.2f && lph < 55f) return lph;
+            if (spd < 3f) {
+                if (lph >= 0.25f && lph <= 3.5f) return lph;
+            } else if (lph >= 0.3f && lph <= 30.0f) {
+                return lph;
+            }
         }
         // Speed-density L/100km fallback while moving
         float instL100 = effectiveInstantFuelL100();
-        if (spd >= 5f && instL100 > 0.2f) {
-            return (instL100 * spd) / 100f;
+        if (spd >= 5f && instL100 > 0.2f && instL100 <= 45f) {
+            return Math.max(0.3f, Math.min(30.0f, (instL100 * spd) / 100f));
         }
-        // Realistic 2.0 TDI CFGC idle fuel rate map when MAF is absent
+        // Realistic 2.0 TDI CFGC idle fuel rate map when MAF is absent or clamped
         if (spd < 3f) {
             float baseLph = isDiesel ? (engineDisplacementL * 0.29f) : (engineDisplacementL * 0.42f);
             if (acOn) baseLph += 0.18f;
             if (cool > -40f && cool < 60f) baseLph += 0.16f;
             if (dpfRegenActive) baseLph += 0.38f;
-            return baseLph * fuelCalFactor;
+            return Math.max(0.25f, Math.min(3.5f, baseLph * fuelCalFactor));
         }
-        return (engineDisplacementL * 3.2f) * (Math.max(10f, spd) / 60f) * fuelCalFactor;
+        return Math.max(0.3f, Math.min(30.0f, (engineDisplacementL * 3.2f) * (Math.max(10f, spd) / 60f) * fuelCalFactor));
     }
 
     /** Highest reliable exhaust / DPF temperature reading in °C, or -999 if unavailable. */

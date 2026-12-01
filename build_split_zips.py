@@ -278,7 +278,8 @@ with open(os.path.join(fresh_dir, "module.prop"), "w", encoding="utf-8", newline
 
 fresh_cust_path = os.path.join(fresh_dir, "customize.sh")
 fresh_cust = open(fresh_cust_path, "r", encoding="utf-8").read()
-fresh_cust = fresh_cust.replace("SKIPUNZIP=0", "SKIPUNZIP=0\n" + INSTALL_HELPER_SH, 1)
+if "run_pm_timeout()" not in fresh_cust:
+    fresh_cust = fresh_cust.replace("SKIPUNZIP=0", "SKIPUNZIP=0\n" + INSTALL_HELPER_SH, 1)
 fresh_cust = fresh_cust.replace(
     'for apk in $MODPATH/apks/*.apk; do\n    [ -f "$apk" ] && pm install -r -d -g "$apk" >/dev/null 2>&1\ndone',
     'for apk in $MODPATH/apks/*.apk; do\n    install_apk_safe "$apk"\ndone',

@@ -79,6 +79,7 @@ public class MainActivity extends Activity {
     private TextView tvBtPill, tvStatusSub, tvDialInput, tvMatchHint, tvVoipDiag;
     private TextView tvCockpitLive, tvCockpitDsg, tvCockpitTrip, tvCockpitDiag;
     private TextView tvTripsText, tvLogsText;
+    private DrivingCalendarView drivingCalendar;
     private EditText etSearch;
     private ListView listView;
     private LinearLayout voipPanel;
@@ -828,12 +829,22 @@ public class MainActivity extends Activity {
         page.addView(top);
 
         ScrollView sv = new ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 10));
+
+        drivingCalendar = new DrivingCalendarView(this);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, -2);
+        clp.bottomMargin = UiKit.dp(this, 10);
+        body.addView(drivingCalendar, clp);
+
         tvTripsText = new TextView(this);
         tvTripsText.setTextColor(UiKit.TEXT_SECONDARY);
         tvTripsText.setTextSize(13);
         tvTripsText.setTypeface(Typeface.MONOSPACE);
-        tvTripsText.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 10));
-        sv.addView(tvTripsText);
+        body.addView(tvTripsText);
+
+        sv.addView(body);
         page.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
         return page;
     }
@@ -1279,7 +1290,11 @@ public class MainActivity extends Activity {
             sb.append(String.format(Locale.US, "NEXT SERVICE: %s (in %.0f km)\n", g.nextServiceTitle, g.nextServiceKmLeft));
         }
         sb.append("--------------------------------------------------------------------------------\n");
-        JSONArray arr = db.listTripsJson(200);
+        JSONArray arr = db.listTripsJson(5000);
+        if (drivingCalendar != null) {
+            JSONObject gar = db.getGarageJson(HeadunitMasterService.TELEMETRY);
+            drivingCalendar.setData(arr, gar != null ? gar.optJSONArray("refuels") : null);
+        }
         java.text.SimpleDateFormat ymFmt = new java.text.SimpleDateFormat("yyyy · MMMM", Locale.US);
         java.text.SimpleDateFormat dayFmt = new java.text.SimpleDateFormat("yyyy-MM-dd (EEE)", Locale.US);
         String curYm = "", curDay = "";
@@ -1297,15 +1312,20 @@ public class MainActivity extends Activity {
                 curDay = day;
                 sb.append("  -- ").append(day).append(" --\n");
             }
-            sb.append(String.format(Locale.US,
-                    "  #%d  %s  |  %.2f km (Odo %.0f->%.0f km %s)  |  %.2f L (Drv %dm/%.2fL · Idl %dm/%.2fL)  |  Score %d  |  %.1f L/100 %s\n",
-                    o.optLong("id"), logFmt.format(dt),
-                    o.optDouble("distanceKm"), o.optDouble("startOdoKm"), o.optDouble("endOdoKm"),
-                    o.optString("odoSource", ""),
-                    o.optDouble("fuelLiters"), o.optLong("driveSec") / 60L, o.optDouble("driveFuelL"),
-                    o.optLong("idleSec") / 60L, o.optDouble("idleFuelL"),
-                    o.optInt("drivingScore", 100), o.optDouble("avgFuel"),
-                    o.optBoolean("active") ? "[ACTIVE]" : ""));
+            boolean isImport = "Import".equalsIgnoreCase(o.optString("odoSource", ""));
+            if (isImport) {
+                sb.append(String.format(Locale.US, "  [Daily Import]  %.1f km\n", o.optDouble("distanceKm")));
+            } else {
+                sb.append(String.format(Locale.US,
+                        "  #%d  %s  |  %.2f km (Odo %.0f->%.0f km %s)  |  %.2f L (Drv %dm/%.2fL · Idl %dm/%.2fL)  |  Score %d  |  %.1f L/100 %s\n",
+                        o.optLong("id"), logFmt.format(dt),
+                        o.optDouble("distanceKm"), o.optDouble("startOdoKm"), o.optDouble("endOdoKm"),
+                        o.optString("odoSource", ""),
+                        o.optDouble("fuelLiters"), o.optLong("driveSec") / 60L, o.optDouble("driveFuelL"),
+                        o.optLong("idleSec") / 60L, o.optDouble("idleFuelL"),
+                        o.optInt("drivingScore", 100), o.optDouble("avgFuel"),
+                        o.optBoolean("active") ? "[ACTIVE]" : ""));
+            }
         }
         if (arr.length() == 0) sb.append("No trips logged yet. Drives start recording automatically offline.\n");
 

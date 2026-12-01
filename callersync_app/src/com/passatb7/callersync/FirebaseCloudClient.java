@@ -173,23 +173,35 @@ public final class FirebaseCloudClient {
     }
 
     public static JSONArray listUserCollection(Context ctx, String colName, int pageSize) {
+        return listUserCollectionPaged(ctx, colName, pageSize);
+    }
+
+    public static JSONArray listUserCollectionPaged(Context ctx, String colName, int maxItems) {
         JSONArray out = new JSONArray();
         String uid = getUid(ctx);
         String tok = ensureIdToken(ctx);
         if (TextUtils.isEmpty(uid) || TextUtils.isEmpty(tok)) return out;
         try {
-            String url = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID
-                    + "/databases/" + URLEncoder.encode(DATABASE_ID, "UTF-8") + "/documents/users/" + uid + "/" + colName
-                    + "?pageSize=" + pageSize;
-            JSONObject res = httpJson("GET", url, "Bearer " + tok, null, 8000);
-            JSONArray docs = res != null ? res.optJSONArray("documents") : null;
-            if (docs != null) {
-                for (int i = 0; i < docs.length(); i++) {
-                    JSONObject doc = docs.optJSONObject(i);
-                    if (doc == null) continue;
-                    JSONObject item = fromFirestoreFields(doc.optJSONObject("fields"));
-                    if (item != null) out.put(item);
+            String pageTok = "";
+            int pageSz = Math.max(1, Math.min(300, maxItems));
+            while (out.length() < maxItems) {
+                String url = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID
+                        + "/databases/" + URLEncoder.encode(DATABASE_ID, "UTF-8") + "/documents/users/" + uid + "/" + colName
+                        + "?pageSize=" + pageSz
+                        + (TextUtils.isEmpty(pageTok) ? "" : ("&pageToken=" + URLEncoder.encode(pageTok, "UTF-8")));
+                JSONObject res = httpJson("GET", url, "Bearer " + tok, null, 10000);
+                if (res == null || res.has("error")) break;
+                JSONArray docs = res.optJSONArray("documents");
+                if (docs != null) {
+                    for (int i = 0; i < docs.length() && out.length() < maxItems; i++) {
+                        JSONObject doc = docs.optJSONObject(i);
+                        if (doc == null) continue;
+                        JSONObject item = fromFirestoreFields(doc.optJSONObject("fields"));
+                        if (item != null) out.put(item);
+                    }
                 }
+                pageTok = res.optString("nextPageToken", "");
+                if (TextUtils.isEmpty(pageTok)) break;
             }
         } catch (Throwable ignored) {}
         return out;
@@ -251,10 +263,16 @@ public final class FirebaseCloudClient {
             JSONObject prof = db.getCachedVehicleProfile();
             if (prof != null) patchUserDoc(ctx, "profile/vehicle", prof);
             JSONArray trips = db.getCachedTrips();
-            for (int i = 0; i < Math.min(35, trips.length()); i++) {
+            int pushedTrips = 0;
+            for (int i = 0; i < trips.length() && pushedTrips < 35; i++) {
                 JSONObject t = trips.optJSONObject(i);
                 if (t == null) continue;
-                patchUserDoc(ctx, "trips/t_" + t.optLong("id", t.optLong("startMs")), t);
+                long tid = t.optLong("id", 0L);
+                if ("Import".equalsIgnoreCase(t.optString("odoSource", "")) || tid >= 20000000L || tid <= 0L) {
+                    continue;
+                }
+                patchUserDoc(ctx, "trips/t_" + tid, t);
+                pushedTrips++;
             }
             JSONObject gar = db.getCachedGarage();
             if (gar != null) {

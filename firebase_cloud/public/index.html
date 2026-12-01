@@ -401,7 +401,9 @@
           for (const x of arr) {
             const div = document.createElement('div'); div.className = 'item';
             if (mode === 'trips') {
-              div.textContent = `${new Date(x.startMs).toLocaleTimeString()} · ${(x.distanceKm||0).toFixed(2)} km · ${(x.fuelLiters||0).toFixed(2)} L · Max ${(x.maxSpeed||0).toFixed(0)} km/h · Score ${x.drivingScore||100}`;
+              div.textContent = x.odoSource === 'Import'
+                ? `📅 Daily Summary · ${(x.distanceKm||0).toFixed(1)} km [Imported]`
+                : `${new Date(x.startMs).toLocaleTimeString()} · ${(x.distanceKm||0).toFixed(2)} km · ${(x.fuelLiters||0).toFixed(2)} L · Max ${(x.maxSpeed||0).toFixed(0)} km/h · Score ${x.drivingScore||100}`;
             } else if (x._kind === 'refuel') {
               div.textContent = `⛽ ${(x.liters||0).toFixed(2)} L (${(x.totalCost||0).toFixed(2)} KM) @ ${(x.odometerKm||0).toFixed(0)} km · ${x.station||''}`;
             } else {
@@ -454,8 +456,12 @@
       }
       for (const t of dayTrips) {
         const div = document.createElement('div'); div.className = 'item';
-        const l100 = (t.distanceKm||0) > 0.1 && (t.fuelLiters||0) > 0 ? `${((t.fuelLiters / t.distanceKm) * 100).toFixed(2)} L/100` : '--';
-        div.textContent = `🚗 ${new Date(t.startMs).toLocaleTimeString()} · ${(t.distanceKm||0).toFixed(2)} km · ${(t.fuelLiters||0).toFixed(2)} L (${l100}) · Max ${(t.maxSpeed||0).toFixed(0)} km/h`;
+        if (t.odoSource === 'Import') {
+          div.textContent = `📅 Daily Summary · ${(t.distanceKm||0).toFixed(1)} km [Imported]`;
+        } else {
+          const l100 = (t.distanceKm||0) > 0.1 && (t.fuelLiters||0) > 0 ? `${((t.fuelLiters / t.distanceKm) * 100).toFixed(2)} L/100` : '--';
+          div.textContent = `🚗 ${new Date(t.startMs).toLocaleTimeString()} · ${(t.distanceKm||0).toFixed(2)} km · ${(t.fuelLiters||0).toFixed(2)} L (${l100}) · Max ${(t.maxSpeed||0).toFixed(0)} km/h`;
+        }
         nodes.push(div);
       }
       if (!dayTrips.length && !dayRefs.length) {
@@ -589,7 +595,10 @@
       const totTrips = Math.max(totData?.trackTrips || 0, liveDoc?.totalTrips || 0, tripsCache.length);
       const drvSec = Math.max(totData?.trackDriveSec || 0, liveDoc?.totalDriveSec || 0, sumDriveSec);
       const idlSec = Math.max(totData?.trackIdleSec || 0, liveDoc?.totalIdleSec || 0, sumIdleSec);
-      const sinceTs = totData?.trackFirstTs || (tripsCache.length ? tripsCache[tripsCache.length - 1].startMs : 0);
+      const earliestTripTs = tripsCache.length ? (tripsCache[tripsCache.length - 1].startMs || 0) : 0;
+      const sinceTs = (totData?.trackFirstTs > 0 && earliestTripTs > 0)
+        ? Math.min(totData.trackFirstTs, earliestTripTs)
+        : (totData?.trackFirstTs || earliestTripTs);
       $('kDistVal').textContent = `${totDist.toFixed(1)} km`;
       $('kDistBadge').textContent = `${totTrips} trips`;
       $('kDistSub').textContent = `${sinceTs ? 'Since ' + toIsoDateKey(sinceTs) + ' · ' : ''}Drive ${fmtDur(drvSec)} / Idle ${fmtDur(idlSec)}`;
@@ -724,7 +733,7 @@
       a.download = 'PassatB7_Routes.gpx';
       a.click();
     };
-    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'trip_routes'), limit(60)), (qs) => {
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'trip_routes'), limit(250)), (qs) => {
       allRoutes = qs.docs.map(d => d.data());
       renderHeatmap();
     }));
@@ -802,7 +811,7 @@
       renderProfAll();
     }));
 
-    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'trips'), orderBy('startMs', 'desc'), limit(400)), (qs) => {
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'trips'), orderBy('startMs', 'desc'), limit(5000)), (qs) => {
       tripsCache = qs.docs.map(d => d.data());
       renderGrouped($('tripsTree'), tripsCache, 'startMs', 'trips');
       renderTopOverview();
@@ -875,7 +884,10 @@
 
     unsubs.push(onSnapshot(collection(db, 'users', uid, 'service_items'), (qs) => {
       svcCache = qs.docs.map(d=>d.data());
-      $('svcBox').innerHTML = svcCache.length ? svcCache.map(s => `<div class='item'><b>${s.title}</b> · Every ${(s.intervalKm||0).toFixed(0)} km · Next due: ${(s.nextDueKm||0).toFixed(0)} km ${s.dueDate||''}</div>`).join('') : '<small style="color:var(--muted)">No service items synced yet.</small>';
+      $('svcBox').innerHTML = svcCache.length ? svcCache.map(s => {
+        const dueTxt = (s.nextDueKm || 0) > 0 ? `${s.nextDueKm.toFixed(0)} km` : 'Not set (tap Phone Assistant to set baseline)';
+        return `<div class='item'><b>${s.title}</b> · Every ${(s.intervalKm||0).toFixed(0)} km · Next due: ${dueTxt} ${s.dueDate||''}</div>`;
+      }).join('') : '<small style="color:var(--muted)">No service items synced yet.</small>';
       renderTopOverview();
     }));
 

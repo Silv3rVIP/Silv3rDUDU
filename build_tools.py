@@ -1,5 +1,6 @@
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import time
@@ -71,6 +72,82 @@ def run(cmd):
         print(err.strip())
     if r.returncode != 0:
         raise SystemExit(r.returncode)
+
+
+def strip_unnamed_method_params(data):
+    """Strip MethodParameters attributes (JDK 21 emits <no name> entries that crash R8 8.2 d8)."""
+    if len(data) < 10 or data[:4] != b"\xca\xfe\xba\xbe":
+        return data
+    pos = 8
+    cp_count = struct.unpack_from(">H", data, pos)[0]
+    pos += 2
+    cp = [None]
+    i = 1
+    while i < cp_count:
+        tag = data[pos]
+        pos += 1
+        if tag == 1:
+            ln = struct.unpack_from(">H", data, pos)[0]
+            pos += 2
+            s = data[pos : pos + ln].decode("utf-8", "replace")
+            pos += ln
+            cp.append((tag, s))
+        elif tag in (3, 4):
+            pos += 4
+            cp.append((tag, None))
+        elif tag in (5, 6):
+            pos += 8
+            cp.append((tag, None))
+            cp.append(None)
+            i += 1
+        elif tag in (7, 8, 16, 19, 20):
+            pos += 2
+            cp.append((tag, None))
+        elif tag in (9, 10, 11, 12, 17, 18):
+            pos += 4
+            cp.append((tag, None))
+        elif tag == 15:
+            pos += 3
+            cp.append((tag, None))
+        else:
+            return data
+        i += 1
+    pos += 6  # access_flags, this_class, super_class
+    if_cnt = struct.unpack_from(">H", data, pos)[0]
+    pos += 2 + if_cnt * 2
+    field_cnt = struct.unpack_from(">H", data, pos)[0]
+    pos += 2
+    for _ in range(field_cnt):
+        pos += 6
+        ac = struct.unpack_from(">H", data, pos)[0]
+        pos += 2
+        for _ in range(ac):
+            al = struct.unpack_from(">I", data, pos + 2)[0]
+            pos += 6 + al
+    mc = struct.unpack_from(">H", data, pos)[0]
+    pos += 2
+    out = bytearray(data[:pos])
+    changed = False
+    for _ in range(mc):
+        hdr = data[pos : pos + 6]
+        pos += 6
+        ac = struct.unpack_from(">H", data, pos)[0]
+        pos += 2
+        kept = []
+        for _ in range(ac):
+            ni = struct.unpack_from(">H", data, pos)[0]
+            al = struct.unpack_from(">I", data, pos + 2)[0]
+            chunk = data[pos : pos + 6 + al]
+            pos += 6 + al
+            if 0 < ni < len(cp) and cp[ni] and cp[ni][0] == 1 and cp[ni][1] == "MethodParameters":
+                changed = True
+                continue
+            kept.append(chunk)
+        out += hdr + struct.pack(">H", len(kept)) + b"".join(kept)
+    if not changed:
+        return data
+    out += data[pos:]
+    return bytes(out)
 
 
 def build_apk(proj_dir, out_apk, has_code=True):
@@ -149,7 +226,9 @@ def build_apk(proj_dir, out_apk, has_code=True):
                 for f in fs:
                     if f.endswith(".class"):
                         full = os.path.join(r, f)
-                        zc.write(full, os.path.relpath(full, classes_dir))
+                        arc = os.path.relpath(full, classes_dir).replace("\\", "/")
+                        with open(full, "rb") as cf:
+                            zc.writestr(arc, strip_unnamed_method_params(cf.read()))
         run([sdk_tool(BT, "d8", ".bat"), "--min-api", "26", "--lib", ANDROID_JAR, "--output", dex_dir, classes_jar])
         with zipfile.ZipFile(base_apk, "a") as z:
             z.write(os.path.join(dex_dir, "classes.dex"), "classes.dex")

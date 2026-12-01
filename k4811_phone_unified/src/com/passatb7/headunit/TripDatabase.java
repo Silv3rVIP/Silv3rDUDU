@@ -27,8 +27,9 @@ public final class TripDatabase extends SQLiteOpenHelper {
     }
 
     private static final String DB_NAME = "passatb7_trips.db";
-    private static final int DB_VER = 9;
+    private static final int DB_VER = 10;
     private static final String PARK_PREFS = "passatb7_parked_state";
+    private static final long MIN_SANE_EPOCH_MS = 1793500000000L; // ~2026-10-31 (guards pre-NTP boot RTC resets)
 
     public static final class ActiveTripSummary {
         public long tripId = -1L;
@@ -125,6 +126,11 @@ public final class TripDatabase extends SQLiteOpenHelper {
     private String activeOdoSource = "Est";
     private double runningOdoKm = 0.0;
     private String runningOdoSource = "Est";
+    private boolean activeStartedPreSync = false;
+    private float refuelBaselineL = -1f;
+    private long refuelStableSinceMs = 0L;
+    private float refuelCandidateL = -1f;
+    private long lastAutoRefuelMs = 0L;
 
     private String lastStoredDtcSnapshot = "";
     private String lastPendingDtcSnapshot = "";
@@ -521,6 +527,61 @@ public final class TripDatabase extends SQLiteOpenHelper {
             }
             }
             repairLegacyGpsJumps(db);
+            repairLegacyOutliersAndClock(db);
+        } catch (Throwable ignored) {}
+    }
+
+    /** Cleans v3.2.2 legacy 0km ghosts, fuel >45L/100 outliers, pre-NTP boot timestamps, and phantom DTCs. */
+    private void repairLegacyOutliersAndClock(SQLiteDatabase db) {
+        try {
+            if ("done".equals(getKv("migration_v12_clean", ""))) return;
+            int ghosts = 0, fixedFuel = 0, fixedClk = 0, purgedDtcs = 0;
+            try {
+                ghosts = db.delete("trips", "active=0 AND distance_km < 0.03 AND drive_sec < 15", null);
+            } catch (Throwable ignored) {}
+            try {
+                purgedDtcs = db.delete("dtc_history",
+                        "mil_on=0 AND code IN ('P0D1B','P0D6C','P0CF0','C0300','C0700','C0105','C010C','C0110','P0D1F','P0B9C','P0041','P0047','P0567','P13D0','P13D4','C2741')",
+                        null);
+            } catch (Throwable ignored) {}
+            try (Cursor c = db.rawQuery(
+                    "SELECT id, start_ms, end_ms, duration_sec, distance_km, fuel_l, avg_fuel, drive_sec, idle_sec FROM trips WHERE active=0",
+                    null)) {
+                while (c.moveToNext()) {
+                    long tid = c.getLong(0);
+                    long sm = c.getLong(1), em = c.getLong(2), dur = c.getLong(3);
+                    double dist = c.getDouble(4), fuelL = c.getDouble(5), avgF = c.getDouble(6);
+                    long drvS = c.getLong(7), idlS = c.getLong(8);
+                    ContentValues cv = new ContentValues();
+                    if (em > sm + 86_400_000L && dur > 0 && dur < 86_400L) {
+                        cv.put("start_ms", em - dur * 1000L);
+                        fixedClk++;
+                    }
+                    double maxPlausibleFuel = Math.max(2.0, dist * 0.45 + (idlS / 3600.0) * 1.5);
+                    if (avgF > 45.0 || fuelL > maxPlausibleFuel) {
+                        double estFuel = Math.min(maxPlausibleFuel, (dist * 0.075) + (idlS / 3600.0) * 0.8);
+                        double estAvg = dist >= 0.1 ? Math.min(45.0, (estFuel / dist) * 100.0) : 0.0;
+                        cv.put("fuel_l", estFuel);
+                        cv.put("drive_fuel_l", Math.max(0.0, estFuel - (idlS / 3600.0) * 0.8));
+                        cv.put("idle_fuel_l", Math.min(estFuel, (idlS / 3600.0) * 0.8));
+                        cv.put("avg_fuel", estAvg);
+                        fixedFuel++;
+                    }
+                    if (cv.size() > 0) {
+                        db.update("trips", cv, "id=?", new String[]{String.valueOf(tid)});
+                    }
+                }
+            }
+            if (ghosts > 0 || fixedFuel > 0 || fixedClk > 0) {
+                ctx.getSharedPreferences("passatb7_headunit_firebase", Context.MODE_PRIVATE).edit()
+                        .putLong("max_trip_id", 0L).apply();
+            }
+            putKv("migration_v12_clean", "done");
+            if (ghosts > 0 || fixedFuel > 0 || fixedClk > 0 || purgedDtcs > 0) {
+                logEvent("INFO", "SYS", String.format(java.util.Locale.US,
+                        "DB v12 cleanup: -%d ghost trips, %d fuel outliers fixed, %d clock-reset trips repaired, -%d phantom DTCs",
+                        ghosts, fixedFuel, fixedClk, purgedDtcs));
+            }
         } catch (Throwable ignored) {}
     }
 
@@ -654,9 +715,23 @@ public final class TripDatabase extends SQLiteOpenHelper {
         return runningOdoKm;
     }
 
+    private boolean isClockSane(long nowMs) {
+        long lastKnown = ctx.getSharedPreferences(PARK_PREFS, Context.MODE_PRIVATE).getLong("last_sane_wall_ms", 0L);
+        long floor = Math.max(MIN_SANE_EPOCH_MS, lastKnown - 7L * 86_400_000L);
+        if (nowMs >= floor) {
+            if (nowMs > lastKnown + 60_000L) {
+                ctx.getSharedPreferences(PARK_PREFS, Context.MODE_PRIVATE).edit()
+                        .putLong("last_sane_wall_ms", nowMs).apply();
+            }
+            return true;
+        }
+        return false;
+    }
+
     public synchronized void startNewTrip(CarTelemetry t) {
         if (activeTripId >= 0) finishActiveTrip(t);
         long now = System.currentTimeMillis();
+        activeStartedPreSync = !isClockSane(now);
         double startOdo = resolveLiveOdometer(t);
         if (startOdo <= 0.0) {
             GarageSummary g = getGarageSummary(t);
@@ -740,6 +815,16 @@ public final class TripDatabase extends SQLiteOpenHelper {
         flushActiveRow(t, false);
         persistRunningOdo();
         long endedId = activeTripId;
+        // Drop trivial 0.00 km driveway ignition-on ghost trips
+        if (activeDistanceKm < 0.05 && activeDriveMs < 15_000L && activeEndOdoKm <= activeStartOdoKm + 0.05) {
+            try {
+                SQLiteDatabase db = getWritableDatabase();
+                db.delete("points", "trip_id=?", new String[]{String.valueOf(endedId)});
+                db.delete("trips", "id=?", new String[]{String.valueOf(endedId)});
+            } catch (Throwable ignored) {}
+            activeTripId = -1L;
+            return;
+        }
         if (t != null && (t.lat != 0.0 || t.lon != 0.0)) {
             t.parkedValid = true;
             t.parkedLat = t.lat;
@@ -757,14 +842,52 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 endedId, activeDistanceKm, activeStartOdoKm, activeEndOdoKm, activeMaxSpeed));
     }
 
+    private void checkAutoRefuelDelta(CarTelemetry t, float spd, long now) {
+        if (t == null) return;
+        float tankL = t.calibratedTankLiters();
+        if (tankL < 0f || tankL > t.tankCapacityL + 2f) return;
+        if (spd >= 2.0f || t.effectiveRpm() > 0) {
+            refuelBaselineL = tankL;
+            refuelStableSinceMs = 0L;
+            refuelCandidateL = -1f;
+            return;
+        }
+        if (refuelBaselineL < 0f) {
+            refuelBaselineL = tankL;
+            return;
+        }
+        float delta = tankL - refuelBaselineL;
+        if (delta >= 6.0f && (now - lastAutoRefuelMs) > 300_000L) {
+            if (refuelCandidateL < 0f || Math.abs(tankL - refuelCandidateL) > 1.5f) {
+                refuelCandidateL = tankL;
+                refuelStableSinceMs = now;
+            } else if ((now - refuelStableSinceMs) >= 10_000L) {
+                double odo = Math.max(resolveLiveOdometer(t), runningOdoKm);
+                boolean fullTank = tankL >= (t.tankCapacityL * 0.90f);
+                double ppl = t.defaultFuelPrice > 0.2 ? t.defaultFuelPrice : 2.45;
+                addRefuelAt(now, odo, delta, ppl, delta * ppl, fullTank, "Diesel", "Auto-Detected",
+                        String.format(java.util.Locale.US, "Tank %.1fL -> %.1fL", refuelBaselineL, tankL));
+                lastAutoRefuelMs = now;
+                refuelBaselineL = tankL;
+                refuelStableSinceMs = 0L;
+                refuelCandidateL = -1f;
+            }
+        } else if (delta < 1.0f) {
+            refuelBaselineL = tankL;
+            refuelStableSinceMs = 0L;
+            refuelCandidateL = -1f;
+        }
+    }
+
     public synchronized void onTelemetrySample(CarTelemetry t, boolean hasNewGpsFix) {
         long now = System.currentTimeMillis();
         float spd = t.effectiveSpeedKmh();
+        checkAutoRefuelDelta(t, spd, now);
         boolean gpsMovedFar = hasNewGpsFix && hasLastGps && (t.lat != 0.0 || t.lon != 0.0)
                 && haversineMeters(lastGpsLat, lastGpsLon, t.lat, t.lon) >= 15.0;
 
         if (activeTripId < 0) {
-            if (spd >= 1.5f || t.effectiveRpm() > 300 || t.canAccOn == 1 || gpsMovedFar) {
+            if (spd >= 2.0f || t.effectiveRpm() > 350 || gpsMovedFar) {
                 startNewTrip(t);
             } else {
                 if (hasNewGpsFix && (t.lat != 0.0 || t.lon != 0.0)) {
@@ -774,6 +897,19 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 }
                 return;
             }
+        }
+        if (activeStartedPreSync && isClockSane(now) && now > activeStartMs + 86_400_000L) {
+            long correctedStart = now - activeDurationMs;
+            activeStartMs = correctedStart;
+            lastTickMs = now - 1000L;
+            lastMovedMs = now;
+            activeStartedPreSync = false;
+            try {
+                ContentValues cvClk = new ContentValues();
+                cvClk.put("start_ms", correctedStart);
+                getWritableDatabase().update("trips", cvClk, "id=?", new String[]{String.valueOf(activeTripId)});
+                logEvent("INFO", "CLOCK", "NTP synced mid-trip; corrected start_ms for trip #" + activeTripId);
+            } catch (Throwable ignored) {}
         }
         long dt = Math.max(0L, Math.min(10000L, now - lastTickMs));
         lastTickMs = now;
@@ -1137,9 +1273,12 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 ? (float) ((totalFuelL / activeDistanceKm) * 100.0)
                 : (fuelSamples > 0 ? (float) (fuelSum / fuelSamples)
                 : (t != null && t.canAvgFuelL100 > 0 ? t.canAvgFuelL100 : 0f));
-        if (avgFuel > 45f && activeDistanceKm < 0.3) {
-            avgFuel = fuelSamples > 0 ? (float) (fuelSum / fuelSamples) : 0f;
+        if (avgFuel > 45f) {
+            avgFuel = activeDistanceKm < 0.3 && fuelSamples > 0
+                    ? Math.min(45f, (float) (fuelSum / fuelSamples))
+                    : 45f;
         }
+        if (avgFuel < 0f) avgFuel = 0f;
         ContentValues cv = new ContentValues();
         cv.put("end_ms", now); cv.put("distance_km", activeDistanceKm);
         cv.put("max_speed", activeMaxSpeed); cv.put("avg_speed", avgSpd);
@@ -2358,6 +2497,17 @@ public final class TripDatabase extends SQLiteOpenHelper {
         return cur;
     }
 
+    public synchronized void syncObdVinIfEmpty(String vin) {
+        if (TextUtils.isEmpty(vin) || vin.trim().length() < 10) return;
+        try {
+            JSONObject cur = getVehicleProfileJson();
+            if (TextUtils.isEmpty(cur.optString("vin", "").trim())) {
+                cur.put("vin", vin.trim().toUpperCase(java.util.Locale.US));
+                saveVehicleProfileJson(cur);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     public synchronized JSONObject importHistoryJsonOrCsv(JSONObject payload) {
         JSONObject res = new JSONObject();
         int cnt = 0;
@@ -2826,7 +2976,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
                         + "max_rpm,max_coolant,min_volt,max_volt,avg_fuel,drive_fuel_l,idle_fuel_l,fuel_l,"
                         + "driving_score,hard_brakes,hard_accels,max_boost_kpa,tag,elev_gain,start_lat,start_lon,end_lat,end_lon,"
                         + "start_odo_km,end_odo_km,odo_source,active,COALESCE(peak_hp,0),COALESCE(peak_nm,0),COALESCE(cold_boosts,0) "
-                        + "FROM trips WHERE active=0 AND id > ? ORDER BY id ASC LIMIT ?",
+                        + "FROM trips WHERE active=0 AND id > ? AND (distance_km >= 0.05 OR drive_sec >= 15 OR end_odo_km > start_odo_km + 0.05) ORDER BY id ASC LIMIT ?",
                 new String[]{String.valueOf(afterId), String.valueOf(limit)})) {
             while (c.moveToNext()) {
                 JSONObject o = new JSONObject();
@@ -3109,7 +3259,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
                     if (!existsRow(db, "refuels", "ts=?", new String[]{String.valueOf(ts)})) {
                         ContentValues cv = new ContentValues();
                         cv.put("ts", ts); cv.put("odometer_km", r.optDouble("odometerKm"));
-                        cv.put("liters", r.optDouble("liters")); cv.put("price_per_liter", r.optDouble("pricePerL"));
+                        cv.put("liters", r.optDouble("liters")); cv.put("price_per_liter", r.optDouble("pricePerLiter", r.optDouble("pricePerL", 0.0)));
                         cv.put("total_cost", r.optDouble("totalCost")); cv.put("full_tank", r.optBoolean("fullTank") ? 1 : 0);
                         cv.put("fuel_type", r.optString("fuelType", "Diesel"));
                         cv.put("station", r.optString("station", "")); cv.put("notes", r.optString("notes", ""));
@@ -3485,8 +3635,18 @@ public final class TripDatabase extends SQLiteOpenHelper {
         try {
             String raw = getKv("car_docs", "");
             if (!TextUtils.isEmpty(raw)) o = new JSONObject(raw);
-            if (!o.has("regExpiry")) o.put("regExpiry", "2026-09-10");
-            if (!o.has("greenCardExpiry")) o.put("greenCardExpiry", "2026-09-10");
+            if (!o.has("regExpiry") || "2026-09-10".equals(o.optString("regExpiry"))) {
+                String pReg = getVehicleProfileJson().optString("regExpiryDate", "");
+                if (pReg.matches("\\d{2}\\.\\d{2}\\.\\d{4}")) {
+                    String[] pts = pReg.split("\\.");
+                    o.put("regExpiry", pts[2] + "-" + pts[1] + "-" + pts[0]);
+                } else if (!o.has("regExpiry")) {
+                    o.put("regExpiry", "2027-10-11");
+                }
+            }
+            if (!o.has("greenCardExpiry") || "2026-09-10".equals(o.optString("greenCardExpiry"))) {
+                o.put("greenCardExpiry", o.optString("regExpiry", "2027-10-11"));
+            }
             if (!o.has("vignetteExpiry")) o.put("vignetteExpiry", "");
             if (!o.has("vignetteCountry")) o.put("vignetteCountry", "HR / SI / AT");
             if (!o.has("serviceBookNotes")) o.put("serviceBookNotes", "BiH Potvrda o registraciji + Green Card");
@@ -3935,8 +4095,8 @@ public final class TripDatabase extends SQLiteOpenHelper {
         double sumKm = 0.0, sumL = 0.0, sumCost = 0.0;
         try {
             String sql = TextUtils.isEmpty(filterTag)
-                    ? "SELECT id,start_ms,COALESCE(tag,''),distance_km,start_odo_km,end_odo_km,fuel_l,avg_fuel,avg_speed FROM trips WHERE active=0 ORDER BY start_ms DESC LIMIT 400"
-                    : "SELECT id,start_ms,COALESCE(tag,''),distance_km,start_odo_km,end_odo_km,fuel_l,avg_fuel,avg_speed FROM trips WHERE active=0 AND LOWER(COALESCE(tag,''))=LOWER(?) ORDER BY start_ms DESC LIMIT 400";
+                    ? "SELECT id,start_ms,COALESCE(tag,''),distance_km,start_odo_km,end_odo_km,fuel_l,avg_fuel,avg_speed FROM trips WHERE active=0 ORDER BY start_ms DESC LIMIT 5000"
+                    : "SELECT id,start_ms,COALESCE(tag,''),distance_km,start_odo_km,end_odo_km,fuel_l,avg_fuel,avg_speed FROM trips WHERE active=0 AND LOWER(COALESCE(tag,''))=LOWER(?) ORDER BY start_ms DESC LIMIT 5000";
             String[] args = TextUtils.isEmpty(filterTag) ? null : new String[]{filterTag.trim()};
             try (Cursor c = getReadableDatabase().rawQuery(sql, args)) {
                 while (c.moveToNext()) {

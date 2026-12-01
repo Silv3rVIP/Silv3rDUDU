@@ -1,5 +1,7 @@
 # Passat B7 Telemetry, Trip & Fuel Logger
 
+> **Note (Legacy Prototype)**: This standalone module was superseded by the unified v3.2.x suite in [`k4811_phone_unified/`](../k4811_phone_unified) (Headunit `com.nwd.android.phone`), [`callersync_app/`](../callersync_app) (Phone Assistant `com.passatb7.callersync`), and [`firebase_cloud/`](../firebase_cloud).
+
 A high-performance, OEM-styled Android telemetry dashboard and drive logger tailored specifically for the **Volkswagen Passat B7 (PQ46 platform)**.
 
 Built to run with **Android Platform UID 1000 (`android.uid.system`)** on UIS8581A / Android 10 headunits, directly communicating with the Raise CANbus framework (`com.nwd.can.setting`).

@@ -337,7 +337,7 @@ public final class ObdMonitor {
                     int idx = rxAccum.indexOf(">");
                     if (idx >= 0) {
                         String resp = rxAccum.substring(0, idx);
-                        rxAccum.setLength(0);
+                        rxAccum.delete(0, idx + 1);
                         rxQueue.offer(resp);
                     }
                 }
@@ -513,8 +513,20 @@ public final class ObdMonitor {
             if (pendingDtcScan || telemetry.obdDtcCount != prevDtcCount || (cycle % 60 == 5)) {
                 pendingDtcScan = false;
                 prevDtcCount = telemetry.obdDtcCount;
-                telemetry.obdDtcStored = parseDtcResponse(io.exchange("03"), "43");
-                telemetry.obdDtcPending = parseDtcResponse(io.exchange("07"), "47");
+                String stored1 = parseDtcResponse(io.exchange("03"), "43");
+                if (!stored1.isEmpty() && !telemetry.obdMilOn && telemetry.obdDtcCount == 0) {
+                    Thread.sleep(150L);
+                    String stored2 = parseDtcResponse(io.exchange("03"), "43");
+                    stored1 = stored2.equals(stored1) ? stored1 : "";
+                }
+                String pend1 = parseDtcResponse(io.exchange("07"), "47");
+                if (!pend1.isEmpty() && !telemetry.obdMilOn && telemetry.obdDtcCount == 0) {
+                    Thread.sleep(150L);
+                    String pend2 = parseDtcResponse(io.exchange("07"), "47");
+                    pend1 = pend2.equals(pend1) ? pend1 : "";
+                }
+                telemetry.obdDtcStored = stored1;
+                telemetry.obdDtcPending = pend1;
                 telemetry.obdDtcPermanent = parseDtcResponse(io.exchange("0A"), "4A");
                 if (!telemetry.obdDtcStored.isEmpty() || !telemetry.obdDtcPending.isEmpty() || telemetry.obdMilOn) {
                     queryFreezeFrame(io);
@@ -676,6 +688,8 @@ public final class ObdMonitor {
                     char ch = prefix[(b0 >> 6) & 0x03];
                     int d1 = (b0 >> 4) & 0x03;
                     int d2 = b0 & 0x0F;
+                    // Reject SAE hybrid/EV reserved P0Cxx-P0Fxx false positives from stale 010C RPM frames
+                    if (ch == 'P' && d1 == 0 && d2 >= 0x0C) continue;
                     codes.add("" + ch + d1 + Integer.toHexString(d2).toUpperCase() + pair.substring(2, 4));
                 } catch (Throwable ignored) {}
             }

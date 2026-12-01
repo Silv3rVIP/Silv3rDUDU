@@ -309,11 +309,12 @@ public final class FirebaseCloudClient {
             if (patchRawDoc(tok, "users/" + uid + "/summary/totals", tripDb.getCloudTotalsJson(t))) uploaded++;
 
             long mTrip = sp.getLong("max_trip_id", 0L);
-            JSONArray trips = tripDb.listTripsAfterIdJson(mTrip, fullScan ? 400 : 50);
+            JSONArray trips = tripDb.listTripsAfterIdJson(mTrip, fullScan ? 5000 : 50);
             for (int i = 0; i < trips.length(); i++) {
                 JSONObject o = trips.optJSONObject(i);
                 if (o == null) continue;
                 long id = o.optLong("id");
+                if ("Import".equalsIgnoreCase(o.optString("odoSource", "")) || id >= 20000000L) continue;
                 if (patchRawDoc(tok, "users/" + uid + "/trips/t_" + id, o)) {
                     uploaded++;
                     if (id > mTrip) mTrip = id;
@@ -445,7 +446,7 @@ public final class FirebaseCloudClient {
             if (tires != null && tires.length() > 0) tripDb.saveTiresJson(tires, t);
             if (docs != null && docs.length() > 0) tripDb.saveDocsJson(docs);
             JSONObject totals = getRawDoc(tok, "users/" + uid + "/summary/totals");
-            JSONArray trips = listAllRawDocs(tok, "users/" + uid + "/trips", 400);
+            JSONArray trips = listAllRawDocs(tok, "users/" + uid + "/trips", 5000);
             JSONArray routes = listAllRawDocs(tok, "users/" + uid + "/trip_routes", 400);
             JSONArray refuels = listAllRawDocs(tok, "users/" + uid + "/refuels", 400);
             JSONArray expenses = listAllRawDocs(tok, "users/" + uid + "/expenses", 400);
@@ -484,7 +485,7 @@ public final class FirebaseCloudClient {
             while (out.length() < limit) {
                 String url = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID
                         + "/databases/" + URLEncoder.encode(DATABASE_ID, "UTF-8") + "/documents/" + colPath
-                        + "?pageSize=100" + (TextUtils.isEmpty(pageTok) ? "" : ("&pageToken=" + URLEncoder.encode(pageTok, "UTF-8")));
+                        + "?pageSize=300" + (TextUtils.isEmpty(pageTok) ? "" : ("&pageToken=" + URLEncoder.encode(pageTok, "UTF-8")));
                 JSONObject res = httpJson("GET", url, "Bearer " + tok, null, 10000);
                 if (res == null || res.has("error")) break;
                 JSONArray docs = res.optJSONArray("documents");

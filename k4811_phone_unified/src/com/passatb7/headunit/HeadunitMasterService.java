@@ -470,6 +470,9 @@ public class HeadunitMasterService extends Service implements LocationListener {
             if (tripDb != null) {
                 tripDb.onTelemetrySample(TELEMETRY, gpsSeenThisTick);
                 tripDb.checkDiagnosticsChange(TELEMETRY);
+                if (!TextUtils.isEmpty(TELEMETRY.obdVin)) {
+                    tripDb.syncObdVinIfEmpty(TELEMETRY.obdVin);
+                }
             }
             if (hudOverlay != null) hudOverlay.update(TELEMETRY);
             if (curbOverlay != null) curbOverlay.update(TELEMETRY);

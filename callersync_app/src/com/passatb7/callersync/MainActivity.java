@@ -106,6 +106,7 @@ public class MainActivity extends Activity {
     // Map & Trips
     private WebView mapWeb;
     private TextView tvMapCoords, tvReplayHud, tvTripsHeader;
+    private DrivingCalendarView drivingCalendar;
     private LinearLayout tripsContainer, replayBar;
     private boolean otaCheckedThisRun = false;
     private Button btnPlayPause, btnPlaySpeed;
@@ -775,10 +776,30 @@ public class MainActivity extends Activity {
 
         ScrollView listScroll = new ScrollView(this);
         listScroll.setFillViewport(true);
+        LinearLayout listBody = new LinearLayout(this);
+        listBody.setOrientation(LinearLayout.VERTICAL);
+        listBody.setPadding(dp(12), dp(8), dp(12), dp(14));
+
+        drivingCalendar = new DrivingCalendarView(this);
+        drivingCalendar.setOnTripClickListener(new DrivingCalendarView.OnTripClickListener() {
+            @Override public void onTripClick(JSONObject trip) {
+                if (trip == null) return;
+                if ("Import".equalsIgnoreCase(trip.optString("odoSource", ""))) {
+                    Toast.makeText(MainActivity.this,
+                            String.format(Locale.US, "Imported daily summary: %.1f km", trip.optDouble("distanceKm", 0.0)),
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                loadTripRouteAsync(trip.optLong("id"));
+            }
+        });
+        listBody.addView(drivingCalendar, cardLp(dp(10)));
+
         tripsContainer = new LinearLayout(this);
         tripsContainer.setOrientation(LinearLayout.VERTICAL);
-        tripsContainer.setPadding(dp(12), dp(8), dp(12), dp(14));
-        listScroll.addView(tripsContainer, new FrameLayout.LayoutParams(-1, -2));
+        listBody.addView(tripsContainer, new LinearLayout.LayoutParams(-1, -2));
+
+        listScroll.addView(listBody, new FrameLayout.LayoutParams(-1, -2));
         col.addView(listScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
         return col;
     }
@@ -1890,10 +1911,19 @@ public class MainActivity extends Activity {
         final String host = AssistantApiClient.getEffectiveHost(this);
         new Thread(new Runnable() {
             @Override public void run() {
-                final JSONArray arr = AssistantApiClient.fetchTrips(MainActivity.this, host);
-                if (arr != null) {
+                JSONArray arr = AssistantApiClient.fetchTrips(MainActivity.this, host);
+                if (arr != null && arr.length() > 0) {
                     cacheDb.cacheTripsList(arr);
-                    handler.post(new Runnable() { @Override public void run() { renderTrips(arr); } });
+                }
+                if (FirebaseCloudClient.isSignedIn(MainActivity.this)) {
+                    JSONArray cloudTrips = FirebaseCloudClient.listUserCollectionPaged(MainActivity.this, "trips", 5000);
+                    if (cloudTrips != null && cloudTrips.length() > 0) {
+                        cacheDb.cacheTripsList(cloudTrips);
+                    }
+                }
+                final JSONArray merged = cacheDb.getCachedTrips();
+                if (merged.length() > 0) {
+                    handler.post(new Runnable() { @Override public void run() { renderTrips(merged); } });
                 }
             }
         }).start();
@@ -1903,6 +1933,9 @@ public class MainActivity extends Activity {
         lastTripsArr = arr != null ? arr : new JSONArray();
         if (tvTripsHeader != null) {
             tvTripsHeader.setText("TRIPS LOG (" + lastTripsArr.length() + ")");
+        }
+        if (drivingCalendar != null) {
+            drivingCalendar.setData(lastTripsArr, lastGarageObj != null ? lastGarageObj.optJSONArray("refuels") : null);
         }
         tripsContainer.removeAllViews();
         if (lastTripsArr.length() == 0) {
@@ -1927,44 +1960,57 @@ public class MainActivity extends Activity {
         card.setPadding(dp(12), dp(10), dp(12), dp(10));
         TextView t1 = new TextView(this);
         String tag = o.optString("tag", "");
-        t1.setText(dfShort.format(new Date(o.optLong("startMs")))
+        boolean isImport = "Import".equalsIgnoreCase(o.optString("odoSource", ""));
+        t1.setText((isImport ? dfDate.format(new Date(o.optLong("startMs"))) : dfShort.format(new Date(o.optLong("startMs"))))
                 + (o.optBoolean("active") ? " (LIVE)" : "")
                 + String.format(Locale.US, " · %.2f km", o.optDouble("distanceKm", 0.0))
-                + (tag.isEmpty() ? "" : ("  [" + tag + "]")));
+                + (isImport ? "  [Daily Import]" : (tag.isEmpty() ? "" : ("  [" + tag + "]"))));
         t1.setTextColor(o.optBoolean("active") ? ACCENT_CYAN : Color.WHITE);
         t1.setTextSize(14);
         t1.setTypeface(Typeface.DEFAULT_BOLD);
         card.addView(t1);
 
         TextView t2 = new TextView(this);
-        double sOdo = o.optDouble("startOdoKm", 0.0);
-        double eOdo = o.optDouble("endOdoKm", 0.0);
-        double fl = o.optDouble("fuelLiters", 0.0);
-        double dl = o.optDouble("driveFuelL", fl);
-        double il = o.optDouble("idleFuelL", 0.0);
-        double elevM = o.optDouble("elevGainM", 0.0);
-        long ds = o.optLong("driveSec", o.optLong("durationSec", 0L));
-        long is = o.optLong("idleSec", 0L);
-        int score = o.optInt("drivingScore", 100);
-        String grade = score >= 95 ? "A+" : (score >= 88 ? "A" : (score >= 78 ? "B" : (score >= 65 ? "C" : "D")));
-        double pHp = o.optDouble("peakHp", 0.0);
-        double pNm = o.optDouble("peakNm", 0.0);
-        String dynoTxt = pHp >= 25.0 ? String.format(Locale.US, " · Peak %.0fHP/%.0fNm", pHp, pNm) : "";
-        String odoTxt = (sOdo > 0 || eOdo > 0)
-                ? String.format(Locale.US, "\nOdo: %.0f -> %.0f km (%s) · Elev +%.0fm · Eco %s (%d/100)%s",
-                sOdo, eOdo, o.optString("odoSource", "Est"), elevM, grade, score, dynoTxt)
-                : String.format(Locale.US, " · Elev +%.0fm · Eco %s (%d/100)%s", elevM, grade, score, dynoTxt);
-        t2.setText(String.format(Locale.US,
-                "Fuel: %.2f L (%.2f %s · Drv %.2fL + Idl %.2fL · %.1f L/100) · Drv %s / Idl %s · Max %.0f km/h%s",
-                fl, fl * curFuelPrice, curSym, dl, il, o.optDouble("avgFuel", 0.0),
-                formatDuration(ds), formatDuration(is),
-                o.optDouble("maxSpeed", 0.0), odoTxt));
+        if (isImport) {
+            t2.setText("Historical daily mileage summary (Firestore Cloud)");
+        } else {
+            double sOdo = o.optDouble("startOdoKm", 0.0);
+            double eOdo = o.optDouble("endOdoKm", 0.0);
+            double fl = o.optDouble("fuelLiters", 0.0);
+            double dl = o.optDouble("driveFuelL", fl);
+            double il = o.optDouble("idleFuelL", 0.0);
+            double elevM = o.optDouble("elevGainM", 0.0);
+            long ds = o.optLong("driveSec", o.optLong("durationSec", 0L));
+            long is = o.optLong("idleSec", 0L);
+            int score = o.optInt("drivingScore", 100);
+            String grade = score >= 95 ? "A+" : (score >= 88 ? "A" : (score >= 78 ? "B" : (score >= 65 ? "C" : "D")));
+            double pHp = o.optDouble("peakHp", 0.0);
+            double pNm = o.optDouble("peakNm", 0.0);
+            String dynoTxt = pHp >= 25.0 ? String.format(Locale.US, " · Peak %.0fHP/%.0fNm", pHp, pNm) : "";
+            String odoTxt = (sOdo > 0 || eOdo > 0)
+                    ? String.format(Locale.US, "\nOdo: %.0f -> %.0f km (%s) · Elev +%.0fm · Eco %s (%d/100)%s",
+                    sOdo, eOdo, o.optString("odoSource", "Est"), elevM, grade, score, dynoTxt)
+                    : String.format(Locale.US, " · Elev +%.0fm · Eco %s (%d/100)%s", elevM, grade, score, dynoTxt);
+            t2.setText(String.format(Locale.US,
+                    "Fuel: %.2f L (%.2f %s · Drv %.2fL + Idl %.2fL · %.1f L/100) · Drv %s / Idl %s · Max %.0f km/h%s",
+                    fl, fl * curFuelPrice, curSym, dl, il, o.optDouble("avgFuel", 0.0),
+                    formatDuration(ds), formatDuration(is),
+                    o.optDouble("maxSpeed", 0.0), odoTxt));
+        }
         t2.setTextColor(TEXT_MUTED);
         t2.setTextSize(12);
         card.addView(t2);
 
         card.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { loadTripRouteAsync(id); }
+            @Override public void onClick(View v) {
+                if ("Import".equalsIgnoreCase(o.optString("odoSource", ""))) {
+                    Toast.makeText(MainActivity.this,
+                            String.format(Locale.US, "Imported daily summary: %.1f km", o.optDouble("distanceKm", 0.0)),
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                loadTripRouteAsync(id);
+            }
         });
         final String curTag = tag;
         card.setOnLongClickListener(new View.OnLongClickListener() {
@@ -2018,7 +2064,22 @@ public class MainActivity extends Activity {
         final String host = AssistantApiClient.getEffectiveHost(this);
         new Thread(new Runnable() {
             @Override public void run() {
-                final JSONObject g = AssistantApiClient.fetchGarage(MainActivity.this, host);
+                JSONObject g = AssistantApiClient.fetchGarage(MainActivity.this, host);
+                if (g == null && FirebaseCloudClient.isSignedIn(MainActivity.this)) {
+                    JSONArray cRefs = FirebaseCloudClient.listUserCollectionPaged(MainActivity.this, "refuels", 400);
+                    JSONArray cExps = FirebaseCloudClient.listUserCollectionPaged(MainActivity.this, "expenses", 400);
+                    JSONObject cTot = FirebaseCloudClient.getUserDoc(MainActivity.this, "summary/totals");
+                    JSONObject cProf = FirebaseCloudClient.getUserDoc(MainActivity.this, "profile/vehicle");
+                    if ((cRefs != null && cRefs.length() > 0) || cTot != null) {
+                        try {
+                            g = cTot != null ? cTot : new JSONObject();
+                            if (cRefs != null) g.put("refuels", cRefs);
+                            if (cExps != null) g.put("expenses", cExps);
+                            if (cProf != null) g.put("vehicleProfile", cProf);
+                        } catch (Throwable ignored) {}
+                    }
+                }
+                final JSONObject fg = g;
                 JSONObject tr = AssistantApiClient.fetchTires(MainActivity.this, host);
                 if (tr == null && FirebaseCloudClient.isSignedIn(MainActivity.this)) tr = FirebaseCloudClient.getUserDoc(MainActivity.this, "profile/tires");
                 JSONObject dc = AssistantApiClient.fetchDocs(MainActivity.this, host);
@@ -2027,9 +2088,9 @@ public class MainActivity extends Activity {
                 final JSONObject fd = dc;
                 handler.post(new Runnable() {
                     @Override public void run() {
-                        if (g != null) {
-                            cacheDb.cacheGarage(g);
-                            renderGarage(g);
+                        if (fg != null) {
+                            cacheDb.cacheGarage(fg);
+                            renderGarage(fg);
                         }
                         if (ft != null || fd != null) renderTiresAndDocsCard(ft, fd);
                     }
@@ -2092,6 +2153,9 @@ public class MainActivity extends Activity {
 
         JSONArray refuels = g.optJSONArray("refuels");
         fuelChart.setRefuels(refuels);
+        if (drivingCalendar != null) {
+            drivingCalendar.setData(lastTripsArr, refuels);
+        }
 
         List<JSONObject> combined = combineGarageItems(g);
         if (combined.isEmpty()) {
@@ -2382,6 +2446,36 @@ public class MainActivity extends Activity {
                 JSONObject res = AssistantApiClient.postJson(MainActivity.this, host, path, payload);
                 final boolean synced = res != null && res.optBoolean("ok", false);
                 if (!synced) cacheDb.enqueueOp(path, payload);
+                if (FirebaseCloudClient.isSignedIn(MainActivity.this)) {
+                    try {
+                        long nowTs = System.currentTimeMillis();
+                        if ("/api/refuel/add".equals(path) && payload != null) {
+                            JSONObject r = new JSONObject(payload.toString());
+                            if (!r.has("ts")) r.put("ts", nowTs);
+                            r.put("updatedMs", nowTs);
+                            FirebaseCloudClient.patchUserDoc(MainActivity.this, "refuels/r_" + r.optLong("ts", nowTs), r);
+                        } else if ("/api/expense/add".equals(path) && payload != null) {
+                            JSONObject ex = new JSONObject(payload.toString());
+                            if (!ex.has("ts")) ex.put("ts", nowTs);
+                            ex.put("updatedMs", nowTs);
+                            FirebaseCloudClient.patchUserDoc(MainActivity.this, "expenses/e_" + ex.optLong("ts", nowTs), ex);
+                        } else if ("/api/service/update".equals(path) && payload != null) {
+                            long sid = payload.optLong("id", 0L);
+                            double odoKm = payload.optDouble("odoKm", 0.0);
+                            double iv = payload.optDouble("intervalKm", 0.0);
+                            double nextDue = (odoKm > 0 && iv > 0) ? (odoKm + iv) : 0.0;
+                            JSONObject sDoc = new JSONObject();
+                            sDoc.put("id", sid);
+                            sDoc.put("title", payload.optString("title"));
+                            sDoc.put("intervalKm", iv);
+                            sDoc.put("lastOdoKm", odoKm);
+                            sDoc.put("nextDueKm", nextDue);
+                            sDoc.put("dueDate", payload.optString("dueDate", ""));
+                            sDoc.put("updatedMs", nowTs);
+                            if (sid > 0) FirebaseCloudClient.patchUserDoc(MainActivity.this, "service_items/s_" + sid, sDoc);
+                        }
+                    } catch (Throwable ignored) {}
+                }
                 handler.post(new Runnable() {
                     @Override public void run() {
                         Toast.makeText(MainActivity.this,
@@ -3008,7 +3102,18 @@ public class MainActivity extends Activity {
         final String host = AssistantApiClient.getEffectiveHost(this);
         new Thread(new Runnable() {
             @Override public void run() {
-                final JSONObject res = AssistantApiClient.fetchServiceChecklist(MainActivity.this, host);
+                JSONObject tmpRes = AssistantApiClient.fetchServiceChecklist(MainActivity.this, host);
+                if (tmpRes == null && FirebaseCloudClient.isSignedIn(MainActivity.this)) {
+                    JSONArray cItems = FirebaseCloudClient.listUserCollectionPaged(MainActivity.this, "service_items", 50);
+                    if (cItems != null && cItems.length() > 0) {
+                        try {
+                            tmpRes = new JSONObject();
+                            tmpRes.put("odometerKm", latestOdometerKm);
+                            tmpRes.put("items", cItems);
+                        } catch (Throwable ignored) {}
+                    }
+                }
+                final JSONObject res = tmpRes;
                 handler.post(new Runnable() {
                     @Override public void run() {
                         final JSONArray items = res != null ? res.optJSONArray("items") : null;
@@ -4151,9 +4256,14 @@ public class MainActivity extends Activity {
                         AssistantApiClient.postJson(MainActivity.this, host, "/api/firebase/auth", pair);
                     } catch (Throwable ignored) {}
                     FirebaseCloudClient.syncGarageAndTripsToCloud(MainActivity.this, cacheDb);
+                    JSONArray cloudTrips = FirebaseCloudClient.listUserCollectionPaged(MainActivity.this, "trips", 5000);
+                    if (cloudTrips != null && cloudTrips.length() > 0) {
+                        cacheDb.cacheTripsList(cloudTrips);
+                    }
                 }
                 handler.post(new Runnable() {
                     @Override public void run() {
+                        renderTrips(cacheDb.getCachedTrips());
                         refreshSyncStatus();
                         String msg = (res != null && res.optBoolean("ok", false))
                                 ? "Cloud Connected! (" + res.optString("email") + ")"
@@ -4423,11 +4533,11 @@ public class MainActivity extends Activity {
         box.setPadding(dp(18), dp(10), dp(18), dp(6));
         final EditText etReg = new EditText(this);
         etReg.setHint("Registration Expiry (YYYY-MM-DD)");
-        etReg.setText(lastDocsObj.optString("regExpiry", "2026-09-10"));
+        etReg.setText(lastDocsObj.optString("regExpiry", "2027-10-11"));
         box.addView(etReg);
         final EditText etGc = new EditText(this);
         etGc.setHint("Green Card Expiry (YYYY-MM-DD)");
-        etGc.setText(lastDocsObj.optString("greenCardExpiry", "2026-09-10"));
+        etGc.setText(lastDocsObj.optString("greenCardExpiry", "2027-10-11"));
         box.addView(etGc);
         final EditText etVig = new EditText(this);
         etVig.setHint("Vignette Expiry (YYYY-MM-DD)");
