@@ -107,6 +107,8 @@ public class HeadunitMasterService extends Service implements LocationListener {
     private volatile String voipNumber = "";
     private volatile long voipTs = 0L;
     private volatile String lastVoipDebug = "BT SPP & UDP :48110 active";
+    private volatile String lastVoipLogMsg = "";
+    private volatile long lastVoipLogMs = 0L;
 
     private int lastCompassSector = -1;
     private boolean gpsSeenThisTick = false;
@@ -902,7 +904,11 @@ public class HeadunitMasterService extends Service implements LocationListener {
         voipNumber = number == null ? "" : number.trim();
         voipTs = now;
         lastVoipDebug = "Received " + voipApp + ": " + (TextUtils.isEmpty(voipCaller) ? voipNumber : voipCaller);
-        if (tripDb != null) tripDb.logEvent("INFO", "CALL", lastVoipDebug);
+        if (tripDb != null && (!lastVoipDebug.equals(lastVoipLogMsg) || (now - lastVoipLogMs) > 20_000L)) {
+            lastVoipLogMsg = lastVoipDebug;
+            lastVoipLogMs = now;
+            tripDb.logEvent("INFO", "CALL", lastVoipDebug);
+        }
 
         if (!TextUtils.isEmpty(voipCaller)) callName = voipCaller;
         if (!TextUtils.isEmpty(voipNumber)) callNumber = voipNumber;

@@ -260,52 +260,8 @@ public final class FirebaseCloudClient {
     public static void syncGarageAndTripsToCloud(Context ctx, PhoneCacheDb db) {
         if (!isSignedIn(ctx) || db == null) return;
         try {
-            JSONObject prof = db.getCachedVehicleProfile();
-            if (prof != null) patchUserDoc(ctx, "profile/vehicle", prof);
-            JSONArray trips = db.getCachedTrips();
-            int pushedTrips = 0;
-            for (int i = 0; i < trips.length() && pushedTrips < 35; i++) {
-                JSONObject t = trips.optJSONObject(i);
-                if (t == null) continue;
-                long tid = t.optLong("id", 0L);
-                if ("Import".equalsIgnoreCase(t.optString("odoSource", "")) || tid >= 20000000L || tid <= 0L) {
-                    continue;
-                }
-                patchUserDoc(ctx, "trips/t_" + tid, t);
-                pushedTrips++;
-            }
-            JSONObject gar = db.getCachedGarage();
-            if (gar != null) {
-                JSONArray refs = gar.optJSONArray("refuels");
-                if (refs != null) {
-                    for (int i = 0; i < Math.min(30, refs.length()); i++) {
-                        JSONObject r = refs.optJSONObject(i);
-                        if (r != null) patchUserDoc(ctx, "refuels/r_" + r.optLong("id", r.optLong("ts")), r);
-                    }
-                }
-                JSONArray exps = gar.optJSONArray("expenses");
-                if (exps != null) {
-                    for (int i = 0; i < Math.min(30, exps.length()); i++) {
-                        JSONObject e = exps.optJSONObject(i);
-                        if (e != null) patchUserDoc(ctx, "expenses/e_" + e.optLong("id", e.optLong("ts")), e);
-                    }
-                }
-            }
-            JSONArray dtcs = db.getCachedDtcHistory(40);
-            for (int i = 0; i < dtcs.length(); i++) {
-                JSONObject d = dtcs.optJSONObject(i);
-                if (d != null) patchUserDoc(ctx, "dtc_history/d_" + d.optLong("id", d.optLong("ts")), d);
-            }
-            JSONArray dpfs = db.getCachedDpfRegens(25);
-            for (int i = 0; i < dpfs.length(); i++) {
-                JSONObject p = dpfs.optJSONObject(i);
-                if (p != null) patchUserDoc(ctx, "dpf_regens/p_" + p.optLong("id", p.optLong("startMs")), p);
-            }
-            JSONArray logs = db.getCachedLogs(50);
-            for (int i = 0; i < logs.length(); i++) {
-                JSONObject l = logs.optJSONObject(i);
-                if (l != null) patchUserDoc(ctx, "event_logs/l_" + l.optLong("id", l.optLong("ts")), l);
-            }
+            // Headunit (FirebaseCloudClient) owns authoritative Firestore uploads for trips, garage, DTC/DPF & event logs.
+            // Phone only pushes explicit user edits immediately via MainActivity.postGarageCmd + crash reports here.
             flushPendingCrash(ctx);
         } catch (Throwable ignored) {}
     }

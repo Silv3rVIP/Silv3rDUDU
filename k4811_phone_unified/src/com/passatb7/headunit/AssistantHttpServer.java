@@ -130,7 +130,7 @@ public final class AssistantHttpServer {
                     if (!TextUtils.isEmpty(s)) sinceMs = Long.parseLong(s);
                 } catch (Throwable ignored) {}
                 long now = System.currentTimeMillis();
-                if (now - lastSyncLogMs > 60000L) {
+                if (now - lastSyncLogMs > 1_800_000L) {
                     lastSyncLogMs = now;
                     String rem = sock.getInetAddress() != null ? sock.getInetAddress().getHostAddress() : "";
                     String via = "127.0.0.1".equals(rem) ? "Bluetooth SPP" : "Wi-Fi/HTTP (" + rem + ")";
@@ -251,6 +251,7 @@ public final class AssistantHttpServer {
             if ("/api/vehicle/profile".equals(path)) {
                 if (!reqBody.isEmpty()) {
                     JSONObject saved = tripDb.saveVehicleProfileJson(new JSONObject(reqBody));
+                    try { saved.put("ok", true); } catch (Throwable ignored) {}
                     send(os, 200, "application/json", saved.toString());
                 } else {
                     send(os, 200, "application/json", tripDb.getVehicleProfileJson().toString());

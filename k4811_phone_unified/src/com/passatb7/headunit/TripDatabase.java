@@ -27,7 +27,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
     }
 
     private static final String DB_NAME = "passatb7_trips.db";
-    private static final int DB_VER = 10;
+    private static final int DB_VER = 11;
     private static final String PARK_PREFS = "passatb7_parked_state";
     private static final long MIN_SANE_EPOCH_MS = 1793500000000L; // ~2026-10-31 (guards pre-NTP boot RTC resets)
 
@@ -405,14 +405,39 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 .apply();
     }
 
+    private String lastLogKey = "";
+    private long lastLogWallMs = 0L;
+
     public synchronized void logEvent(String level, String tag, String msg) {
         try {
+            String tStr = tag == null ? "SYS" : tag;
+            String mStr = msg == null ? "" : msg;
+            long now = System.currentTimeMillis();
+            boolean noisyTag = "GARAGE".equals(tStr) || "SYNC".equals(tStr) || "RELAY".equals(tStr)
+                    || "CALL".equals(tStr) || "SENTRY".equals(tStr) || "BT".equals(tStr) || "BOOT".equals(tStr);
+            if (!"TRIP".equals(tStr) && !"FUEL".equals(tStr) && !"PERF".equals(tStr)
+                    && !"DTC".equals(tStr) && !"DPF".equals(tStr)) {
+                String k = tStr + "|" + mStr;
+                long window = noisyTag ? 180_000L : 60_000L;
+                if (k.equals(lastLogKey) && Math.abs(now - lastLogWallMs) < window) return;
+                try (Cursor dup = getReadableDatabase().rawQuery(
+                        "SELECT ts FROM event_logs WHERE tag=? AND msg=? ORDER BY id DESC LIMIT 1",
+                        new String[]{tStr, mStr})) {
+                    if (dup.moveToFirst() && Math.abs(now - dup.getLong(0)) < window) {
+                        lastLogKey = k;
+                        lastLogWallMs = dup.getLong(0);
+                        return;
+                    }
+                } catch (Throwable ignored) {}
+                lastLogKey = k;
+                lastLogWallMs = now;
+            }
             SQLiteDatabase db = getWritableDatabase();
             ContentValues cv = new ContentValues();
-            cv.put("ts", System.currentTimeMillis());
+            cv.put("ts", now);
             cv.put("level", level == null ? "INFO" : level);
-            cv.put("tag", tag == null ? "SYS" : tag);
-            cv.put("msg", msg == null ? "" : msg);
+            cv.put("tag", tStr);
+            cv.put("msg", mStr);
             db.insert("event_logs", null, cv);
             db.execSQL("DELETE FROM event_logs WHERE id NOT IN (SELECT id FROM event_logs ORDER BY id DESC LIMIT 1500)");
         } catch (Throwable ignored) {}
@@ -528,6 +553,97 @@ public final class TripDatabase extends SQLiteOpenHelper {
             }
             repairLegacyGpsJumps(db);
             repairLegacyOutliersAndClock(db);
+            repairDedupeV13(db);
+        } catch (Throwable ignored) {}
+    }
+
+    /** v3.2.3 one-time SQLite dedupe: separates Import trips from trips sequence, drops <0.05km ghosts,
+     *  removes phantom P0Cxx-P0Fxx DTCs, deduplicates expenses/refuels, and prunes spam event logs. */
+    private void repairDedupeV13(SQLiteDatabase db) {
+        try {
+            if ("done".equals(getKv("migration_v13_dedupe", ""))) return;
+            // Preserve any existing Import trips in kv_store before cleaning them out of SQLite trips
+            if (TextUtils.isEmpty(getKv("cloud_hist_trips_json", ""))) {
+                JSONArray histOut = new JSONArray();
+                try (Cursor hc = db.rawQuery(
+                        "SELECT id,start_ms,end_ms,distance_km,max_speed,avg_speed,duration_sec,drive_sec,idle_sec,"
+                                + "avg_fuel,drive_fuel_l,idle_fuel_l,fuel_l,start_odo_km,end_odo_km,odo_source "
+                                + "FROM trips WHERE odo_source='Import' OR id >= 20000000 ORDER BY start_ms DESC", null)) {
+                    while (hc.moveToNext()) {
+                        JSONObject o = new JSONObject();
+                        o.put("id", hc.getLong(0)); o.put("startMs", hc.getLong(1)); o.put("endMs", hc.getLong(2));
+                        o.put("distanceKm", hc.getDouble(3)); o.put("maxSpeed", hc.getFloat(4));
+                        o.put("avgSpeed", hc.getFloat(5)); o.put("durationSec", hc.getLong(6));
+                        o.put("driveSec", hc.getLong(7)); o.put("idleSec", hc.getLong(8));
+                        o.put("avgFuel", hc.getFloat(9)); o.put("driveFuelL", hc.getDouble(10));
+                        o.put("idleFuelL", hc.getDouble(11)); o.put("fuelLiters", hc.getDouble(12));
+                        o.put("startOdoKm", hc.getDouble(13)); o.put("endOdoKm", hc.getDouble(14));
+                        o.put("odoSource", "Import"); o.put("active", false);
+                        histOut.put(o);
+                    }
+                } catch (Throwable ignored) {}
+                if (histOut.length() > 0) putKv("cloud_hist_trips_json", histOut.toString());
+            }
+            try { db.delete("trips", "odo_source='Import' OR id >= 20000000", null); } catch (Throwable ignored) {}
+            try { db.delete("trips", "active=0 AND distance_km < 0.05", null); } catch (Throwable ignored) {}
+            try {
+                db.delete("dtc_history",
+                        "SUBSTR(UPPER(code),1,3) IN ('P0C','P0D','P0E','P0F')", null);
+            } catch (Throwable ignored) {}
+            try {
+                db.execSQL("DELETE FROM expenses WHERE id NOT IN ("
+                        + "SELECT MIN(id) FROM expenses GROUP BY CAST(ts/60000 AS INTEGER), LOWER(TRIM(title)))");
+            } catch (Throwable ignored) {}
+            try {
+                db.execSQL("DELETE FROM refuels WHERE id NOT IN ("
+                        + "SELECT MIN(id) FROM refuels GROUP BY CAST(ts/60000 AS INTEGER), ROUND(liters*100))");
+            } catch (Throwable ignored) {}
+            try {
+                db.delete("event_logs",
+                        "tag='GARAGE' AND msg LIKE 'Updated Vehicle Profile%' AND id NOT IN "
+                        + "(SELECT id FROM event_logs WHERE tag='GARAGE' AND msg LIKE 'Updated Vehicle Profile%' ORDER BY id DESC LIMIT 1)",
+                        null);
+                db.delete("event_logs",
+                        "tag='SYNC' AND msg LIKE 'Phone synced offline logs%' AND id NOT IN "
+                        + "(SELECT id FROM event_logs WHERE tag='SYNC' AND msg LIKE 'Phone synced offline logs%' ORDER BY id DESC LIMIT 3)",
+                        null);
+                db.delete("event_logs",
+                        "tag='RELAY' AND msg LIKE 'Mobile 4G Relay connected:%' AND id NOT IN "
+                        + "(SELECT id FROM event_logs WHERE tag='RELAY' AND msg LIKE 'Mobile 4G Relay connected:%' ORDER BY id DESC LIMIT 3)",
+                        null);
+                db.delete("event_logs",
+                        "tag='SENTRY' AND msg LIKE 'Car moved >65m%' AND id NOT IN "
+                        + "(SELECT id FROM event_logs WHERE tag='SENTRY' AND msg LIKE 'Car moved >65m%' ORDER BY id DESC LIMIT 2)",
+                        null);
+                java.util.HashMap<String, Long> seenLogTs = new java.util.HashMap<>();
+                java.util.ArrayList<String> delIds = new java.util.ArrayList<>();
+                try (Cursor lc = db.rawQuery("SELECT id, ts, tag, msg FROM event_logs ORDER BY id DESC", null)) {
+                    while (lc.moveToNext()) {
+                        long lid = lc.getLong(0);
+                        long lts = lc.getLong(1);
+                        String lk = (lc.getString(2) == null ? "" : lc.getString(2)) + "|"
+                                + (lc.getString(3) == null ? "" : lc.getString(3));
+                        Long prevTs = seenLogTs.get(lk);
+                        if (prevTs != null && Math.abs(prevTs - lts) < 60_000L) {
+                            delIds.add(String.valueOf(lid));
+                        } else {
+                            seenLogTs.put(lk, lts);
+                        }
+                    }
+                }
+                for (int i = 0; i < delIds.size(); i += 100) {
+                    int end = Math.min(delIds.size(), i + 100);
+                    StringBuilder ph = new StringBuilder();
+                    String[] args = new String[end - i];
+                    for (int j = i; j < end; j++) {
+                        if (j > i) ph.append(',');
+                        ph.append('?');
+                        args[j - i] = delIds.get(j);
+                    }
+                    db.delete("event_logs", "id IN (" + ph + ")", args);
+                }
+            } catch (Throwable ignored) {}
+            putKv("migration_v13_dedupe", "done");
         } catch (Throwable ignored) {}
     }
 
@@ -1423,7 +1539,45 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 arr.put(o);
             }
         } catch (Throwable ignored) {}
+        appendCloudHistTrips(arr, limit);
         return arr;
+    }
+
+    private void appendCloudHistTrips(JSONArray arr, int limit) {
+        try {
+            String rawHist = getKv("cloud_hist_trips_json", "");
+            if (TextUtils.isEmpty(rawHist)) return;
+            JSONArray hist = new JSONArray(rawHist);
+            if (hist.length() == 0) return;
+            java.text.SimpleDateFormat df = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US);
+            java.util.HashSet<String> realDays = new java.util.HashSet<>();
+            java.util.ArrayList<JSONObject> merged = new java.util.ArrayList<>();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                merged.add(o);
+                long sm = o.optLong("startMs", 0L);
+                if (sm > 0L && !"Import".equalsIgnoreCase(o.optString("odoSource", ""))) {
+                    realDays.add(df.format(new java.util.Date(sm)));
+                }
+            }
+            for (int i = 0; i < hist.length(); i++) {
+                JSONObject h = hist.optJSONObject(i);
+                if (h == null) continue;
+                long sm = h.optLong("startMs", 0L);
+                if (sm <= 0L) continue;
+                if (realDays.contains(df.format(new java.util.Date(sm)))) continue;
+                merged.add(h);
+            }
+            java.util.Collections.sort(merged, new java.util.Comparator<JSONObject>() {
+                @Override public int compare(JSONObject a, JSONObject b) {
+                    return Long.compare(b.optLong("startMs", 0L), a.optLong("startMs", 0L));
+                }
+            });
+            while (arr.length() > 0) arr.remove(arr.length() - 1);
+            int max = Math.min(limit, merged.size());
+            for (int i = 0; i < max; i++) arr.put(merged.get(i));
+        } catch (Throwable ignored) {}
     }
 
     public synchronized JSONObject getTripDetailJson(long tripId) {
@@ -2229,22 +2383,30 @@ public final class TripDatabase extends SQLiteOpenHelper {
 
     public synchronized long addExpenseAt(long tsMs, String category, String title, double odoKm, double cost,
                                           double nextDueKm, String notes, String photoPath) {
+        long cleanTs = tsMs > 0 ? tsMs : System.currentTimeMillis();
+        String cleanTitle = title == null ? "" : title.trim();
+        SQLiteDatabase db = getWritableDatabase();
+        try (Cursor dup = db.rawQuery(
+                "SELECT id FROM expenses WHERE CAST(ts/60000 AS INTEGER)=? AND LOWER(TRIM(title))=LOWER(TRIM(?)) LIMIT 1",
+                new String[]{String.valueOf(cleanTs / 60000L), cleanTitle})) {
+            if (dup.moveToFirst()) return dup.getLong(0);
+        } catch (Throwable ignored) {}
         ContentValues cv = new ContentValues();
-        cv.put("ts", tsMs > 0 ? tsMs : System.currentTimeMillis());
+        cv.put("ts", cleanTs);
         cv.put("category", category == null ? "Service" : category);
-        cv.put("title", title == null ? "" : title);
+        cv.put("title", cleanTitle);
         cv.put("odometer_km", odoKm);
         cv.put("cost", cost);
         cv.put("next_due_km", nextDueKm);
         cv.put("next_due_ts", 0L);
         cv.put("notes", notes == null ? "" : notes);
         cv.put("photo_path", photoPath == null ? "" : photoPath);
-        long id = getWritableDatabase().insert("expenses", null, cv);
+        long id = db.insert("expenses", null, cv);
         if (odoKm > runningOdoKm) {
             runningOdoKm = odoKm;
             persistRunningOdo();
         }
-        logEvent("INFO", "GARAGE", "Expense [" + category + "] " + title + " = " + cost);
+        logEvent("INFO", "GARAGE", "Expense [" + category + "] " + cleanTitle + " = " + cost);
         return id;
     }
 
@@ -2357,6 +2519,31 @@ public final class TripDatabase extends SQLiteOpenHelper {
                     tFuelL = tc.getDouble(5);
                     tDrvFuelL = tc.getDouble(6);
                     tIdlFuelL = tc.getDouble(7);
+                }
+            } catch (Throwable ignored) {}
+            try {
+                String rawHist = getKv("cloud_hist_trips_json", "");
+                if (!TextUtils.isEmpty(rawHist)) {
+                    JSONArray hist = new JSONArray(rawHist);
+                    java.text.SimpleDateFormat df = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US);
+                    java.util.HashSet<String> realDays = new java.util.HashSet<>();
+                    try (Cursor dc = getReadableDatabase().rawQuery("SELECT start_ms FROM trips WHERE start_ms > 0", null)) {
+                        while (dc.moveToNext()) realDays.add(df.format(new java.util.Date(dc.getLong(0))));
+                    } catch (Throwable ignored) {}
+                    for (int i = 0; i < hist.length(); i++) {
+                        JSONObject h = hist.optJSONObject(i);
+                        if (h == null) continue;
+                        long sm = h.optLong("startMs", 0L);
+                        if (sm <= 0L || realDays.contains(df.format(new java.util.Date(sm)))) continue;
+                        tCnt++;
+                        tDistKm += Math.max(0.0, h.optDouble("distanceKm", 0.0));
+                        tDrvSec += Math.max(0L, h.optLong("driveSec", h.optLong("durationSec", 0L)));
+                        tIdlSec += Math.max(0L, h.optLong("idleSec", 0L));
+                        tFuelL += Math.max(0.0, h.optDouble("fuelLiters", 0.0));
+                        tDrvFuelL += Math.max(0.0, h.optDouble("driveFuelL", h.optDouble("fuelLiters", 0.0)));
+                        tIdlFuelL += Math.max(0.0, h.optDouble("idleFuelL", 0.0));
+                        if (tFirst == 0L || sm < tFirst) tFirst = sm;
+                    }
                 }
             } catch (Throwable ignored) {}
             out.put("trackTrips", tCnt);
@@ -2481,17 +2668,30 @@ public final class TripDatabase extends SQLiteOpenHelper {
     }
 
     public synchronized JSONObject saveVehicleProfileJson(JSONObject in) {
+        return saveVehicleProfileJson(in, true);
+    }
+
+    public synchronized JSONObject saveVehicleProfileJson(JSONObject in, boolean logChange) {
         JSONObject cur = getVehicleProfileJson();
         if (in != null) {
             try {
+                boolean changed = false;
                 java.util.Iterator<String> it = in.keys();
                 while (it.hasNext()) {
                     String k = it.next();
-                    cur.put(k, in.get(k));
+                    if ("updatedMs".equals(k) || "ok".equals(k)) continue;
+                    Object nv = in.get(k);
+                    Object ov = cur.opt(k);
+                    if (!String.valueOf(nv).equals(String.valueOf(ov))) {
+                        changed = true;
+                    }
+                    cur.put(k, nv);
                 }
-                cur.put("updatedMs", System.currentTimeMillis());
-                putKv("vehicle_profile", cur.toString());
-                logEvent("INFO", "GARAGE", "Updated Vehicle Profile & Purchase History");
+                if (changed || !cur.has("updatedMs")) {
+                    cur.put("updatedMs", System.currentTimeMillis());
+                    putKv("vehicle_profile", cur.toString());
+                    if (logChange) logEvent("INFO", "GARAGE", "Updated Vehicle Profile & Purchase History");
+                }
             } catch (Throwable ignored) {}
         }
         return cur;
@@ -2503,7 +2703,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
             JSONObject cur = getVehicleProfileJson();
             if (TextUtils.isEmpty(cur.optString("vin", "").trim())) {
                 cur.put("vin", vin.trim().toUpperCase(java.util.Locale.US));
-                saveVehicleProfileJson(cur);
+                saveVehicleProfileJson(cur, false);
             }
         } catch (Throwable ignored) {}
     }
@@ -2704,8 +2904,12 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 for (int i = 0; i < trips.length(); i++) {
                     JSONObject o = trips.optJSONObject(i);
                     if (o == null) continue;
+                    boolean isImp = "Import".equalsIgnoreCase(o.optString("odoSource", "")) || o.optLong("id", 0L) >= 20000000L;
+                    if (isImp) continue;
+                    long sm = o.optLong("startMs");
+                    if (sm > 0L && existsRow(db, "trips", "start_ms=?", new String[]{String.valueOf(sm)})) continue;
                     ContentValues cv = new ContentValues();
-                    cv.put("start_ms", o.optLong("startMs")); cv.put("end_ms", o.optLong("endMs"));
+                    cv.put("start_ms", sm); cv.put("end_ms", o.optLong("endMs"));
                     cv.put("distance_km", o.optDouble("distanceKm")); cv.put("max_speed", o.optDouble("maxSpeed"));
                     cv.put("avg_speed", o.optDouble("avgSpeed")); cv.put("duration_sec", o.optLong("durationSec"));
                     cv.put("drive_sec", o.optLong("driveSec")); cv.put("idle_sec", o.optLong("idleSec"));
@@ -2768,7 +2972,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 }
             }
             if (root.has("vehicleProfile")) {
-                saveVehicleProfileJson(root.optJSONObject("vehicleProfile"));
+                saveVehicleProfileJson(root.optJSONObject("vehicleProfile"), false);
                 count++;
             }
             db.setTransactionSuccessful();
@@ -2976,7 +3180,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
                         + "max_rpm,max_coolant,min_volt,max_volt,avg_fuel,drive_fuel_l,idle_fuel_l,fuel_l,"
                         + "driving_score,hard_brakes,hard_accels,max_boost_kpa,tag,elev_gain,start_lat,start_lon,end_lat,end_lon,"
                         + "start_odo_km,end_odo_km,odo_source,active,COALESCE(peak_hp,0),COALESCE(peak_nm,0),COALESCE(cold_boosts,0) "
-                        + "FROM trips WHERE active=0 AND id > ? AND (distance_km >= 0.05 OR drive_sec >= 15 OR end_odo_km > start_odo_km + 0.05) ORDER BY id ASC LIMIT ?",
+                        + "FROM trips WHERE active=0 AND id > ? AND odo_source != 'Import' AND (distance_km >= 0.05 OR drive_sec >= 15 OR end_odo_km > start_odo_km + 0.05) ORDER BY id ASC LIMIT ?",
                 new String[]{String.valueOf(afterId), String.valueOf(limit)})) {
             while (c.moveToNext()) {
                 JSONObject o = new JSONObject();
@@ -3181,7 +3385,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
         db.beginTransaction();
         try {
             if (settings != null && settings.length() > 0) { applyCarSettingsJson(settings, t); restored++; }
-            if (profile != null && profile.length() > 0) { saveVehicleProfileJson(profile); restored++; }
+            if (profile != null && profile.length() > 0) { saveVehicleProfileJson(profile, false); restored++; }
             if (totals != null) {
                 double ro = totals.optDouble("runningOdoKm", 0.0);
                 if (ro > runningOdoKm) { runningOdoKm = ro; persistRunningOdo(); }
@@ -3205,11 +3409,19 @@ public final class TripDatabase extends SQLiteOpenHelper {
             }
             java.util.HashMap<Long, Long> remoteToLocalTrip = new java.util.HashMap<>();
             if (trips != null) {
+                JSONArray histArr = new JSONArray();
                 for (int i = 0; i < trips.length(); i++) {
                     JSONObject o = trips.optJSONObject(i);
                     if (o == null) continue;
                     long sm = o.optLong("startMs", 0L);
                     if (sm <= 0) continue;
+                    boolean isImp = "Import".equalsIgnoreCase(o.optString("odoSource", "")) || o.optLong("id", 0L) >= 20000000L;
+                    if (isImp) {
+                        histArr.put(o);
+                        restored++;
+                        continue;
+                    }
+                    if (o.optDouble("distanceKm", 0.0) < 0.05) continue;
                     if (!existsRow(db, "trips", "start_ms=?", new String[]{String.valueOf(sm)})) {
                         ContentValues cv = new ContentValues();
                         cv.put("start_ms", sm); cv.put("end_ms", o.optLong("endMs"));
@@ -3232,6 +3444,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
                         restored++;
                     }
                 }
+                if (histArr.length() > 0) putKv("cloud_hist_trips_json", histArr.toString());
             }
             if (routes != null) {
                 for (int i = 0; i < routes.length(); i++) {
@@ -3273,7 +3486,8 @@ public final class TripDatabase extends SQLiteOpenHelper {
                     JSONObject e = expenses.optJSONObject(i);
                     if (e == null) continue;
                     long ts = e.optLong("ts", 0L);
-                    if (!existsRow(db, "expenses", "ts=? AND title=?", new String[]{String.valueOf(ts), e.optString("title", "")})) {
+                    if (!existsRow(db, "expenses", "CAST(ts/60000 AS INTEGER)=? AND LOWER(TRIM(title))=LOWER(TRIM(?))",
+                            new String[]{String.valueOf(ts / 60000L), e.optString("title", "")})) {
                         ContentValues cv = new ContentValues();
                         cv.put("ts", ts); cv.put("category", e.optString("category", "Service"));
                         cv.put("title", e.optString("title", "")); cv.put("odometer_km", e.optDouble("odometerKm"));

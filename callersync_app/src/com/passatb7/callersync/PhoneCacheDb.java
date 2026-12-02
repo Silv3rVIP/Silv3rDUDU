@@ -19,7 +19,7 @@ import org.json.JSONObject;
  */
 public final class PhoneCacheDb extends SQLiteOpenHelper {
     private static final String DB_NAME = "passatb7_phone_cache.db";
-    private static final int DB_VER = 3;
+    private static final int DB_VER = 4;
 
     public static final class PendingOp {
         public final long id;
@@ -57,6 +57,13 @@ public final class PhoneCacheDb extends SQLiteOpenHelper {
         }
         if (oldVersion < 3) {
             try { db.execSQL("DELETE FROM dtc_cache"); } catch (Throwable ignored) {}
+        }
+        if (oldVersion < 4) {
+            // Clear stale cached duplicates & any stuck /api/vehicle/profile loop ops from v3.2.1/v3.2.2
+            try { db.execSQL("DELETE FROM trips_cache"); } catch (Throwable ignored) {}
+            try { db.execSQL("DELETE FROM logs_cache"); } catch (Throwable ignored) {}
+            try { db.execSQL("DELETE FROM dtc_cache"); } catch (Throwable ignored) {}
+            try { db.execSQL("DELETE FROM pending_ops WHERE path='/api/vehicle/profile'"); } catch (Throwable ignored) {}
         }
     }
 
@@ -98,10 +105,14 @@ public final class PhoneCacheDb extends SQLiteOpenHelper {
                         db.insertWithOnConflict("points_cache", null, pv, SQLiteDatabase.CONFLICT_REPLACE);
                         full.remove("points");
                     }
+                    long sm = full.optLong("startMs", 0L);
+                    if (sm > 0L && !"Import".equalsIgnoreCase(full.optString("odoSource", ""))) {
+                        db.delete("trips_cache", "start_ms=? AND id!=?", new String[]{String.valueOf(sm), String.valueOf(id)});
+                    }
                     ContentValues tv = new ContentValues();
                     tv.put("id", id);
                     tv.put("json", full.toString());
-                    tv.put("start_ms", full.optLong("startMs", 0L));
+                    tv.put("start_ms", sm);
                     tv.put("end_ms", full.optLong("endMs", 0L));
                     db.insertWithOnConflict("trips_cache", null, tv, SQLiteDatabase.CONFLICT_REPLACE);
                 }
@@ -208,10 +219,26 @@ public final class PhoneCacheDb extends SQLiteOpenHelper {
                 if (o == null) continue;
                 long id = o.optLong("id", -1L);
                 if (id < 0) continue;
+                long sm = o.optLong("startMs", 0L);
+                boolean isImp = "Import".equalsIgnoreCase(o.optString("odoSource", "")) || id >= 20000000L;
+                if (!isImp && !o.optBoolean("active", false) && o.optDouble("distanceKm", 0.0) < 0.05) {
+                    continue;
+                }
+                if (sm > 0L) {
+                    if (isImp) {
+                        // Do not shadow real CAN/Est trips or prior Import copies with identical start_ms
+                        try (Cursor ex = db.rawQuery("SELECT 1 FROM trips_cache WHERE start_ms=? AND id!=? LIMIT 1",
+                                new String[]{String.valueOf(sm), String.valueOf(id)})) {
+                            if (ex.moveToFirst()) continue;
+                        }
+                    } else {
+                        db.delete("trips_cache", "start_ms=? AND id!=?", new String[]{String.valueOf(sm), String.valueOf(id)});
+                    }
+                }
                 ContentValues tv = new ContentValues();
                 tv.put("id", id);
                 tv.put("json", o.toString());
-                tv.put("start_ms", o.optLong("startMs", 0L));
+                tv.put("start_ms", sm);
                 tv.put("end_ms", o.optLong("endMs", 0L));
                 db.insertWithOnConflict("trips_cache", null, tv, SQLiteDatabase.CONFLICT_REPLACE);
             }
@@ -322,10 +349,19 @@ public final class PhoneCacheDb extends SQLiteOpenHelper {
 
     public synchronized JSONArray getCachedLogs(int limit) {
         JSONArray arr = new JSONArray();
+        java.util.HashMap<String, Long> lastSeen = new java.util.HashMap<>();
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT json FROM logs_cache ORDER BY id DESC LIMIT ?", new String[]{String.valueOf(limit)})) {
-            while (c.moveToNext()) {
-                try { arr.put(new JSONObject(c.getString(0))); } catch (Throwable ignored) {}
+                "SELECT json FROM logs_cache ORDER BY id DESC LIMIT ?", new String[]{String.valueOf(Math.max(limit * 3, limit))})) {
+            while (c.moveToNext() && arr.length() < limit) {
+                try {
+                    JSONObject lo = new JSONObject(c.getString(0));
+                    String key = lo.optString("tag", "") + "|" + lo.optString("msg", "");
+                    long ts = lo.optLong("ts", 0L);
+                    Long prev = lastSeen.get(key);
+                    if (prev != null && Math.abs(prev - ts) < 180_000L) continue;
+                    lastSeen.put(key, ts);
+                    arr.put(lo);
+                } catch (Throwable ignored) {}
             }
         } catch (Throwable ignored) {}
         return arr;

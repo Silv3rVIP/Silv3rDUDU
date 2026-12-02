@@ -1545,7 +1545,9 @@ public class MainActivity extends Activity {
                 try {
                     for (PhoneCacheDb.PendingOp op : cacheDb.getPendingOps()) {
                         JSONObject res = AssistantApiClient.postJson(MainActivity.this, host, op.path, new JSONObject(op.payload));
-                        if (res != null && res.optBoolean("ok", false)) {
+                        boolean ok = res != null && (res.optBoolean("ok", false)
+                                || ("/api/vehicle/profile".equals(op.path) && (res.has("makeModel") || res.has("updatedMs"))));
+                        if (ok) {
                             cacheDb.deletePendingOp(op.id);
                         }
                     }
@@ -2335,20 +2337,26 @@ public class MainActivity extends Activity {
     private List<JSONObject> combineGarageItems(JSONObject g) {
         List<JSONObject> list = new ArrayList<>();
         if (g == null) return list;
+        java.util.HashSet<String> seenRefs = new java.util.HashSet<>();
         JSONArray refuels = g.optJSONArray("refuels");
         if (refuels != null) {
             for (int i = 0; i < refuels.length(); i++) {
                 JSONObject r = refuels.optJSONObject(i);
                 if (r == null) continue;
+                String rKey = (r.optLong("ts", 0L) / 60000L) + "|" + Math.round(r.optDouble("liters", 0.0) * 100.0);
+                if (!seenRefs.add(rKey)) continue;
                 try { r.put("_kind", "refuel"); } catch (Throwable ignored) {}
                 list.add(r);
             }
         }
+        java.util.HashSet<String> seenExps = new java.util.HashSet<>();
         JSONArray expenses = g.optJSONArray("expenses");
         if (expenses != null) {
             for (int i = 0; i < expenses.length(); i++) {
                 JSONObject e = expenses.optJSONObject(i);
                 if (e == null) continue;
+                String eKey = (e.optLong("ts", 0L) / 60000L) + "|" + e.optString("title", "").trim().toLowerCase(Locale.US);
+                if (!seenExps.add(eKey)) continue;
                 try { e.put("_kind", "expense"); } catch (Throwable ignored) {}
                 list.add(e);
             }
@@ -2605,12 +2613,17 @@ public class MainActivity extends Activity {
         new Thread(new Runnable() {
             @Override public void run() {
                 JSONObject res = AssistantApiClient.postJson(MainActivity.this, host, path, payload);
-                final boolean synced = res != null && res.optBoolean("ok", false);
+                final boolean synced = res != null && (res.optBoolean("ok", false)
+                        || ("/api/vehicle/profile".equals(path) && (res.has("makeModel") || res.has("updatedMs"))));
                 if (!synced) cacheDb.enqueueOp(path, payload);
                 if (FirebaseCloudClient.isSignedIn(MainActivity.this)) {
                     try {
                         long nowTs = System.currentTimeMillis();
-                        if ("/api/refuel/add".equals(path) && payload != null) {
+                        if ("/api/vehicle/profile".equals(path) && payload != null) {
+                            JSONObject vp = new JSONObject(payload.toString());
+                            vp.put("updatedMs", nowTs);
+                            FirebaseCloudClient.patchUserDoc(MainActivity.this, "profile/vehicle", vp);
+                        } else if ("/api/refuel/add".equals(path) && payload != null) {
                             JSONObject r = new JSONObject(payload.toString());
                             if (!r.has("ts")) r.put("ts", nowTs);
                             r.put("updatedMs", nowTs);

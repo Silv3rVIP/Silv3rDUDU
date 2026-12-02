@@ -116,10 +116,18 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
         if (c != null) c.stop();
     }
 
+    private long lastRelayLogMs = 0L;
+    private String lastRelayLogBroker = "";
+
     @Override
     public void onConnected(String broker) {
         telemetry.remoteRelayStatus = "ONLINE (" + broker + ")";
-        if (tripDb != null) tripDb.logEvent("INFO", "RELAY", "Mobile 4G Relay connected: " + broker);
+        long now = System.currentTimeMillis();
+        if (tripDb != null && (!broker.equals(lastRelayLogBroker) || now - lastRelayLogMs > 1_800_000L)) {
+            lastRelayLogMs = now;
+            lastRelayLogBroker = broker;
+            tripDb.logEvent("INFO", "RELAY", "Mobile 4G Relay connected: " + broker);
+        }
         publishHeartbeat(true);
     }
 

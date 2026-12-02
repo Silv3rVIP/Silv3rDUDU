@@ -1192,7 +1192,17 @@
     }));
 
     unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'trips'), orderBy('startMs', 'desc'), limit(5000)), (qs) => {
-      tripsCache = qs.docs.map(d => d.data());
+      const byStart = new Map();
+      for (const docSnap of qs.docs) {
+        const t = docSnap.data();
+        const sm = t?.startMs || 0;
+        if (sm <= 0) continue;
+        const isImp = t.odoSource === 'Import' || (t.id || 0) >= 20000000;
+        if (!isImp && !t.active && (t.distanceKm || 0) < 0.05) continue;
+        const prev = byStart.get(sm);
+        if (!prev || (prev.odoSource === 'Import' && !isImp)) byStart.set(sm, t);
+      }
+      tripsCache = Array.from(byStart.values()).toSorted((a, b) => (b.startMs || 0) - (a.startMs || 0));
       renderGrouped($('tripsTree'), tripsCache, 'startMs', 'trips');
       renderTopOverview();
       if (selectedDayKey) renderDayMap();
@@ -1203,8 +1213,24 @@
       renderGrouped($('garageTree'), all, 'ts', 'garage');
       renderTopOverview();
     };
-    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'refuels'), orderBy('ts', 'desc'), limit(250)), (qs) => { refCache = qs.docs.map(d=>d.data()); mergeGar(); }));
-    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'expenses'), orderBy('ts', 'desc'), limit(250)), (qs) => { expCache = qs.docs.map(d=>d.data()); mergeGar(); }));
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'refuels'), orderBy('ts', 'desc'), limit(250)), (qs) => {
+      const seenR = new Set();
+      refCache = qs.docs.map(d => d.data()).filter(r => {
+        const k = `${Math.floor((r.ts || 0) / 60000)}|${Math.round((r.liters || 0) * 100)}`;
+        if (seenR.has(k)) return false;
+        seenR.add(k); return true;
+      });
+      mergeGar();
+    }));
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'expenses'), orderBy('ts', 'desc'), limit(250)), (qs) => {
+      const seenE = new Set();
+      expCache = qs.docs.map(d => d.data()).filter(e => {
+        const k = `${Math.floor((e.ts || 0) / 60000)}|${String(e.title || '').trim().toLowerCase()}`;
+        if (seenE.has(k)) return false;
+        seenE.add(k); return true;
+      });
+      mergeGar();
+    }));
 
     unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'media_index'), orderBy('updatedMs', 'desc'), limit(30)), (qs) => {
       const gal = $('gallery');
@@ -1239,7 +1265,17 @@
       if (dtcList.length) html.push('<br/><b>DTC Fault Log</b>' + dtcList.map(d => `<div class='item'>${new Date(d.ts).toLocaleString()} · <b>${d.code}</b> [${d.status}] @ ${(d.odometerKm||0).toFixed(0)} km<br/><small>${d.desc||''} ${d.freezeFrame||''}</small></div>`).join(''));
       $('diagBox').innerHTML = html.length ? html.join('') : '<small style="color:var(--muted)">No DTCs or DPF regens synced yet.</small>';
     };
-    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'dtc_history'), orderBy('ts', 'desc'), limit(40)), (qs) => { dtcList = qs.docs.map(d=>d.data()); renderDiag(); }));
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'dtc_history'), orderBy('ts', 'desc'), limit(40)), (qs) => {
+      const seenD = new Set();
+      dtcList = qs.docs.map(d => d.data()).filter(d => {
+        const c = String(d.code || '').toUpperCase();
+        if (/^P0[CDEF]/.test(c)) return false;
+        const k = `${Math.floor((d.ts || 0) / 60000)}|${c}`;
+        if (seenD.has(k)) return false;
+        seenD.add(k); return true;
+      });
+      renderDiag();
+    }));
     unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'dpf_regens'), orderBy('startMs', 'desc'), limit(25)), (qs) => { dpfList = qs.docs.map(d=>d.data()); renderDiag(); }));
 
     const renderPerfSet = () => {
@@ -1281,7 +1317,17 @@
       if (evLogs.length) parts.push(evLogs.map(l => `<div class='item'>${new Date(l.ts).toLocaleString()} [${l.level}/${l.tag}] ${l.msg}</div>`).join(''));
       $('logsBox').innerHTML = parts.length ? parts.join('') : '<small style="color:var(--muted)">No event logs synced yet.</small>';
     };
-    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'event_logs'), orderBy('ts', 'desc'), limit(60)), (qs) => { evLogs = qs.docs.map(d=>d.data()); renderLogs(); }));
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'event_logs'), orderBy('ts', 'desc'), limit(120)), (qs) => {
+      const lastByMsg = new Map();
+      evLogs = qs.docs.map(d => d.data()).filter(l => {
+        const k = `${l.tag || ''}|${l.msg || ''}`;
+        const prev = lastByMsg.get(k);
+        if (prev != null && Math.abs(prev - (l.ts || 0)) < 180000) return false;
+        lastByMsg.set(k, l.ts || 0);
+        return true;
+      }).slice(0, 60);
+      renderLogs();
+    }));
     unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'crash_logs'), orderBy('ts', 'desc'), limit(15)), (qs) => { crLogs = qs.docs.map(d=>d.data()); renderLogs(); }));
   });
 </script>

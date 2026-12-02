@@ -228,10 +228,20 @@ public final class DrivingCalendarView extends LinearLayout {
     public void setData(JSONArray tripsArr, JSONArray refuelsArr, JSONArray expensesArr, double latestOdometerKm, String curSym) {
         trips.clear();
         if (tripsArr != null) {
+            java.util.HashMap<Long, JSONObject> byStart = new java.util.HashMap<>();
             for (int i = 0; i < tripsArr.length(); i++) {
                 JSONObject o = tripsArr.optJSONObject(i);
-                if (o != null && o.optLong("startMs", 0L) > 0L) trips.add(o);
+                if (o == null) continue;
+                long sm = o.optLong("startMs", 0L);
+                if (sm <= 0L) continue;
+                boolean imp = "Import".equalsIgnoreCase(o.optString("odoSource", "")) || o.optLong("id", 0L) >= 20000000L;
+                if (!imp && !o.optBoolean("active", false) && o.optDouble("distanceKm", 0.0) < 0.05) continue;
+                JSONObject prev = byStart.get(sm);
+                if (prev == null || ("Import".equalsIgnoreCase(prev.optString("odoSource", "")) && !imp)) {
+                    byStart.put(sm, o);
+                }
             }
+            trips.addAll(byStart.values());
             Collections.sort(trips, new Comparator<JSONObject>() {
                 @Override public int compare(JSONObject a, JSONObject b) {
                     return Long.compare(b.optLong("startMs", 0L), a.optLong("startMs", 0L));
@@ -240,16 +250,22 @@ public final class DrivingCalendarView extends LinearLayout {
         }
         refuels.clear();
         if (refuelsArr != null) {
+            java.util.HashSet<String> seenR = new java.util.HashSet<>();
             for (int i = 0; i < refuelsArr.length(); i++) {
                 JSONObject r = refuelsArr.optJSONObject(i);
-                if (r != null && r.optLong("ts", 0L) > 0L) refuels.add(r);
+                if (r == null || r.optLong("ts", 0L) <= 0L) continue;
+                String rk = (r.optLong("ts", 0L) / 60000L) + "|" + Math.round(r.optDouble("liters", 0.0) * 100.0);
+                if (seenR.add(rk)) refuels.add(r);
             }
         }
         expenses.clear();
         if (expensesArr != null) {
+            java.util.HashSet<String> seenE = new java.util.HashSet<>();
             for (int i = 0; i < expensesArr.length(); i++) {
                 JSONObject e = expensesArr.optJSONObject(i);
-                if (e != null && e.optLong("ts", 0L) > 0L) expenses.add(e);
+                if (e == null || e.optLong("ts", 0L) <= 0L) continue;
+                String ek = (e.optLong("ts", 0L) / 60000L) + "|" + e.optString("title", "").trim().toLowerCase(Locale.US);
+                if (seenE.add(ek)) expenses.add(e);
             }
         }
         this.latestOdoKm = Math.max(0.0, latestOdometerKm);
