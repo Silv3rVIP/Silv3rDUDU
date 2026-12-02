@@ -175,6 +175,9 @@ public class MainActivity extends Activity {
         autoDetectHeadunitBt();
         restoreCachedOfflineState();
         initRelayClient();
+        if (FirebaseCloudClient.isSignedIn(this)) {
+            triggerAutoSync(AssistantApiClient.getEffectiveHost(this), false);
+        }
         if (!handleShareNavIntent(getIntent())) {
             int initTab = getIntent() != null ? getIntent().getIntExtra("extra_tab", 0) : 0;
             switchTab(Math.max(0, Math.min(4, initTab)));
@@ -1486,7 +1489,10 @@ public class MainActivity extends Activity {
             mjpegView.stopStream();
         }
         if (idx == 3) refreshGarageAsync();
-        if (idx == 4) refreshSyncStatus();
+        if (idx == 4) {
+            refreshSyncStatus();
+            refreshCloudDiagnosticsAsync();
+        }
     }
 
     private void fetchLiveAsync() {
@@ -1543,32 +1549,107 @@ public class MainActivity extends Activity {
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
+                    final boolean fbOn = FirebaseCloudClient.isSignedIn(MainActivity.this);
                     for (PhoneCacheDb.PendingOp op : cacheDb.getPendingOps()) {
-                        JSONObject res = AssistantApiClient.postJson(MainActivity.this, host, op.path, new JSONObject(op.payload));
-                        boolean ok = res != null && (res.optBoolean("ok", false)
-                                || ("/api/vehicle/profile".equals(op.path) && (res.has("makeModel") || res.has("updatedMs"))));
+                        boolean ok = false;
+                        if (op.path != null && op.path.startsWith("fb_patch:")) {
+                            if (fbOn) {
+                                ok = FirebaseCloudClient.patchUserDoc(MainActivity.this, op.path.substring(9), new JSONObject(op.payload));
+                            }
+                        } else if (op.path != null && op.path.startsWith("fb_delete:")) {
+                            if (fbOn) {
+                                ok = FirebaseCloudClient.deleteUserDoc(MainActivity.this, op.path.substring(10));
+                            }
+                        } else {
+                            JSONObject res = AssistantApiClient.postJson(MainActivity.this, host, op.path, new JSONObject(op.payload));
+                            ok = res != null && (res.optBoolean("ok", false)
+                                    || ("/api/vehicle/profile".equals(op.path) && (res.has("makeModel") || res.has("updatedMs"))));
+                        }
                         if (ok) {
                             cacheDb.deletePendingOp(op.id);
                         }
                     }
-                    long since = cacheDb.getLastSyncMs();
-                    final JSONObject sync = AssistantApiClient.fetchSync(MainActivity.this, host, since);
-                    if (sync != null) {
-                        cacheDb.applySyncPayload(sync);
+
+                    if (fbOn) {
+                        int syncedCount = 0;
+                        boolean anyCloudOk = false;
+                        JSONArray cTrips = FirebaseCloudClient.listUserCollectionStrict(MainActivity.this, "trips", 5000);
+                        if (cTrips != null) {
+                            cacheDb.replaceTripsFromCloud(cTrips);
+                            syncedCount = cTrips.length();
+                            anyCloudOk = true;
+                        }
+                        JSONObject fg = fetchCloudGarageSnapshot();
+                        if (fg != null) {
+                            cacheDb.cacheGarage(fg);
+                            anyCloudOk = true;
+                        }
+                        JSONObject ft = FirebaseCloudClient.getUserDoc(MainActivity.this, "profile/tires");
+                        JSONObject fd = FirebaseCloudClient.getUserDoc(MainActivity.this, "profile/docs");
+                        JSONArray gz = FirebaseCloudClient.listUserCollectionStrict(MainActivity.this, "geofences", 100);
+                        if (gz != null) {
+                            cacheDb.saveCachedGeofences(gz);
+                            anyCloudOk = true;
+                        }
+                        JSONArray evs = FirebaseCloudClient.listUserCollectionOrderedStrict(MainActivity.this, "event_logs", "ts", true, 120);
+                        if (evs != null) {
+                            cacheDb.replaceLogsFromCloud(evs);
+                            anyCloudOk = true;
+                        }
+                        JSONArray dtcs = FirebaseCloudClient.listUserCollectionOrderedStrict(MainActivity.this, "dtc_history", "ts", true, 40);
+                        if (dtcs != null) {
+                            cacheDb.replaceDtcFromCloud(dtcs);
+                            anyCloudOk = true;
+                        }
+                        JSONArray dpfs = FirebaseCloudClient.listUserCollectionOrderedStrict(MainActivity.this, "dpf_regens", "startMs", true, 25);
+                        if (dpfs != null) {
+                            cacheDb.replaceDpfFromCloud(dpfs);
+                            anyCloudOk = true;
+                        }
                         FirebaseCloudClient.syncGarageAndTripsToCloud(MainActivity.this, cacheDb);
+                        if (anyCloudOk) {
+                            cacheDb.putMeta("last_phone_sync_wall", String.valueOf(System.currentTimeMillis()));
+                        }
+                        final int finalCount = syncedCount;
+                        final JSONObject finalTires = ft;
+                        final JSONObject finalDocs = fd;
                         handler.post(new Runnable() {
                             @Override public void run() {
                                 JSONObject latestGar = cacheDb.getCachedGarage();
                                 if (latestGar != null) lastGarageObj = latestGar;
-                                if (currentTab == 1) renderTrips(cacheDb.getCachedTrips());
-                                if (currentTab == 3) renderGarage(latestGar);
+                                if (currentTab == 1) {
+                                    renderTrips(cacheDb.getCachedTrips());
+                                    if (mapWeb != null) MapWebHelper.showGeofences(mapWeb, cacheDb.getCachedGeofences());
+                                }
+                                if (currentTab == 3) {
+                                    renderGarage(latestGar);
+                                    if (finalTires != null || finalDocs != null) renderTiresAndDocsCard(finalTires, finalDocs);
+                                }
                                 if (currentTab == 4) refreshSyncStatus();
                                 if (showToast) {
-                                    int n = sync.optJSONArray("trips") != null ? sync.optJSONArray("trips").length() : 0;
-                                    Toast.makeText(MainActivity.this, "Synced " + n + " trips + logs + garage", Toast.LENGTH_SHORT).show();
+                                    Toast.makeText(MainActivity.this, "Synced " + finalCount + " trips + logs + garage from Firebase", Toast.LENGTH_SHORT).show();
                                 }
                             }
                         });
+                    } else {
+                        long since = cacheDb.getLastSyncMs();
+                        final JSONObject sync = AssistantApiClient.fetchSync(MainActivity.this, host, since);
+                        if (sync != null) {
+                            cacheDb.applySyncPayload(sync);
+                            handler.post(new Runnable() {
+                                @Override public void run() {
+                                    JSONObject latestGar = cacheDb.getCachedGarage();
+                                    if (latestGar != null) lastGarageObj = latestGar;
+                                    if (currentTab == 1) renderTrips(cacheDb.getCachedTrips());
+                                    if (currentTab == 3) renderGarage(latestGar);
+                                    if (currentTab == 4) refreshSyncStatus();
+                                    if (showToast) {
+                                        int n = sync.optJSONArray("trips") != null ? sync.optJSONArray("trips").length() : 0;
+                                        Toast.makeText(MainActivity.this, "Synced " + n + " trips + logs + garage", Toast.LENGTH_SHORT).show();
+                                    }
+                                }
+                            });
+                        }
                     }
                 } catch (Throwable ignored) {
                 } finally {
@@ -1913,20 +1994,22 @@ public class MainActivity extends Activity {
         final String host = AssistantApiClient.getEffectiveHost(this);
         new Thread(new Runnable() {
             @Override public void run() {
-                JSONArray arr = AssistantApiClient.fetchTrips(MainActivity.this, host);
-                if (arr != null && arr.length() > 0) {
-                    cacheDb.cacheTripsList(arr);
-                }
+                boolean cloudOk = false;
                 if (FirebaseCloudClient.isSignedIn(MainActivity.this)) {
-                    JSONArray cloudTrips = FirebaseCloudClient.listUserCollectionPaged(MainActivity.this, "trips", 5000);
-                    if (cloudTrips != null && cloudTrips.length() > 0) {
-                        cacheDb.cacheTripsList(cloudTrips);
+                    JSONArray cloudTrips = FirebaseCloudClient.listUserCollectionStrict(MainActivity.this, "trips", 5000);
+                    if (cloudTrips != null) {
+                        cacheDb.replaceTripsFromCloud(cloudTrips);
+                        cloudOk = true;
+                    }
+                }
+                if (!cloudOk) {
+                    JSONArray arr = AssistantApiClient.fetchTrips(MainActivity.this, host);
+                    if (arr != null && arr.length() > 0) {
+                        cacheDb.cacheTripsList(arr);
                     }
                 }
                 final JSONArray merged = cacheDb.getCachedTrips();
-                if (merged.length() > 0) {
-                    handler.post(new Runnable() { @Override public void run() { renderTrips(merged); } });
-                }
+                handler.post(new Runnable() { @Override public void run() { renderTrips(merged); } });
             }
         }).start();
     }
@@ -2138,9 +2221,8 @@ public class MainActivity extends Activity {
     }
 
     private JSONObject fetchTripDetailWithCloudFallback(long id) {
-        final String host = AssistantApiClient.getEffectiveHost(this);
-        JSONObject detail = AssistantApiClient.fetchTripDetail(this, host, id);
-        if (detail == null && FirebaseCloudClient.isSignedIn(this)) {
+        JSONObject detail = null;
+        if (FirebaseCloudClient.isSignedIn(this)) {
             JSONObject rDoc = FirebaseCloudClient.getUserDoc(this, "trip_routes/r_" + id);
             if (rDoc != null && rDoc.has("pointsJson")) {
                 try {
@@ -2164,6 +2246,10 @@ public class MainActivity extends Activity {
                     }
                 } catch (Throwable ignored) {}
             }
+        }
+        if (detail == null) {
+            final String host = AssistantApiClient.getEffectiveHost(this);
+            detail = AssistantApiClient.fetchTripDetail(this, host, id);
         }
         if (detail != null) {
             cacheDb.cacheTripDetail(id, detail);
@@ -2205,32 +2291,100 @@ public class MainActivity extends Activity {
     }
 
     // ---- Garage (Refuels, Fuel Economy Chart & Maintenance Expenses) ----
+    private JSONObject fetchCloudGarageSnapshot() {
+        if (!FirebaseCloudClient.isSignedIn(this)) return null;
+        try {
+            JSONArray cRefs = FirebaseCloudClient.listUserCollectionStrict(this, "refuels", 400);
+            JSONArray cExps = FirebaseCloudClient.listUserCollectionStrict(this, "expenses", 400);
+            JSONObject cTot = FirebaseCloudClient.getUserDoc(this, "summary/totals");
+            JSONObject cProf = FirebaseCloudClient.getUserDoc(this, "profile/vehicle");
+            if (cRefs == null && cExps == null && cTot == null) return null;
+
+            JSONObject g = cTot != null ? cTot : new JSONObject();
+            double maxOdo = g.optDouble("latestOdometerKm", 0.0);
+            if (cRefs != null) {
+                g.put("refuels", cRefs);
+                double fTot = 0.0, litTot = 0.0;
+                for (int i = 0; i < cRefs.length(); i++) {
+                    JSONObject r = cRefs.optJSONObject(i);
+                    if (r == null) continue;
+                    fTot += r.optDouble("totalCost", 0.0);
+                    litTot += r.optDouble("liters", 0.0);
+                    double ro = r.optDouble("odometerKm", 0.0);
+                    if (ro > maxOdo) maxOdo = ro;
+                }
+                g.put("refuelCount", cRefs.length());
+                g.put("totalFuelCost", fTot);
+                g.put("totalLiters", litTot);
+            }
+            if (cExps != null) {
+                g.put("expenses", cExps);
+                double sTot = 0.0;
+                for (int i = 0; i < cExps.length(); i++) {
+                    JSONObject e = cExps.optJSONObject(i);
+                    if (e == null) continue;
+                    sTot += e.optDouble("cost", 0.0);
+                    double eo = e.optDouble("odometerKm", 0.0);
+                    if (eo > maxOdo) maxOdo = eo;
+                }
+                g.put("expenseCount", cExps.length());
+                g.put("totalServiceCost", sTot);
+            }
+            if (maxOdo > 0) g.put("latestOdometerKm", maxOdo);
+            if (cProf != null && cProf.length() > 0) g.put("vehicleProfile", cProf);
+            return g;
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private void pingHeadunitCloudPullAsync() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try { AssistantApiClient.triggerCommand(MainActivity.this, host, "/api/cloud/pull"); } catch (Throwable ignored) {}
+            }
+        }).start();
+    }
+
+    private void refreshCloudDiagnosticsAsync() {
+        if (!FirebaseCloudClient.isSignedIn(this)) return;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    boolean changed = false;
+                    JSONArray evs = FirebaseCloudClient.listUserCollectionOrderedStrict(MainActivity.this, "event_logs", "ts", true, 120);
+                    if (evs != null) { cacheDb.replaceLogsFromCloud(evs); changed = true; }
+                    JSONArray dtcs = FirebaseCloudClient.listUserCollectionOrderedStrict(MainActivity.this, "dtc_history", "ts", true, 40);
+                    if (dtcs != null) { cacheDb.replaceDtcFromCloud(dtcs); changed = true; }
+                    JSONArray dpfs = FirebaseCloudClient.listUserCollectionOrderedStrict(MainActivity.this, "dpf_regens", "startMs", true, 25);
+                    if (dpfs != null) { cacheDb.replaceDpfFromCloud(dpfs); changed = true; }
+                    if (changed) {
+                        cacheDb.putMeta("last_phone_sync_wall", String.valueOf(System.currentTimeMillis()));
+                        handler.post(new Runnable() { @Override public void run() { if (currentTab == 4) refreshSyncStatus(); } });
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }).start();
+    }
+
     private void refreshGarageAsync() {
         JSONObject cached = cacheDb.getCachedGarage();
         if (cached != null) renderGarage(cached);
         final String host = AssistantApiClient.getEffectiveHost(this);
         new Thread(new Runnable() {
             @Override public void run() {
-                JSONObject g = AssistantApiClient.fetchGarage(MainActivity.this, host);
-                if (g == null && FirebaseCloudClient.isSignedIn(MainActivity.this)) {
-                    JSONArray cRefs = FirebaseCloudClient.listUserCollectionPaged(MainActivity.this, "refuels", 400);
-                    JSONArray cExps = FirebaseCloudClient.listUserCollectionPaged(MainActivity.this, "expenses", 400);
-                    JSONObject cTot = FirebaseCloudClient.getUserDoc(MainActivity.this, "summary/totals");
-                    JSONObject cProf = FirebaseCloudClient.getUserDoc(MainActivity.this, "profile/vehicle");
-                    if ((cRefs != null && cRefs.length() > 0) || (cExps != null && cExps.length() > 0) || cTot != null) {
-                        try {
-                            g = cTot != null ? cTot : new JSONObject();
-                            if (cRefs != null) g.put("refuels", cRefs);
-                            if (cExps != null) g.put("expenses", cExps);
-                            if (cProf != null) g.put("vehicleProfile", cProf);
-                        } catch (Throwable ignored) {}
-                    }
+                JSONObject g = null;
+                JSONObject tr = null;
+                JSONObject dc = null;
+                if (FirebaseCloudClient.isSignedIn(MainActivity.this)) {
+                    g = fetchCloudGarageSnapshot();
+                    tr = FirebaseCloudClient.getUserDoc(MainActivity.this, "profile/tires");
+                    dc = FirebaseCloudClient.getUserDoc(MainActivity.this, "profile/docs");
                 }
+                if (g == null) g = AssistantApiClient.fetchGarage(MainActivity.this, host);
+                if (tr == null) tr = AssistantApiClient.fetchTires(MainActivity.this, host);
+                if (dc == null) dc = AssistantApiClient.fetchDocs(MainActivity.this, host);
                 final JSONObject fg = g;
-                JSONObject tr = AssistantApiClient.fetchTires(MainActivity.this, host);
-                if (tr == null && FirebaseCloudClient.isSignedIn(MainActivity.this)) tr = FirebaseCloudClient.getUserDoc(MainActivity.this, "profile/tires");
-                JSONObject dc = AssistantApiClient.fetchDocs(MainActivity.this, host);
-                if (dc == null && FirebaseCloudClient.isSignedIn(MainActivity.this)) dc = FirebaseCloudClient.getUserDoc(MainActivity.this, "profile/docs");
                 final JSONObject ft = tr;
                 final JSONObject fd = dc;
                 handler.post(new Runnable() {
@@ -2392,9 +2546,11 @@ public class MainActivity extends Activity {
             t2.setTextSize(12);
             card.addView(t2);
 
+            final String rDocId = item.optString("_docId", "");
             card.setOnLongClickListener(new View.OnLongClickListener() {
                 @Override public boolean onLongClick(View v) {
-                    confirmDelete("/api/refuel/del?id=" + rid, "Delete refuel entry?");
+                    confirmDelete("refuels", rid, item.optLong("ts", 0L), rDocId,
+                            "/api/refuel/del?id=" + rid, "Delete refuel entry?");
                     return true;
                 }
             });
@@ -2431,9 +2587,11 @@ public class MainActivity extends Activity {
                     @Override public void onClick(View v) { viewReceiptPhoto(pPath); }
                 });
             }
+            final String eDocId = item.optString("_docId", "");
             card.setOnLongClickListener(new View.OnLongClickListener() {
                 @Override public boolean onLongClick(View v) {
-                    confirmDelete("/api/expense/del?id=" + eid, "Delete service/expense entry?");
+                    confirmDelete("expenses", eid, item.optLong("ts", 0L), eDocId,
+                            "/api/expense/del?id=" + eid, "Delete service/expense entry?");
                     return true;
                 }
             });
@@ -2591,6 +2749,11 @@ public class MainActivity extends Activity {
     }
 
     private void confirmDelete(final String path, String msg) {
+        confirmDelete("", 0L, 0L, "", path, msg);
+    }
+
+    private void confirmDelete(final String colName, final long rowId, final long itemTs,
+                               final String explicitDocId, final String path, String msg) {
         new AlertDialog.Builder(this)
                 .setMessage(msg)
                 .setPositiveButton("Delete", new DialogInterface.OnClickListener() {
@@ -2598,7 +2761,22 @@ public class MainActivity extends Activity {
                         final String host = AssistantApiClient.getEffectiveHost(MainActivity.this);
                         new Thread(new Runnable() {
                             @Override public void run() {
-                                AssistantApiClient.triggerCommand(MainActivity.this, host, path);
+                                boolean fbOn = FirebaseCloudClient.isSignedIn(MainActivity.this);
+                                if (fbOn && !TextUtils.isEmpty(colName)) {
+                                    String docId = explicitDocId;
+                                    if (TextUtils.isEmpty(docId)) {
+                                        docId = (colName.equals("refuels") ? "r_" : (colName.equals("expenses") ? "e_" : ""))
+                                                + (rowId > 0L ? rowId : itemTs);
+                                    }
+                                    boolean delOk = FirebaseCloudClient.deleteUserDoc(MainActivity.this, colName + "/" + docId);
+                                    if (!delOk) {
+                                        cacheDb.enqueueOp("fb_delete:" + colName + "/" + docId, new JSONObject());
+                                    }
+                                    removeLocalCachedGarageItem(colName, rowId, itemTs, docId);
+                                    pingHeadunitCloudPullAsync();
+                                } else {
+                                    AssistantApiClient.triggerCommand(MainActivity.this, host, path);
+                                }
                                 handler.post(new Runnable() { @Override public void run() { refreshGarageAsync(); } });
                             }
                         }).start();
@@ -2608,54 +2786,116 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    private void removeLocalCachedGarageItem(String colName, long rowId, long itemTs, String docId) {
+        try {
+            JSONObject g = cacheDb.getCachedGarage();
+            if (g == null) return;
+            JSONArray arr = g.optJSONArray(colName);
+            if (arr == null) return;
+            JSONArray next = new JSONArray();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                boolean matchDoc = !TextUtils.isEmpty(docId) && docId.equals(o.optString("_docId", ""));
+                boolean matchId = rowId > 0L && o.optLong("id", -1L) == rowId;
+                boolean matchTs = itemTs > 0L && o.optLong("ts", -1L) == itemTs;
+                if (matchDoc || matchId || matchTs) continue;
+                next.put(o);
+            }
+            g.put(colName, next);
+            cacheDb.cacheGarage(g);
+        } catch (Throwable ignored) {}
+    }
+
     private void postGarageCmd(final String path, final JSONObject payload, final String msg) {
         final String host = AssistantApiClient.getEffectiveHost(this);
         new Thread(new Runnable() {
             @Override public void run() {
-                JSONObject res = AssistantApiClient.postJson(MainActivity.this, host, path, payload);
-                final boolean synced = res != null && (res.optBoolean("ok", false)
-                        || ("/api/vehicle/profile".equals(path) && (res.has("makeModel") || res.has("updatedMs"))));
-                if (!synced) cacheDb.enqueueOp(path, payload);
-                if (FirebaseCloudClient.isSignedIn(MainActivity.this)) {
+                final boolean fbOn = FirebaseCloudClient.isSignedIn(MainActivity.this);
+                boolean synced = false;
+                if (fbOn && payload != null) {
                     try {
                         long nowTs = System.currentTimeMillis();
-                        if ("/api/vehicle/profile".equals(path) && payload != null) {
-                            JSONObject vp = new JSONObject(payload.toString());
-                            vp.put("updatedMs", nowTs);
-                            FirebaseCloudClient.patchUserDoc(MainActivity.this, "profile/vehicle", vp);
-                        } else if ("/api/refuel/add".equals(path) && payload != null) {
-                            JSONObject r = new JSONObject(payload.toString());
-                            if (!r.has("ts")) r.put("ts", nowTs);
-                            r.put("updatedMs", nowTs);
-                            FirebaseCloudClient.patchUserDoc(MainActivity.this, "refuels/r_" + r.optLong("ts", nowTs), r);
-                        } else if ("/api/expense/add".equals(path) && payload != null) {
-                            JSONObject ex = new JSONObject(payload.toString());
-                            if (!ex.has("ts")) ex.put("ts", nowTs);
-                            ex.put("updatedMs", nowTs);
-                            FirebaseCloudClient.patchUserDoc(MainActivity.this, "expenses/e_" + ex.optLong("ts", nowTs), ex);
-                        } else if ("/api/service/update".equals(path) && payload != null) {
+                        String targetPath = null;
+                        JSONObject targetDoc = null;
+                        if ("/api/vehicle/profile".equals(path)) {
+                            targetDoc = new JSONObject(payload.toString());
+                            targetDoc.put("updatedMs", nowTs);
+                            targetPath = "profile/vehicle";
+                            cacheDb.saveCachedVehicleProfile(targetDoc);
+                        } else if ("/api/refuel/add".equals(path)) {
+                            targetDoc = new JSONObject(payload.toString());
+                            if (!targetDoc.has("ts")) targetDoc.put("ts", nowTs);
+                            long docTs = targetDoc.optLong("ts", nowTs);
+                            targetDoc.put("updatedMs", nowTs);
+                            targetPath = "refuels/r_" + docTs;
+                        } else if ("/api/expense/add".equals(path)) {
+                            targetDoc = new JSONObject(payload.toString());
+                            if (!targetDoc.has("ts")) targetDoc.put("ts", nowTs);
+                            long docTs = targetDoc.optLong("ts", nowTs);
+                            targetDoc.put("updatedMs", nowTs);
+                            targetPath = "expenses/e_" + docTs;
+                        } else if ("/api/geofence/add".equals(path)) {
+                            targetDoc = new JSONObject();
+                            targetDoc.put("name", payload.optString("name", "Zone"));
+                            targetDoc.put("lat", payload.optDouble("lat", 0.0));
+                            targetDoc.put("lon", payload.optDouble("lon", 0.0));
+                            targetDoc.put("radiusM", payload.optDouble("radiusM", 180.0));
+                            targetDoc.put("createdTs", nowTs);
+                            targetDoc.put("updatedMs", nowTs);
+                            targetPath = "geofences/g_" + nowTs;
+                        } else if ("/api/service/update".equals(path)) {
                             long sid = payload.optLong("id", 0L);
                             double odoKm = payload.optDouble("odoKm", 0.0);
                             double iv = payload.optDouble("intervalKm", 0.0);
                             double nextDue = (odoKm > 0 && iv > 0) ? (odoKm + iv) : 0.0;
-                            JSONObject sDoc = new JSONObject();
-                            sDoc.put("id", sid);
-                            sDoc.put("title", payload.optString("title"));
-                            sDoc.put("intervalKm", iv);
-                            sDoc.put("lastOdoKm", odoKm);
-                            sDoc.put("nextDueKm", nextDue);
-                            sDoc.put("dueDate", payload.optString("dueDate", ""));
-                            sDoc.put("updatedMs", nowTs);
-                            if (sid > 0) FirebaseCloudClient.patchUserDoc(MainActivity.this, "service_items/s_" + sid, sDoc);
+                            targetDoc = new JSONObject();
+                            if (sid > 0) targetDoc.put("id", sid);
+                            targetDoc.put("title", payload.optString("title"));
+                            targetDoc.put("intervalKm", iv);
+                            targetDoc.put("lastOdoKm", odoKm);
+                            targetDoc.put("nextDueKm", nextDue);
+                            targetDoc.put("dueDate", payload.optString("dueDate", ""));
+                            targetDoc.put("updatedMs", nowTs);
+                            String sKey = sid > 0 ? ("s_" + sid) : ("s_" + nowTs);
+                            targetPath = "service_items/" + sKey;
+                            double cost = payload.optDouble("cost", 0.0);
+                            if (cost > 0.0) {
+                                JSONObject exDoc = new JSONObject();
+                                exDoc.put("ts", nowTs);
+                                exDoc.put("category", "Service / Checklist");
+                                exDoc.put("title", TextUtils.isEmpty(payload.optString("title")) ? "Scheduled Maintenance" : payload.optString("title"));
+                                exDoc.put("cost", cost);
+                                exDoc.put("odometerKm", odoKm);
+                                exDoc.put("nextDueKm", nextDue);
+                                exDoc.put("notes", "Service checklist");
+                                exDoc.put("updatedMs", nowTs);
+                                String exPath = "expenses/e_" + nowTs;
+                                if (!FirebaseCloudClient.patchUserDoc(MainActivity.this, exPath, exDoc)) {
+                                    cacheDb.enqueueOp("fb_patch:" + exPath, exDoc);
+                                }
+                            }
+                        }
+                        if (targetPath != null && targetDoc != null) {
+                            synced = FirebaseCloudClient.patchUserDoc(MainActivity.this, targetPath, targetDoc);
+                            if (!synced) cacheDb.enqueueOp("fb_patch:" + targetPath, targetDoc);
+                            pingHeadunitCloudPullAsync();
                         }
                     } catch (Throwable ignored) {}
+                } else {
+                    JSONObject res = AssistantApiClient.postJson(MainActivity.this, host, path, payload);
+                    synced = res != null && (res.optBoolean("ok", false)
+                            || ("/api/vehicle/profile".equals(path) && (res.has("makeModel") || res.has("updatedMs"))));
+                    if (!synced) cacheDb.enqueueOp(path, payload);
                 }
+                final boolean finalSynced = synced;
                 handler.post(new Runnable() {
                     @Override public void run() {
                         Toast.makeText(MainActivity.this,
-                                synced ? msg : "Saved on Phone (will auto-sync to car on connect)",
+                                finalSynced ? msg : (fbOn ? "Queued offline — will sync to Firebase when online" : "Saved on Phone (will auto-sync to car on connect)"),
                                 Toast.LENGTH_LONG).show();
                         refreshGarageAsync();
+                        if ("/api/geofence/add".equals(path)) refreshGeofencesAsync();
                     }
                 });
             }
@@ -2992,11 +3232,18 @@ public class MainActivity extends Activity {
         final String host = AssistantApiClient.getEffectiveHost(this);
         new Thread(new Runnable() {
             @Override public void run() {
-                final JSONArray zs = AssistantApiClient.fetchGeofences(MainActivity.this, host);
-                if (zs != null && cacheDb != null) {
-                    cacheDb.putMeta("last_geofences_json", zs.toString());
+                JSONArray zs = null;
+                if (FirebaseCloudClient.isSignedIn(MainActivity.this)) {
+                    zs = FirebaseCloudClient.listUserCollectionStrict(MainActivity.this, "geofences", 100);
+                }
+                if (zs == null) {
+                    zs = AssistantApiClient.fetchGeofences(MainActivity.this, host);
+                }
+                final JSONArray fzs = zs;
+                if (fzs != null && cacheDb != null) {
+                    cacheDb.saveCachedGeofences(fzs);
                     handler.post(new Runnable() {
-                        @Override public void run() { if (mapWeb != null) MapWebHelper.showGeofences(mapWeb, zs); }
+                        @Override public void run() { if (mapWeb != null) MapWebHelper.showGeofences(mapWeb, fzs); }
                     });
                 }
             }
@@ -3276,16 +3523,27 @@ public class MainActivity extends Activity {
         final String host = AssistantApiClient.getEffectiveHost(this);
         new Thread(new Runnable() {
             @Override public void run() {
-                JSONObject tmpRes = AssistantApiClient.fetchServiceChecklist(MainActivity.this, host);
-                if (tmpRes == null && FirebaseCloudClient.isSignedIn(MainActivity.this)) {
-                    JSONArray cItems = FirebaseCloudClient.listUserCollectionPaged(MainActivity.this, "service_items", 50);
+                JSONObject tmpRes = null;
+                if (FirebaseCloudClient.isSignedIn(MainActivity.this)) {
+                    JSONArray cItems = FirebaseCloudClient.listUserCollectionStrict(MainActivity.this, "service_items", 50);
                     if (cItems != null && cItems.length() > 0) {
                         try {
+                            JSONObject cTot = FirebaseCloudClient.getUserDoc(MainActivity.this, "summary/totals");
+                            double odo = Math.max(latestOdometerKm, cTot != null ? cTot.optDouble("latestOdometerKm", 0.0) : 0.0);
+                            for (int i = 0; i < cItems.length(); i++) {
+                                JSONObject s = cItems.optJSONObject(i);
+                                if (s == null) continue;
+                                double due = s.optDouble("nextDueKm", 0.0);
+                                s.put("kmLeft", (due > 0 && odo > 0) ? (due - odo) : -999999.0);
+                            }
                             tmpRes = new JSONObject();
-                            tmpRes.put("odometerKm", latestOdometerKm);
+                            tmpRes.put("odometerKm", odo);
                             tmpRes.put("items", cItems);
                         } catch (Throwable ignored) {}
                     }
+                }
+                if (tmpRes == null) {
+                    tmpRes = AssistantApiClient.fetchServiceChecklist(MainActivity.this, host);
                 }
                 final JSONObject res = tmpRes;
                 handler.post(new Runnable() {
@@ -4686,14 +4944,20 @@ public class MainActivity extends Activity {
         final String host = AssistantApiClient.getEffectiveHost(this);
         new Thread(new Runnable() {
             @Override public void run() {
-                JSONObject r = AssistantApiClient.saveTires(MainActivity.this, host, p);
-                if (FirebaseCloudClient.isSignedIn(MainActivity.this)) {
-                    FirebaseCloudClient.patchUserDoc(MainActivity.this, "profile/tires", r != null ? r : p);
+                boolean fbOn = FirebaseCloudClient.isSignedIn(MainActivity.this);
+                JSONObject fr = p;
+                if (fbOn) {
+                    boolean ok = FirebaseCloudClient.patchUserDoc(MainActivity.this, "profile/tires", p);
+                    if (!ok) cacheDb.enqueueOp("fb_patch:profile/tires", p);
+                    pingHeadunitCloudPullAsync();
+                } else {
+                    JSONObject r = AssistantApiClient.saveTires(MainActivity.this, host, p);
+                    if (r != null) fr = r;
                 }
-                final JSONObject fr = r != null ? r : p;
+                final JSONObject outTires = fr;
                 handler.post(new Runnable() {
                     @Override public void run() {
-                        renderTiresAndDocsCard(fr, null);
+                        renderTiresAndDocsCard(outTires, null);
                         Toast.makeText(MainActivity.this, "Tire sets updated (" + activeSet + ")", Toast.LENGTH_SHORT).show();
                     }
                 });
@@ -4737,14 +5001,20 @@ public class MainActivity extends Activity {
                         final String host = AssistantApiClient.getEffectiveHost(MainActivity.this);
                         new Thread(new Runnable() {
                             @Override public void run() {
-                                JSONObject r = AssistantApiClient.saveDocs(MainActivity.this, host, p);
-                                if (FirebaseCloudClient.isSignedIn(MainActivity.this)) {
-                                    FirebaseCloudClient.patchUserDoc(MainActivity.this, "profile/docs", r != null ? r : p);
+                                boolean fbOn = FirebaseCloudClient.isSignedIn(MainActivity.this);
+                                JSONObject fd = p;
+                                if (fbOn) {
+                                    boolean ok = FirebaseCloudClient.patchUserDoc(MainActivity.this, "profile/docs", p);
+                                    if (!ok) cacheDb.enqueueOp("fb_patch:profile/docs", p);
+                                    pingHeadunitCloudPullAsync();
+                                } else {
+                                    JSONObject r = AssistantApiClient.saveDocs(MainActivity.this, host, p);
+                                    if (r != null) fd = r;
                                 }
-                                final JSONObject fd = r != null ? r : p;
+                                final JSONObject outDocs = fd;
                                 handler.post(new Runnable() {
                                     @Override public void run() {
-                                        renderTiresAndDocsCard(null, fd);
+                                        renderTiresAndDocsCard(null, outDocs);
                                         Toast.makeText(MainActivity.this, "Saved document expiry reminders!", Toast.LENGTH_SHORT).show();
                                     }
                                 });
@@ -4843,16 +5113,34 @@ public class MainActivity extends Activity {
                         final String host = AssistantApiClient.getEffectiveHost(MainActivity.this);
                         new Thread(new Runnable() {
                             @Override public void run() {
-                                final JSONObject r = AssistantApiClient.setTripTag(MainActivity.this, host, tripId, chosen);
+                                boolean ok = false;
+                                if (FirebaseCloudClient.isSignedIn(MainActivity.this)) {
+                                    try {
+                                        JSONObject patch = new JSONObject();
+                                        patch.put("id", tripId);
+                                        patch.put("tag", chosen);
+                                        patch.put("updatedMs", System.currentTimeMillis());
+                                        ok = FirebaseCloudClient.patchUserDoc(MainActivity.this, "trips/t_" + tripId, patch);
+                                        if (!ok) {
+                                            cacheDb.enqueueOp("fb_patch:trips/t_" + tripId, patch);
+                                            ok = true;
+                                        }
+                                        pingHeadunitCloudPullAsync();
+                                    } catch (Throwable ignored) {}
+                                } else {
+                                    JSONObject r = AssistantApiClient.setTripTag(MainActivity.this, host, tripId, chosen);
+                                    ok = r != null && r.optBoolean("ok");
+                                }
+                                final boolean finalOk = ok;
                                 handler.post(new Runnable() {
                                     @Override public void run() {
-                                        if (r != null && r.optBoolean("ok")) {
+                                        if (finalOk) {
                                             Toast.makeText(MainActivity.this,
                                                     chosen.isEmpty() ? "Cleared trip tag" : ("Tagged as " + chosen),
                                                     Toast.LENGTH_SHORT).show();
                                             refreshTripsAsync();
                                         } else {
-                                            Toast.makeText(MainActivity.this, "Connect to car to update trip tag", Toast.LENGTH_SHORT).show();
+                                            Toast.makeText(MainActivity.this, "Connect to car or Firebase to update trip tag", Toast.LENGTH_SHORT).show();
                                         }
                                     }
                                 });
@@ -4869,11 +5157,18 @@ public class MainActivity extends Activity {
         Toast.makeText(this, "Ranking fuel stations & trip categories...", Toast.LENGTH_SHORT).show();
         new Thread(new Runnable() {
             @Override public void run() {
-                final JSONObject res = AssistantApiClient.fetchStations(MainActivity.this, host);
+                JSONObject res = null;
+                if (FirebaseCloudClient.isSignedIn(MainActivity.this)) {
+                    res = buildStationsAndTagsFromCloud();
+                }
+                if (res == null) {
+                    res = AssistantApiClient.fetchStations(MainActivity.this, host);
+                }
+                final JSONObject finalRes = res;
                 handler.post(new Runnable() {
                     @Override public void run() {
                         StringBuilder sb = new StringBuilder("=== FUEL STATION RANKING ===\n");
-                        JSONArray st = res != null ? res.optJSONArray("stations") : null;
+                        JSONArray st = finalRes != null ? finalRes.optJSONArray("stations") : null;
                         if (st != null && st.length() > 0) {
                             for (int i = 0; i < st.length(); i++) {
                                 JSONObject o = st.optJSONObject(i);
@@ -4886,7 +5181,7 @@ public class MainActivity extends Activity {
                             sb.append("Log refuels with station names to rank stations.\n");
                         }
                         sb.append("\n=== TRIP CATEGORY TOTALS ===\n");
-                        JSONObject tags = res != null ? res.optJSONObject("tags") : null;
+                        JSONObject tags = finalRes != null ? finalRes.optJSONObject("tags") : null;
                         if (tags != null && tags.length() > 0) {
                             java.util.Iterator<String> it = tags.keys();
                             while (it.hasNext()) {
@@ -5105,6 +5400,96 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private JSONObject buildStationsAndTagsFromCloud() {
+        try {
+            JSONArray refs = FirebaseCloudClient.listUserCollectionStrict(this, "refuels", 400);
+            if (refs == null) {
+                JSONObject g = cacheDb.getCachedGarage();
+                refs = g != null ? g.optJSONArray("refuels") : new JSONArray();
+            }
+            JSONArray trips = FirebaseCloudClient.listUserCollectionStrict(this, "trips", 5000);
+            if (trips == null) trips = cacheDb.getCachedTrips();
+
+            java.util.HashMap<String, double[]> stMap = new java.util.HashMap<>();
+            if (refs != null) {
+                for (int i = 0; i < refs.length(); i++) {
+                    JSONObject r = refs.optJSONObject(i);
+                    if (r == null) continue;
+                    String st = r.optString("station", "").trim();
+                    if (st.isEmpty()) st = "Unknown";
+                    double[] agg = stMap.get(st);
+                    if (agg == null) { agg = new double[5]; stMap.put(st, agg); }
+                    agg[0] += 1;
+                    agg[1] += r.optDouble("liters", 0.0);
+                    agg[2] += r.optDouble("totalCost", 0.0);
+                    double l100 = r.optDouble("calcL100", 0.0);
+                    if (l100 > 0) { agg[3] += l100; agg[4] += 1; }
+                }
+            }
+            JSONArray stArr = new JSONArray();
+            for (java.util.Map.Entry<String, double[]> e : stMap.entrySet()) {
+                double[] a = e.getValue();
+                JSONObject o = new JSONObject();
+                o.put("station", e.getKey());
+                o.put("fills", (int) a[0]);
+                o.put("liters", a[1]);
+                o.put("cost", a[2]);
+                o.put("avgPricePerL", a[1] > 0 ? a[2] / a[1] : 0.0);
+                o.put("avgL100", a[4] > 0 ? a[3] / a[4] : 0.0);
+                stArr.put(o);
+            }
+            JSONObject tagMap = new JSONObject();
+            if (trips != null) {
+                for (int i = 0; i < trips.length(); i++) {
+                    JSONObject t = trips.optJSONObject(i);
+                    if (t == null) continue;
+                    String tag = t.optString("tag", "").trim();
+                    if (tag.isEmpty()) continue;
+                    JSONObject cur = tagMap.optJSONObject(tag);
+                    if (cur == null) cur = new JSONObject();
+                    cur.put("trips", cur.optInt("trips", 0) + 1);
+                    cur.put("km", cur.optDouble("km", 0.0) + t.optDouble("distanceKm", 0.0));
+                    cur.put("liters", cur.optDouble("liters", 0.0) + t.optDouble("fuelLiters", 0.0));
+                    tagMap.put(tag, cur);
+                }
+            }
+            JSONObject out = new JSONObject();
+            out.put("stations", stArr);
+            out.put("tags", tagMap);
+            return out;
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    private String buildReimburseCsvFromCloud(String filterTag) {
+        try {
+            JSONArray trips = FirebaseCloudClient.listUserCollectionStrict(this, "trips", 5000);
+            if (trips == null) trips = cacheDb.getCachedTrips();
+            if (trips == null || trips.length() == 0) return "";
+            StringBuilder sb = new StringBuilder("ID,Date,Tag,DistanceKm,DurationSec,FuelLiters,AvgKmh,MaxKmh,Score,StartOdo,EndOdo\n");
+            SimpleDateFormat iso = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US);
+            for (int i = 0; i < trips.length(); i++) {
+                JSONObject t = trips.optJSONObject(i);
+                if (t == null) continue;
+                String tag = t.optString("tag", "");
+                if (!TextUtils.isEmpty(filterTag) && !filterTag.equalsIgnoreCase(tag)) continue;
+                sb.append(t.optLong("id")).append(",")
+                  .append(iso.format(new Date(t.optLong("startMs", 0L)))).append(",")
+                  .append(tag.replace(",", " ")).append(",")
+                  .append(String.format(Locale.US, "%.2f", t.optDouble("distanceKm", 0.0))).append(",")
+                  .append(t.optLong("durationSec", 0L)).append(",")
+                  .append(String.format(Locale.US, "%.2f", t.optDouble("fuelLiters", 0.0))).append(",")
+                  .append(String.format(Locale.US, "%.1f", t.optDouble("avgSpeed", 0.0))).append(",")
+                  .append(String.format(Locale.US, "%.1f", t.optDouble("maxSpeed", 0.0))).append(",")
+                  .append(t.optInt("driverScore", 0)).append(",")
+                  .append(String.format(Locale.US, "%.1f", t.optDouble("startOdoKm", 0.0))).append(",")
+                  .append(String.format(Locale.US, "%.1f", t.optDouble("endOdoKm", 0.0))).append("\n");
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
     private void exportReimburseCsv() {
         final String[] tags = {"", "Business", "Cross-Border", "Private", "Commute"};
         final String[] labels = {"All Trips", "💼 Business Only", "🛂 Cross-Border Only", "🏠 Private Only", "🚗 Commute Only"};
@@ -5115,14 +5500,20 @@ public class MainActivity extends Activity {
                         final String host = AssistantApiClient.getEffectiveHost(MainActivity.this);
                         new Thread(new Runnable() {
                             @Override public void run() {
-                                final String csv = AssistantApiClient.fetchReimburseCsv(MainActivity.this, host, tags[w]);
+                                String csv = FirebaseCloudClient.isSignedIn(MainActivity.this)
+                                        ? buildReimburseCsvFromCloud(tags[w])
+                                        : "";
+                                if (TextUtils.isEmpty(csv)) {
+                                    csv = AssistantApiClient.fetchReimburseCsv(MainActivity.this, host, tags[w]);
+                                }
+                                final String finalCsv = csv;
                                 handler.post(new Runnable() {
                                     @Override public void run() {
-                                        if (TextUtils.isEmpty(csv)) {
-                                            Toast.makeText(MainActivity.this, "Connect to car to export CSV", Toast.LENGTH_SHORT).show();
+                                        if (TextUtils.isEmpty(finalCsv)) {
+                                            Toast.makeText(MainActivity.this, "No trips found to export", Toast.LENGTH_SHORT).show();
                                             return;
                                         }
-                                        shareTextFile("PassatB7_Trips_" + (tags[w].isEmpty() ? "All" : tags[w]) + ".csv", csv);
+                                        shareTextFile("PassatB7_Trips_" + (tags[w].isEmpty() ? "All" : tags[w]) + ".csv", finalCsv);
                                     }
                                 });
                             }

@@ -215,6 +215,9 @@ public final class TripDatabase extends SQLiteOpenHelper {
         try { db.execSQL("ALTER TABLE trips ADD COLUMN peak_hp REAL DEFAULT 0"); } catch (Throwable ignored) {}
         try { db.execSQL("ALTER TABLE trips ADD COLUMN peak_nm REAL DEFAULT 0"); } catch (Throwable ignored) {}
         try { db.execSQL("ALTER TABLE trips ADD COLUMN cold_boosts INTEGER DEFAULT 0"); } catch (Throwable ignored) {}
+        try { db.execSQL("ALTER TABLE refuels ADD COLUMN cloud_doc_id TEXT DEFAULT ''"); } catch (Throwable ignored) {}
+        try { db.execSQL("ALTER TABLE expenses ADD COLUMN cloud_doc_id TEXT DEFAULT ''"); } catch (Throwable ignored) {}
+        try { db.execSQL("ALTER TABLE geofences ADD COLUMN cloud_doc_id TEXT DEFAULT ''"); } catch (Throwable ignored) {}
         try { db.execSQL("CREATE TABLE IF NOT EXISTS kv_store (k TEXT PRIMARY KEY, v TEXT)"); } catch (Throwable ignored) {}
     }
 
@@ -956,6 +959,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
         }
         logEvent("INFO", "TRIP", String.format("Finished trip #%d: %.2f km, Odo %.0f->%.0f km, max %.0f km/h",
                 endedId, activeDistanceKm, activeStartOdoKm, activeEndOdoKm, activeMaxSpeed));
+        FirebaseCloudClient.requestCloudSyncSoon(ctx, t, this);
     }
 
     private void checkAutoRefuelDelta(CarTelemetry t, float spd, long now) {
@@ -1835,6 +1839,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
             }
             ed.apply();
             logEvent("INFO", "PERF", String.format("%s: %.2f (%.0f · %.2fb)", type, val, auxSpdOrSec, runPeakBoostBar));
+            FirebaseCloudClient.requestCloudSyncSoon(ctx, t, this);
         } catch (Throwable ignored) {}
     }
 
@@ -2021,22 +2026,28 @@ public final class TripDatabase extends SQLiteOpenHelper {
         cv.put("created_ts", System.currentTimeMillis());
         long id = getWritableDatabase().insert("geofences", null, cv);
         logEvent("INFO", "ZONE", "Added Geofence '" + cv.getAsString("name") + "' (" + Math.round(radiusM) + "m)");
+        FirebaseCloudClient.requestCloudSyncSoon(ctx, null, this);
         return id;
     }
 
     public synchronized void deleteGeofence(long id) {
+        String docId = getRowCloudDocId("geofences", id);
         getWritableDatabase().delete("geofences", "id=?", new String[]{String.valueOf(id)});
+        enqueuePendingCloudDelete("geofences/" + (!TextUtils.isEmpty(docId) ? docId : ("g_" + id)));
+        FirebaseCloudClient.requestCloudSyncSoon(ctx, null, this);
     }
 
     public synchronized JSONArray listGeofencesJson() {
         JSONArray arr = new JSONArray();
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT id,name,lat,lon,radius_m,created_ts FROM geofences ORDER BY id DESC LIMIT 30", null)) {
+                "SELECT id,name,lat,lon,radius_m,created_ts,COALESCE(cloud_doc_id,'') FROM geofences ORDER BY id DESC LIMIT 30", null)) {
             while (c.moveToNext()) {
                 JSONObject o = new JSONObject();
                 o.put("id", c.getLong(0)); o.put("name", c.getString(1));
                 o.put("lat", c.getDouble(2)); o.put("lon", c.getDouble(3));
                 o.put("radiusM", c.getDouble(4)); o.put("createdTs", c.getLong(5));
+                String cd = c.getString(6);
+                if (!TextUtils.isEmpty(cd)) o.put("_docId", cd);
                 arr.put(o);
             }
         } catch (Throwable ignored) {}
@@ -2131,6 +2142,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
             getWritableDatabase().insert("dtc_history", null, cv);
             logEvent("CLEARED".equals(status) ? "INFO" : "WARN", "DTC",
                     status + ": " + code + " @ " + String.format("%.0f", odo) + " km (" + note + ")");
+            FirebaseCloudClient.requestCloudSyncSoon(ctx, t, this);
         } catch (Throwable ignored) {}
     }
 
@@ -2237,6 +2249,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 String.format("DPF Regen %s: %d min, %.1f km, peak %.0f°C (%s)",
                         status, durSec / 60L, distKm, activeRegenPeakTempC, endNote));
         activeRegenId = -1L;
+        FirebaseCloudClient.requestCloudSyncSoon(ctx, t, this);
     }
 
     public synchronized JSONObject markManualRegen(CarTelemetry t, String action) {
@@ -2267,6 +2280,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
                         .apply();
             }
             logEvent("INFO", "DPF", String.format("Logged manual DPF regen @ %.0f km", odo));
+            FirebaseCloudClient.requestCloudSyncSoon(ctx, t, this);
         }
         return getDpfSummaryJson(t, 0L);
     }
@@ -2369,11 +2383,15 @@ public final class TripDatabase extends SQLiteOpenHelper {
             persistRunningOdo();
         }
         logEvent("INFO", "FUEL", String.format("Refuel %.1f L @ %.0f km (%.2f)", liters, odoKm, tot));
+        FirebaseCloudClient.requestCloudSyncSoon(ctx, null, this);
         return id;
     }
 
     public synchronized void deleteRefuel(long id) {
+        String docId = getRowCloudDocId("refuels", id);
         getWritableDatabase().delete("refuels", "id=?", new String[]{String.valueOf(id)});
+        enqueuePendingCloudDelete("refuels/" + (!TextUtils.isEmpty(docId) ? docId : ("r_" + id)));
+        FirebaseCloudClient.requestCloudSyncSoon(ctx, null, this);
     }
 
     public synchronized long addExpense(String category, String title, double odoKm, double cost,
@@ -2407,11 +2425,15 @@ public final class TripDatabase extends SQLiteOpenHelper {
             persistRunningOdo();
         }
         logEvent("INFO", "GARAGE", "Expense [" + category + "] " + cleanTitle + " = " + cost);
+        FirebaseCloudClient.requestCloudSyncSoon(ctx, null, this);
         return id;
     }
 
     public synchronized void deleteExpense(long id) {
+        String docId = getRowCloudDocId("expenses", id);
         getWritableDatabase().delete("expenses", "id=?", new String[]{String.valueOf(id)});
+        enqueuePendingCloudDelete("expenses/" + (!TextUtils.isEmpty(docId) ? docId : ("e_" + id)));
+        FirebaseCloudClient.requestCloudSyncSoon(ctx, null, this);
     }
 
     public synchronized GarageSummary getGarageSummary(CarTelemetry t) {
@@ -2690,7 +2712,10 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 if (changed || !cur.has("updatedMs")) {
                     cur.put("updatedMs", System.currentTimeMillis());
                     putKv("vehicle_profile", cur.toString());
-                    if (logChange) logEvent("INFO", "GARAGE", "Updated Vehicle Profile & Purchase History");
+                    if (logChange) {
+                        logEvent("INFO", "GARAGE", "Updated Vehicle Profile & Purchase History");
+                        FirebaseCloudClient.requestCloudSyncSoon(ctx, null, this);
+                    }
                 }
             } catch (Throwable ignored) {}
         }
@@ -3031,6 +3056,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
         if (cost > 0) {
             addExpense("Service / Checklist", TextUtils.isEmpty(title) ? "Scheduled Maintenance" : title, curOdo, cost, nextDue, "Service checklist", "");
         }
+        FirebaseCloudClient.requestCloudSyncSoon(ctx, null, this);
         return listServiceChecklistJson(null);
     }
 
@@ -3109,14 +3135,22 @@ public final class TripDatabase extends SQLiteOpenHelper {
             o.put("ttsEnabled", TtsAnnouncer.isEnabled(ctx));
             o.put("hudEnabled", t != null && t.hudEnabled);
             o.put("runningOdoKm", runningOdoKm);
-            o.put("updatedMs", System.currentTimeMillis());
+            o.put("updatedMs", sp.getLong("cfg_updated_ms", System.currentTimeMillis()));
         } catch (Throwable ignored) {}
         return o;
     }
 
     public synchronized void applyCarSettingsJson(JSONObject s, CarTelemetry t) {
+        applyCarSettingsJson(s, t, false);
+    }
+
+    public synchronized void applyCarSettingsJson(JSONObject s, CarTelemetry t, boolean fromCloud) {
         if (s == null) return;
         SharedPreferences sp = ctx.getSharedPreferences("passatb7_car_cfg", Context.MODE_PRIVATE);
+        long localTs = sp.getLong("cfg_updated_ms", 0L);
+        long cloudTs = s.optLong("updatedMs", 0L);
+        if (fromCloud && localTs > 0L && cloudTs > 0L && cloudTs < localTs) return;
+        long nextTs = fromCloud && cloudTs > 0L ? cloudTs : System.currentTimeMillis();
         sp.edit()
                 .putString("currency_code", s.optString("currencyCode", sp.getString("currency_code", "BAM")))
                 .putString("currency_sym", s.optString("currencySymbol", sp.getString("currency_sym", "KM")))
@@ -3128,7 +3162,9 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 .putInt("spd_lim", s.optInt("speedLimitWarnKmh", sp.getInt("spd_lim", 0)))
                 .putFloat("disp_l", (float) s.optDouble("engineDisplacementL", sp.getFloat("disp_l", 2.0f)))
                 .putBoolean("diesel", s.optBoolean("isDiesel", sp.getBoolean("diesel", true)))
+                .putLong("cfg_updated_ms", nextTs)
                 .apply();
+        if (!fromCloud) FirebaseCloudClient.requestCloudSyncSoon(ctx, t, this);
         if (s.has("ttsEnabled")) TtsAnnouncer.setEnabled(ctx, s.optBoolean("ttsEnabled", true));
         double rodo = s.optDouble("runningOdoKm", 0.0);
         if (rodo > runningOdoKm) { runningOdoKm = rodo; persistRunningOdo(); }
@@ -3258,7 +3294,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
     public synchronized JSONArray listRefuelsAfterIdJson(long afterId, int limit) {
         JSONArray arr = new JSONArray();
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT id,ts,odometer_km,liters,price_per_liter,total_cost,full_tank,fuel_type,station,notes FROM refuels WHERE id > ? ORDER BY id ASC LIMIT ?",
+                "SELECT id,ts,odometer_km,liters,price_per_liter,total_cost,full_tank,fuel_type,station,notes,COALESCE(cloud_doc_id,'') FROM refuels WHERE id > ? ORDER BY id ASC LIMIT ?",
                 new String[]{String.valueOf(afterId), String.valueOf(limit)})) {
             while (c.moveToNext()) {
                 JSONObject r = new JSONObject();
@@ -3271,6 +3307,8 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 r.put("fuelType", TextUtils.isEmpty(c.getString(7)) ? "Diesel" : c.getString(7));
                 r.put("station", c.getString(8) == null ? "" : c.getString(8));
                 r.put("notes", c.getString(9) == null ? "" : c.getString(9));
+                String cd = c.getString(10);
+                if (!TextUtils.isEmpty(cd)) r.put("_docId", cd);
                 arr.put(r);
             }
         } catch (Throwable ignored) {}
@@ -3280,7 +3318,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
     public synchronized JSONArray listExpensesAfterIdJson(long afterId, int limit) {
         JSONArray arr = new JSONArray();
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT id,ts,category,title,odometer_km,cost,next_due_km,notes,photo_path FROM expenses WHERE id > ? ORDER BY id ASC LIMIT ?",
+                "SELECT id,ts,category,title,odometer_km,cost,next_due_km,notes,photo_path,COALESCE(cloud_doc_id,'') FROM expenses WHERE id > ? ORDER BY id ASC LIMIT ?",
                 new String[]{String.valueOf(afterId), String.valueOf(limit)})) {
             while (c.moveToNext()) {
                 JSONObject e = new JSONObject();
@@ -3293,6 +3331,8 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 e.put("nextDueKm", Math.max(0.0, c.getDouble(6)));
                 e.put("notes", c.getString(7) == null ? "" : c.getString(7));
                 e.put("photoPath", c.getString(8) == null ? "" : c.getString(8));
+                String cd = c.getString(9);
+                if (!TextUtils.isEmpty(cd)) e.put("_docId", cd);
                 arr.put(e);
             }
         } catch (Throwable ignored) {}
@@ -3384,8 +3424,12 @@ public final class TripDatabase extends SQLiteOpenHelper {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
-            if (settings != null && settings.length() > 0) { applyCarSettingsJson(settings, t); restored++; }
-            if (profile != null && profile.length() > 0) { saveVehicleProfileJson(profile, false); restored++; }
+            if (settings != null && settings.length() > 0) { applyCarSettingsJson(settings, t, true); restored++; }
+            if (profile != null && profile.length() > 0) {
+                long locP = getVehicleProfileJson().optLong("updatedMs", 0L);
+                long cldP = profile.optLong("updatedMs", 0L);
+                if (cldP >= locP || locP == 0L) { saveVehicleProfileJson(profile, false); restored++; }
+            }
             if (totals != null) {
                 double ro = totals.optDouble("runningOdoKm", 0.0);
                 if (ro > runningOdoKm) { runningOdoKm = ro; persistRunningOdo(); }
@@ -3469,15 +3513,23 @@ public final class TripDatabase extends SQLiteOpenHelper {
                     JSONObject r = refuels.optJSONObject(i);
                     if (r == null) continue;
                     long ts = r.optLong("ts", 0L);
-                    if (!existsRow(db, "refuels", "ts=?", new String[]{String.valueOf(ts)})) {
+                    String docId = r.optString("_docId", "");
+                    if (!existsRow(db, "refuels", "CAST(ts/60000 AS INTEGER)=? AND ROUND(liters*100)=?",
+                            new String[]{String.valueOf(ts / 60000L), String.valueOf(Math.round(r.optDouble("liters") * 100.0))})) {
                         ContentValues cv = new ContentValues();
                         cv.put("ts", ts); cv.put("odometer_km", r.optDouble("odometerKm"));
                         cv.put("liters", r.optDouble("liters")); cv.put("price_per_liter", r.optDouble("pricePerLiter", r.optDouble("pricePerL", 0.0)));
                         cv.put("total_cost", r.optDouble("totalCost")); cv.put("full_tank", r.optBoolean("fullTank") ? 1 : 0);
                         cv.put("fuel_type", r.optString("fuelType", "Diesel"));
                         cv.put("station", r.optString("station", "")); cv.put("notes", r.optString("notes", ""));
+                        if (!TextUtils.isEmpty(docId)) cv.put("cloud_doc_id", docId);
                         db.insert("refuels", null, cv);
                         restored++;
+                    } else if (!TextUtils.isEmpty(docId)) {
+                        ContentValues cv = new ContentValues();
+                        cv.put("cloud_doc_id", docId);
+                        db.update("refuels", cv, "CAST(ts/60000 AS INTEGER)=? AND ROUND(liters*100)=? AND COALESCE(cloud_doc_id,'')=''",
+                                new String[]{String.valueOf(ts / 60000L), String.valueOf(Math.round(r.optDouble("liters") * 100.0))});
                     }
                 }
             }
@@ -3486,6 +3538,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
                     JSONObject e = expenses.optJSONObject(i);
                     if (e == null) continue;
                     long ts = e.optLong("ts", 0L);
+                    String docId = e.optString("_docId", "");
                     if (!existsRow(db, "expenses", "CAST(ts/60000 AS INTEGER)=? AND LOWER(TRIM(title))=LOWER(TRIM(?))",
                             new String[]{String.valueOf(ts / 60000L), e.optString("title", "")})) {
                         ContentValues cv = new ContentValues();
@@ -3493,8 +3546,14 @@ public final class TripDatabase extends SQLiteOpenHelper {
                         cv.put("title", e.optString("title", "")); cv.put("odometer_km", e.optDouble("odometerKm"));
                         cv.put("cost", e.optDouble("cost")); cv.put("next_due_km", e.optDouble("nextDueKm"));
                         cv.put("notes", e.optString("notes", "")); cv.put("photo_path", e.optString("photoPath", ""));
+                        if (!TextUtils.isEmpty(docId)) cv.put("cloud_doc_id", docId);
                         db.insert("expenses", null, cv);
                         restored++;
+                    } else if (!TextUtils.isEmpty(docId)) {
+                        ContentValues cv = new ContentValues();
+                        cv.put("cloud_doc_id", docId);
+                        db.update("expenses", cv, "CAST(ts/60000 AS INTEGER)=? AND LOWER(TRIM(title))=LOWER(TRIM(?)) AND COALESCE(cloud_doc_id,'')=''",
+                                new String[]{String.valueOf(ts / 60000L), e.optString("title", "")});
                     }
                 }
             }
@@ -3517,7 +3576,8 @@ public final class TripDatabase extends SQLiteOpenHelper {
                     JSONObject d = dtcs.optJSONObject(i);
                     if (d == null) continue;
                     long ts = d.optLong("ts", 0L);
-                    String code = d.optString("code", "");
+                    String code = d.optString("code", "").toUpperCase(java.util.Locale.US);
+                    if (code.startsWith("P0C") || code.startsWith("P0D") || code.startsWith("P0E") || code.startsWith("P0F")) continue;
                     if (!existsRow(db, "dtc_history", "ts=? AND code=?", new String[]{String.valueOf(ts), code})) {
                         ContentValues cv = new ContentValues();
                         cv.put("ts", ts); cv.put("code", code); cv.put("status", d.optString("status", "STORED"));
@@ -3568,12 +3628,18 @@ public final class TripDatabase extends SQLiteOpenHelper {
                     JSONObject z = zones.optJSONObject(i);
                     if (z == null) continue;
                     String nm = z.optString("name", "");
+                    String zDoc = z.optString("_docId", "");
                     if (!nm.isEmpty() && !existsRow(db, "geofences", "name=?", new String[]{nm})) {
                         ContentValues cv = new ContentValues();
                         cv.put("name", nm); cv.put("lat", z.optDouble("lat")); cv.put("lon", z.optDouble("lon"));
                         cv.put("radius_m", z.optDouble("radiusM", 180)); cv.put("created_ts", z.optLong("createdTs", System.currentTimeMillis()));
+                        if (!TextUtils.isEmpty(zDoc)) cv.put("cloud_doc_id", zDoc);
                         db.insert("geofences", null, cv);
                         restored++;
+                    } else if (!nm.isEmpty() && !TextUtils.isEmpty(zDoc)) {
+                        ContentValues cv = new ContentValues();
+                        cv.put("cloud_doc_id", zDoc);
+                        db.update("geofences", cv, "name=? AND COALESCE(cloud_doc_id,'')=''", new String[]{nm});
                     }
                 }
             }
@@ -3598,6 +3664,83 @@ public final class TripDatabase extends SQLiteOpenHelper {
         }
         logEvent("INFO", "CLOUD", "Restored " + restored + " records from Firestore Cloud");
         return restored;
+    }
+
+    private String getRowCloudDocId(String table, long id) {
+        try (Cursor c = getReadableDatabase().rawQuery(
+                "SELECT COALESCE(cloud_doc_id,'') FROM " + table + " WHERE id=? LIMIT 1",
+                new String[]{String.valueOf(id)})) {
+            if (c.moveToFirst()) return c.getString(0);
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    public synchronized void setCloudDocId(String table, long id, String docId) {
+        if (TextUtils.isEmpty(docId)) return;
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put("cloud_doc_id", docId);
+            getWritableDatabase().update(table, cv, "id=?", new String[]{String.valueOf(id)});
+        } catch (Throwable ignored) {}
+    }
+
+    private synchronized void enqueuePendingCloudDelete(String relPath) {
+        if (TextUtils.isEmpty(relPath)) return;
+        try {
+            String raw = getKv("pending_cloud_deletes", "[]");
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                if (relPath.equals(arr.optString(i))) return;
+            }
+            arr.put(relPath);
+            putKv("pending_cloud_deletes", arr.toString());
+        } catch (Throwable ignored) {}
+    }
+
+    public synchronized java.util.List<String> popPendingCloudDeletes() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        try {
+            String raw = getKv("pending_cloud_deletes", "[]");
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                String s = arr.optString(i, "");
+                if (!s.isEmpty()) out.add(s);
+            }
+            if (!out.isEmpty()) putKv("pending_cloud_deletes", "[]");
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    public synchronized void requeuePendingCloudDeletes(java.util.List<String> relPaths) {
+        if (relPaths == null) return;
+        for (String p : relPaths) enqueuePendingCloudDelete(p);
+    }
+
+    public synchronized void reconcileCloudDeletions(JSONArray cloudRefs, JSONArray cloudExps, JSONArray cloudZones) {
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            reconcileTableCloudDeletes(db, "refuels", cloudRefs);
+            reconcileTableCloudDeletes(db, "expenses", cloudExps);
+            reconcileTableCloudDeletes(db, "geofences", cloudZones);
+        } catch (Throwable ignored) {}
+    }
+
+    private void reconcileTableCloudDeletes(SQLiteDatabase db, String table, JSONArray cloudArr) {
+        if (cloudArr == null) return;
+        java.util.HashSet<String> keepIds = new java.util.HashSet<>();
+        for (int i = 0; i < cloudArr.length(); i++) {
+            JSONObject o = cloudArr.optJSONObject(i);
+            if (o != null && !TextUtils.isEmpty(o.optString("_docId"))) keepIds.add(o.optString("_docId"));
+        }
+        try (Cursor c = db.rawQuery("SELECT id, cloud_doc_id FROM " + table + " WHERE COALESCE(cloud_doc_id,'') != ''", null)) {
+            while (c.moveToNext()) {
+                long lid = c.getLong(0);
+                String cid = c.getString(1);
+                if (!keepIds.contains(cid)) {
+                    db.delete(table, "id=?", new String[]{String.valueOf(lid)});
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 
     private static boolean existsRow(SQLiteDatabase db, String tbl, String where, String[] args) {
@@ -3813,24 +3956,33 @@ public final class TripDatabase extends SQLiteOpenHelper {
     }
 
     public synchronized JSONObject saveTiresJson(JSONObject in, CarTelemetry t) {
+        return saveTiresJson(in, t, false);
+    }
+
+    public synchronized JSONObject saveTiresJson(JSONObject in, CarTelemetry t, boolean fromCloud) {
         JSONObject cur = getTiresJson();
         if (in != null) {
             try {
+                long locTs = cur.optLong("updatedMs", 0L);
+                long cldTs = in.optLong("updatedMs", 0L);
+                if (fromCloud && locTs > 0L && cldTs > 0L && cldTs < locTs) return cur;
                 if (in.has("activeSet")) {
                     String nextSet = in.optString("activeSet", "Summer");
-                    if (!nextSet.equalsIgnoreCase(cur.optString("activeSet", "Summer"))) {
+                    if (!fromCloud && !nextSet.equalsIgnoreCase(cur.optString("activeSet", "Summer"))) {
                         cur.put("lastSwapMs", System.currentTimeMillis());
                         cur.put("swapOdoKm", runningOdoKm > 0 ? runningOdoKm : cur.optDouble("swapOdoKm", 0.0));
                         logEvent("INFO", "TIRES", "Swapped active tire set to " + nextSet);
                     }
                     cur.put("activeSet", nextSet);
                 }
+                if (in.has("lastSwapMs") && fromCloud) cur.put("lastSwapMs", in.optLong("lastSwapMs", cur.optLong("lastSwapMs", 0L)));
+                if (in.has("swapOdoKm") && fromCloud) cur.put("swapOdoKm", in.optDouble("swapOdoKm", cur.optDouble("swapOdoKm", 0.0)));
                 if (in.has("summerKm")) cur.put("summerKm", in.optDouble("summerKm", 0.0));
                 if (in.has("winterKm")) cur.put("winterKm", in.optDouble("winterKm", 0.0));
                 if (in.has("summerTreadMm")) cur.put("summerTreadMm", in.optDouble("summerTreadMm", 6.5));
                 if (in.has("winterTreadMm")) cur.put("winterTreadMm", in.optDouble("winterTreadMm", 7.0));
                 if (in.has("notes")) cur.put("notes", in.optString("notes", ""));
-                cur.put("updatedMs", System.currentTimeMillis());
+                cur.put("updatedMs", fromCloud && cldTs > 0L ? cldTs : System.currentTimeMillis());
                 putKv("tire_sets", cur.toString());
                 cur = getTiresJson();
                 if (t != null) {
@@ -3838,6 +3990,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
                     t.activeTireKm = "Winter".equalsIgnoreCase(t.activeTireSet)
                             ? cur.optDouble("winterKm", 0.0) : cur.optDouble("summerKm", 0.0);
                 }
+                if (!fromCloud) FirebaseCloudClient.requestCloudSyncSoon(ctx, t, this);
             } catch (Throwable ignored) {}
         }
         return cur;
@@ -3872,17 +4025,27 @@ public final class TripDatabase extends SQLiteOpenHelper {
     }
 
     public synchronized JSONObject saveDocsJson(JSONObject in) {
+        return saveDocsJson(in, false);
+    }
+
+    public synchronized JSONObject saveDocsJson(JSONObject in, boolean fromCloud) {
         JSONObject cur = getDocsJson();
         if (in != null) {
             try {
+                long locTs = cur.optLong("updatedMs", 0L);
+                long cldTs = in.optLong("updatedMs", 0L);
+                if (fromCloud && locTs > 0L && cldTs > 0L && cldTs < locTs) return cur;
                 if (in.has("regExpiry")) cur.put("regExpiry", in.optString("regExpiry", ""));
                 if (in.has("greenCardExpiry")) cur.put("greenCardExpiry", in.optString("greenCardExpiry", ""));
                 if (in.has("vignetteExpiry")) cur.put("vignetteExpiry", in.optString("vignetteExpiry", ""));
                 if (in.has("vignetteCountry")) cur.put("vignetteCountry", in.optString("vignetteCountry", ""));
                 if (in.has("serviceBookNotes")) cur.put("serviceBookNotes", in.optString("serviceBookNotes", ""));
-                cur.put("updatedMs", System.currentTimeMillis());
+                cur.put("updatedMs", fromCloud && cldTs > 0L ? cldTs : System.currentTimeMillis());
                 putKv("car_docs", cur.toString());
-                logEvent("INFO", "DOCS", "Updated Registration / Green Card / Vignette dates");
+                if (!fromCloud) {
+                    logEvent("INFO", "DOCS", "Updated Registration / Green Card / Vignette dates");
+                    FirebaseCloudClient.requestCloudSyncSoon(ctx, null, this);
+                }
                 cur = getDocsJson();
             } catch (Throwable ignored) {}
         }

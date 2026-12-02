@@ -157,6 +157,29 @@ public final class FirebaseCloudClient {
         }
     }
 
+    public static boolean deleteUserDoc(Context ctx, String relPath) {
+        String uid = getUid(ctx);
+        String tok = ensureIdToken(ctx);
+        if (TextUtils.isEmpty(uid) || TextUtils.isEmpty(tok) || TextUtils.isEmpty(relPath)) return false;
+        HttpURLConnection conn = null;
+        try {
+            String url = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID
+                    + "/databases/" + URLEncoder.encode(DATABASE_ID, "UTF-8")
+                    + "/documents/users/" + uid + "/" + relPath;
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("DELETE");
+            conn.setConnectTimeout(7000);
+            conn.setReadTimeout(7000);
+            conn.setRequestProperty("Authorization", "Bearer " + tok);
+            int code = conn.getResponseCode();
+            return (code >= 200 && code < 300) || code == 404;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     public static JSONObject getUserDoc(Context ctx, String relPath) {
         String uid = getUid(ctx);
         String tok = ensureIdToken(ctx);
@@ -177,10 +200,15 @@ public final class FirebaseCloudClient {
     }
 
     public static JSONArray listUserCollectionPaged(Context ctx, String colName, int maxItems) {
+        JSONArray res = listUserCollectionStrict(ctx, colName, maxItems);
+        return res != null ? res : new JSONArray();
+    }
+
+    public static JSONArray listUserCollectionStrict(Context ctx, String colName, int maxItems) {
         JSONArray out = new JSONArray();
         String uid = getUid(ctx);
         String tok = ensureIdToken(ctx);
-        if (TextUtils.isEmpty(uid) || TextUtils.isEmpty(tok)) return out;
+        if (TextUtils.isEmpty(uid) || TextUtils.isEmpty(tok)) return null;
         try {
             String pageTok = "";
             int pageSz = Math.max(1, Math.min(300, maxItems));
@@ -190,21 +218,82 @@ public final class FirebaseCloudClient {
                         + "?pageSize=" + pageSz
                         + (TextUtils.isEmpty(pageTok) ? "" : ("&pageToken=" + URLEncoder.encode(pageTok, "UTF-8")));
                 JSONObject res = httpJson("GET", url, "Bearer " + tok, null, 10000);
-                if (res == null || res.has("error")) break;
+                if (res == null || res.has("error")) return null;
                 JSONArray docs = res.optJSONArray("documents");
                 if (docs != null) {
                     for (int i = 0; i < docs.length() && out.length() < maxItems; i++) {
                         JSONObject doc = docs.optJSONObject(i);
                         if (doc == null) continue;
                         JSONObject item = fromFirestoreFields(doc.optJSONObject("fields"));
-                        if (item != null) out.put(item);
+                        if (item != null) {
+                            String dName = doc.optString("name", "");
+                            int sl = dName.lastIndexOf('/');
+                            if (sl >= 0 && sl + 1 < dName.length()) {
+                                try { item.put("_docId", dName.substring(sl + 1)); } catch (Throwable ignored) {}
+                            }
+                            out.put(item);
+                        }
                     }
                 }
                 pageTok = res.optString("nextPageToken", "");
                 if (TextUtils.isEmpty(pageTok)) break;
             }
+            return out;
         } catch (Throwable ignored) {}
-        return out;
+        return null;
+    }
+
+    public static JSONArray listUserCollectionOrderedStrict(Context ctx, String colName, String orderField, boolean desc, int limit) {
+        String uid = getUid(ctx);
+        String tok = ensureIdToken(ctx);
+        if (TextUtils.isEmpty(uid) || TextUtils.isEmpty(tok)) return null;
+        HttpURLConnection conn = null;
+        try {
+            String url = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID
+                    + "/databases/" + URLEncoder.encode(DATABASE_ID, "UTF-8")
+                    + "/documents/users/" + uid + ":runQuery";
+            JSONObject from = new JSONObject().put("collectionId", colName);
+            JSONObject order = new JSONObject()
+                    .put("field", new JSONObject().put("fieldPath", orderField))
+                    .put("direction", desc ? "DESCENDING" : "ASCENDING");
+            JSONObject sq = new JSONObject()
+                    .put("from", new JSONArray().put(from))
+                    .put("orderBy", new JSONArray().put(order))
+                    .put("limit", Math.max(1, limit));
+            String body = new JSONObject().put("structuredQuery", sq).toString();
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(12000);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("Authorization", "Bearer " + tok);
+            try (OutputStream os = conn.getOutputStream()) { os.write(body.getBytes(StandardCharsets.UTF_8)); }
+            int code = conn.getResponseCode();
+            String resp = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            if (code < 200 || code >= 300 || TextUtils.isEmpty(resp)) return null;
+            JSONArray rows = new JSONArray(resp);
+            JSONArray out = new JSONArray();
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject r = rows.optJSONObject(i);
+                JSONObject doc = r != null ? r.optJSONObject("document") : null;
+                if (doc == null) continue;
+                JSONObject item = fromFirestoreFields(doc.optJSONObject("fields"));
+                if (item != null) {
+                    String dName = doc.optString("name", "");
+                    int sl = dName.lastIndexOf('/');
+                    if (sl >= 0 && sl + 1 < dName.length()) {
+                        try { item.put("_docId", dName.substring(sl + 1)); } catch (Throwable ignored) {}
+                    }
+                    out.put(item);
+                }
+            }
+            return out;
+        } catch (Throwable ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return null;
     }
 
     public static JSONObject uploadToStorage(Context ctx, String folder, String fileName, String contentType, byte[] data, String slot) {
@@ -341,6 +430,7 @@ public final class FirebaseCloudClient {
         Iterator<String> it = src.keys();
         while (it.hasNext()) {
             String k = it.next();
+            if ("_docId".equals(k) || "_kind".equals(k) || "cloudDocId".equals(k)) continue;
             Object v = src.get(k);
             if (v == null || v == JSONObject.NULL) continue;
             JSONObject fv = new JSONObject();

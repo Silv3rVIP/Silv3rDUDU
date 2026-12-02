@@ -667,6 +667,11 @@ public final class AssistantHttpServer {
                 }
                 return;
             }
+            if ("/api/cloud/pull".equals(path)) {
+                FirebaseCloudClient.requestCloudPullNow(ctx, telemetry, tripDb);
+                send(os, 200, "application/json", "{\"ok\":true}");
+                return;
+            }
             if ("/api/docs".equals(path)) {
                 if (!reqBody.isEmpty() && tripDb != null) {
                     send(os, 200, "application/json", tripDb.saveDocsJson(new JSONObject(reqBody)).toString());

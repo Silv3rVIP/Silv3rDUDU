@@ -1,17 +1,17 @@
 {
-  "releaseTag": "v3.2.3",
+  "releaseTag": "v3.3.0",
   "headunit": {
-    "versionCode": 30203,
-    "versionName": "3.2.3",
+    "versionCode": 30300,
+    "versionName": "3.3.0",
     "asset": "phone-release.apk",
-    "sha256": "2c2bfb348ab65eee8224716a153b66115e1bb728792aa630f4b97f174828ad42",
-    "size": 3974013
+    "sha256": "988c90d79375beaf5ad693a28b0055ee921c8ea4f24b72b8c2e853502c4fcea2",
+    "size": 3982205
   },
   "phone": {
-    "versionCode": 30203,
-    "versionName": "3.2.3",
+    "versionCode": 30300,
+    "versionName": "3.3.0",
     "asset": "PassatB7_Phone_Assistant.apk",
-    "sha256": "a04a0376f9e547bae0fa6aede471e7e0d9b76eb118ae34518a17c9d925c64aad",
-    "size": 3916883
+    "sha256": "14d757baf682d67426024c55ca5958167f1945ecab3b0ca4b32c8d7014589b54",
+    "size": 3933267
   }
 }

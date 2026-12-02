@@ -864,8 +864,8 @@
         : `Total fuel tracked: ${totFuelBurned.toFixed(1)} L`;
 
       // 5. Spend & Service / Battery
-      const fuelCost = totData?.totalFuelCost || refCache.reduce((a, r) => a + (r.totalCost || 0), 0);
-      const svcCost = totData?.totalServiceCost || expCache.reduce((a, e) => a + (e.cost || 0), 0);
+      const fuelCost = refCache.length ? refCache.reduce((a, r) => a + (r.totalCost || 0), 0) : (totData?.totalFuelCost || 0);
+      const svcCost = expCache.length ? expCache.reduce((a, e) => a + (e.cost || 0), 0) : (totData?.totalServiceCost || 0);
       $('kCostVal').textContent = `${(fuelCost + svcCost).toFixed(2)} ${sym}`;
       const vStr = liveDoc?.volt > 0 ? `${liveDoc.volt.toFixed(1)}V` : '';
       const bem = (liveDoc?.bemSohPct >= 0 ? liveDoc.bemSohPct : (totData?.bemSohPct >= 0 ? totData.bemSohPct : -1));
@@ -1213,7 +1213,7 @@
       renderGrouped($('garageTree'), all, 'ts', 'garage');
       renderTopOverview();
     };
-    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'refuels'), orderBy('ts', 'desc'), limit(250)), (qs) => {
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'refuels'), orderBy('ts', 'desc'), limit(500)), (qs) => {
       const seenR = new Set();
       refCache = qs.docs.map(d => d.data()).filter(r => {
         const k = `${Math.floor((r.ts || 0) / 60000)}|${Math.round((r.liters || 0) * 100)}`;
@@ -1222,7 +1222,7 @@
       });
       mergeGar();
     }));
-    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'expenses'), orderBy('ts', 'desc'), limit(250)), (qs) => {
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'expenses'), orderBy('ts', 'desc'), limit(500)), (qs) => {
       const seenE = new Set();
       expCache = qs.docs.map(d => d.data()).filter(e => {
         const k = `${Math.floor((e.ts || 0) / 60000)}|${String(e.title || '').trim().toLowerCase()}`;

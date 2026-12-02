@@ -303,6 +303,106 @@ public final class PhoneCacheDb extends SQLiteOpenHelper {
         return arr;
     }
 
+    public synchronized void saveCachedPerf(JSONObject p) {
+        if (p != null) putMeta("last_perf_json", p.toString());
+    }
+
+    public synchronized void saveCachedGeofences(JSONArray arr) {
+        if (arr != null) putMeta("last_geofences_json", arr.toString());
+    }
+
+    public synchronized void replaceTripsFromCloud(JSONArray arr) {
+        if (arr == null) return;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            db.delete("trips_cache", null, null);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                long id = o.optLong("id", -1L);
+                if (id < 0) continue;
+                long sm = o.optLong("startMs", 0L);
+                ContentValues tv = new ContentValues();
+                tv.put("id", id);
+                tv.put("json", o.toString());
+                tv.put("start_ms", sm);
+                tv.put("end_ms", o.optLong("endMs", 0L));
+                db.insertWithOnConflict("trips_cache", null, tv, SQLiteDatabase.CONFLICT_REPLACE);
+            }
+            db.setTransactionSuccessful();
+        } catch (Throwable ignored) {
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    public synchronized void replaceLogsFromCloud(JSONArray logs) {
+        if (logs == null) return;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            db.delete("logs_cache", null, null);
+            for (int i = 0; i < logs.length(); i++) {
+                JSONObject lo = logs.optJSONObject(i);
+                if (lo == null) continue;
+                ContentValues lv = new ContentValues();
+                lv.put("id", lo.optLong("id", lo.optLong("ts", System.currentTimeMillis()) + i));
+                lv.put("json", lo.toString());
+                db.insertWithOnConflict("logs_cache", null, lv, SQLiteDatabase.CONFLICT_REPLACE);
+            }
+            db.setTransactionSuccessful();
+        } catch (Throwable ignored) {
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    public synchronized void replaceDtcFromCloud(JSONArray dh) {
+        if (dh == null) return;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            db.delete("dtc_cache", null, null);
+            for (int i = 0; i < dh.length(); i++) {
+                JSONObject row = dh.optJSONObject(i);
+                if (row == null) continue;
+                String code = row.optString("code", "");
+                if (!row.optBoolean("milOn", false) && ("P0C00".equals(code) || "P0D00".equals(code)
+                        || "P0E00".equals(code) || "P0F00".equals(code))) continue;
+                ContentValues dv = new ContentValues();
+                dv.put("id", row.optLong("id", row.optLong("ts", System.currentTimeMillis()) + i));
+                dv.put("json", row.toString());
+                db.insertWithOnConflict("dtc_cache", null, dv, SQLiteDatabase.CONFLICT_REPLACE);
+            }
+            db.setTransactionSuccessful();
+        } catch (Throwable ignored) {
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    public synchronized void replaceDpfFromCloud(JSONArray regs) {
+        if (regs == null) return;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            db.delete("dpf_cache", null, null);
+            for (int i = 0; i < regs.length(); i++) {
+                JSONObject row = regs.optJSONObject(i);
+                if (row == null) continue;
+                ContentValues pv = new ContentValues();
+                pv.put("id", row.optLong("id", row.optLong("endMs", row.optLong("startMs", System.currentTimeMillis())) + i));
+                pv.put("json", row.toString());
+                db.insertWithOnConflict("dpf_cache", null, pv, SQLiteDatabase.CONFLICT_REPLACE);
+            }
+            db.setTransactionSuccessful();
+        } catch (Throwable ignored) {
+        } finally {
+            db.endTransaction();
+        }
+    }
+
     public synchronized JSONObject getCachedPerf() {
         try {
             String s = getMeta("last_perf_json", "");
