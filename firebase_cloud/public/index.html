@@ -623,6 +623,12 @@
     let calYear = nowDt.getFullYear(), calMonth = nowDt.getMonth(), calAutoFocused = false;
     selectedDayKey = null;
     let liveDoc = null, tripsCache = [], refCache = [], expCache = [], svcCache = [], geoList = [], hazardList = [], driverList = [], shareList = [], cfgData = null, totData = null, perfList = [];
+    let lastOdoModel = null;
+    const calcOdoForDateKey = (dateStr) => {
+      const m = lastOdoModel || buildOdoModel(Math.max(liveDoc?.bestOdoKm || 0, totData?.runningOdoKm || 0, totData?.latestOdometerKm || 0));
+      const v = m ? m.calcOdoAt(dayEndMsFromKey(dateStr)) : 0;
+      return v > 0 ? Math.round(v) : 0;
+    };
     let ovRaf = 0;
     const scheduleOverview = () => {
       if (ovRaf) return;
@@ -658,13 +664,13 @@
       let maxTrusted = 0;
       for (const r of refCache) {
         if ((r.odometerKm || 0) > 0 && (r.ts || 0) > 0) {
-          rawAnchors.push({ ts: r.ts, odoKm: r.odometerKm });
+          rawAnchors.push({ ts: r.ts, odoKm: r.odometerKm, trusted: true });
           if (r.odometerKm > maxTrusted) maxTrusted = r.odometerKm;
         }
       }
       for (const e of expCache) {
         if ((e.odometerKm || 0) > 0 && (e.ts || 0) > 0) {
-          rawAnchors.push({ ts: e.ts, odoKm: e.odometerKm });
+          rawAnchors.push({ ts: e.ts, odoKm: e.odometerKm, trusted: false });
           if (e.odometerKm > maxTrusted) maxTrusted = e.odometerKm;
         }
       }
@@ -672,28 +678,39 @@
         const endOdo = t.endOdoKm || 0;
         const src = String(t.odoSource || '');
         if (endOdo > 0 && (src === 'CAN' || src === 'OBD')) {
-          rawAnchors.push({ ts: (t.endMs || 0) > 0 ? t.endMs : t.startMs, odoKm: endOdo });
+          rawAnchors.push({ ts: (t.endMs || 0) > 0 ? t.endMs : t.startMs, odoKm: endOdo, trusted: true });
           if (endOdo > maxTrusted) maxTrusted = endOdo;
         }
       }
       if (latestOdoKm > maxTrusted + 0.5) {
         const lastTripTs = n > 0 ? Math.max(ascTrips[n - 1].endMs || 0, ascStartMs[n - 1] || 0) : 0;
-        rawAnchors.push({ ts: Math.max(Date.now(), lastTripTs), odoKm: latestOdoKm });
+        rawAnchors.push({ ts: Math.max(Date.now(), lastTripTs), odoKm: latestOdoKm, trusted: true });
       }
       if (!rawAnchors.length) {
         for (const t of ascTrips) {
           if ((t.endOdoKm || 0) > 0) {
-            rawAnchors.push({ ts: (t.endMs || 0) > 0 ? t.endMs : t.startMs, odoKm: t.endOdoKm });
+            rawAnchors.push({ ts: (t.endMs || 0) > 0 ? t.endMs : t.startMs, odoKm: t.endOdoKm, trusted: false });
           }
         }
-        if (!rawAnchors.length && latestOdoKm > 0) rawAnchors.push({ ts: Date.now(), odoKm: latestOdoKm });
+        if (!rawAnchors.length && latestOdoKm > 0) rawAnchors.push({ ts: Date.now(), odoKm: latestOdoKm, trusted: false });
       }
 
       const sorted = [...rawAnchors].sort((a, b) => (a.ts - b.ts) || (a.odoKm - b.odoKm));
-      const peak = sorted.reduce((m, a) => Math.max(m, a.odoKm), 0);
+      // Filter out manual expense anchors that overshoot strictly later trusted CAN/Refuel anchors
+      let minLaterTrusted = Infinity;
+      for (let i = sorted.length - 1; i >= 0; i--) {
+        const a = sorted[i];
+        if (!a.trusted && a.odoKm > minLaterTrusted + 5) {
+          a._drop = true;
+        } else if (a.trusted && a.odoKm < minLaterTrusted) {
+          minLaterTrusted = a.odoKm;
+        }
+      }
+      const peak = sorted.reduce((m, a) => a._drop ? m : Math.max(m, a.odoKm), 0);
       const anchors = [];
       let floor = 0;
       for (const a of sorted) {
+        if (a._drop) continue;
         if (peak > 5000 && a.odoKm < 50) continue;
         if (a.odoKm + 5 < floor) continue;
         if (anchors.length && anchors[anchors.length - 1].ts === a.ts) {
@@ -933,6 +950,7 @@
     const renderTopOverview = () => {
       const knownLatestOdo = Math.max(liveDoc?.bestOdoKm || 0, totData?.runningOdoKm || 0, totData?.latestOdometerKm || 0);
       const odoModel = buildOdoModel(knownLatestOdo);
+      lastOdoModel = odoModel;
       const tankCap = cfgData?.tankCapacityL || liveDoc?.tankCapacityL || 70;
       const sym = cfgData?.currencySymbol || 'KM';
 
@@ -1422,7 +1440,7 @@
     }, snapErr('trip_routes')));
 
     // Modal CRUD helper
-    function openCrudDlg(title, fields, onSave) {
+    function openCrudDlg(title, fields, onSave, onMount = null) {
       $('crudTitle').textContent = title;
       const form = $('crudForm');
       form.innerHTML = '';
@@ -1451,6 +1469,7 @@
         form.appendChild(lbl);
         controls.set(f.name, inp);
       }
+      if (typeof onMount === 'function') onMount(controls);
       const dlg = $('crudDlg');
       $('crudCancel').onclick = () => dlg.close();
       $('crudSave').onclick = async () => {
@@ -1510,20 +1529,35 @@
       }
     };
 
+    function bindDateAutoOdo(controls, hasExistingOdo) {
+      const dateInp = controls.get('date');
+      const odoInp = controls.get('odometerKm') || controls.get('lastOdoKm');
+      if (!dateInp || !odoInp) return;
+      let userEdited = hasExistingOdo;
+      odoInp.addEventListener('input', () => { userEdited = odoInp.value.trim() !== ''; });
+      dateInp.addEventListener('change', () => {
+        if (userEdited && Number(odoInp.value) > 0) return;
+        const dOdo = calcOdoForDateKey(dateInp.value.trim());
+        if (dOdo > 0) odoInp.value = String(dOdo);
+      });
+    }
+
     function openRefuelModal(existing = null) {
       const nowMs = Date.now();
-      const latestOdo = Math.max(liveDoc?.bestOdoKm || 0, totData?.latestOdometerKm || 0);
+      const initDate = existing?.ts ? toIsoDateKey(existing.ts) : (selectedDayKey || toIsoDateKey(nowMs));
+      const initOdo = (existing?.odometerKm || 0) > 0 ? existing.odometerKm : calcOdoForDateKey(initDate);
       openCrudDlg(existing ? 'Edit Refuel' : 'Log Refuel', [
-        { name: 'date', label: 'Date (YYYY-MM-DD)', value: toIsoDateKey(existing?.ts || nowMs) },
-        { name: 'odometerKm', label: 'Odometer (km)', type: 'number', value: existing?.odometerKm || Math.round(latestOdo) },
+        { name: 'date', label: 'Date (YYYY-MM-DD)', value: initDate },
+        { name: 'odometerKm', label: 'Odometer (km · auto from day if 0)', type: 'number', value: initOdo || '' },
         { name: 'liters', label: 'Liters', type: 'number', value: existing?.liters || '' },
         { name: 'pricePerL', label: `Price / Liter (${cfgData?.currencySymbol || 'KM'})`, type: 'number', value: existing?.pricePerL || cfgData?.fuelPrice || 2.45 },
         { name: 'station', label: 'Station', value: existing?.station || '' },
         { name: 'fullTank', label: 'Full Tank Fill-Up', type: 'checkbox', value: existing ? !!existing.fullTank : true }
       ], async (v) => {
         if (numOr(v.liters) <= 0 && numOr(v.odometerKm) <= 0) throw new Error('Enter liters or odometer');
-        const ts = existing?.ts || (Date.parse(v.date + 'T12:00:00') || nowMs);
-        const lit = numOr(v.liters), ppl = numOr(v.pricePerL), odo = numOr(v.odometerKm);
+        const ts = (existing?.ts && v.date === toIsoDateKey(existing.ts)) ? existing.ts : (Date.parse(v.date + 'T12:00:00') || existing?.ts || nowMs);
+        const lit = numOr(v.liters), ppl = numOr(v.pricePerL);
+        const odo = numOr(v.odometerKm) > 0 ? numOr(v.odometerKm) : calcOdoForDateKey(v.date);
         const docId = existing?._id || ('r_' + ts);
         let calcL100 = existing?.calcL100 || 0;
         if (v.fullTank && odo > 0 && lit > 0) {
@@ -1535,24 +1569,26 @@
           totalCost: lit * ppl, fullTank: v.fullTank, fuelType: 'Diesel', station: v.station, calcL100, updatedMs: Date.now()
         }, { merge: true });
         showToast(existing ? 'Refuel updated' : 'Refuel saved');
-      });
+      }, (controls) => bindDateAutoOdo(controls, (existing?.odometerKm || 0) > 0));
     }
 
     function openExpenseModal(existing = null) {
       const nowMs = Date.now();
-      const latestOdo = Math.max(liveDoc?.bestOdoKm || 0, totData?.latestOdometerKm || 0);
+      const initDate = existing?.ts ? toIsoDateKey(existing.ts) : (selectedDayKey || toIsoDateKey(nowMs));
+      const initOdo = (existing?.odometerKm || 0) > 0 ? existing.odometerKm : calcOdoForDateKey(initDate);
       openCrudDlg(existing ? 'Edit Service / Expense' : 'Add Service / Expense', [
-        { name: 'date', label: 'Date (YYYY-MM-DD)', value: toIsoDateKey(existing?.ts || nowMs) },
+        { name: 'date', label: 'Date (YYYY-MM-DD)', value: initDate },
         { name: 'category', label: 'Category', type: 'select', value: existing?.category || 'Service / Oil', options: ['Service / Oil','DSG Service','Brakes','Tires','Timing / Engine','Insurance / Reg','Wash / Care','Repair','Other'] },
         { name: 'title', label: 'Title', value: existing?.title || '' },
         { name: 'cost', label: `Cost (${cfgData?.currencySymbol || 'KM'})`, type: 'number', value: existing?.cost || '' },
-        { name: 'odometerKm', label: 'Odometer (km)', type: 'number', value: existing?.odometerKm || Math.round(latestOdo) },
+        { name: 'odometerKm', label: 'Odometer (km · auto from day if 0)', type: 'number', value: initOdo || '' },
         { name: 'nextDueKm', label: 'Next Due (km, optional)', type: 'number', value: existing?.nextDueKm || 0 },
         { name: 'notes', label: 'Notes', value: existing?.notes || '' },
         { name: 'receipt', label: 'Receipt Image (optional)', type: 'file' }
       ], async (v) => {
         if (!v.title && numOr(v.cost) <= 0) throw new Error('Enter title or cost');
-        const ts = existing?.ts || (Date.parse(v.date + 'T12:00:00') || nowMs);
+        const ts = (existing?.ts && v.date === toIsoDateKey(existing.ts)) ? existing.ts : (Date.parse(v.date + 'T12:00:00') || existing?.ts || nowMs);
+        const odo = numOr(v.odometerKm) > 0 ? numOr(v.odometerKm) : calcOdoForDateKey(v.date);
         const docId = existing?._id || ('e_' + ts);
         let receiptUrl = existing?.receiptUrl || '', receiptPath = existing?.receiptPath || '';
         if (v.receipt) {
@@ -1563,11 +1599,11 @@
         }
         await setDoc(doc(db, 'users', uid, 'expenses', docId), {
           id: existing?.id || ts, ts, category: v.category, title: v.title || 'Maintenance',
-          cost: numOr(v.cost), odometerKm: numOr(v.odometerKm), nextDueKm: numOr(v.nextDueKm),
+          cost: numOr(v.cost), odometerKm: odo, nextDueKm: numOr(v.nextDueKm),
           notes: v.notes, receiptUrl, receiptPath, updatedMs: Date.now()
         }, { merge: true });
         showToast(existing ? 'Expense updated' : 'Expense saved');
-      });
+      }, (controls) => bindDateAutoOdo(controls, (existing?.odometerKm || 0) > 0));
     }
 
     $('btnAddTrip').onclick = () => {
@@ -2044,18 +2080,22 @@
           const acts = document.createElement('div'); acts.className = 'item-acts';
           const bd = document.createElement('button'); bd.type='button'; bd.className='sec btn-xs'; bd.textContent='✓ Done';
           bd.onclick = () => {
-            const curOdo = Math.round(Math.max(liveDoc?.bestOdoKm || 0, totData?.latestOdometerKm || 0));
+            const initDate = selectedDayKey || toIsoDateKey(Date.now());
+            const curOdo = calcOdoForDateKey(initDate) || Math.round(Math.max(liveDoc?.bestOdoKm || 0, totData?.latestOdometerKm || 0));
             openCrudDlg(`Complete: ${s.title}`, [
+              { name: 'date', label: 'Service Date (YYYY-MM-DD)', value: initDate },
               { name: 'lastOdoKm', label: 'Done at Odometer (km)', type: 'number', value: curOdo },
               { name: 'intervalKm', label: 'Next Interval (km)', type: 'number', value: s.intervalKm || 15000 },
               { name: 'dueDate', label: 'Due Date (YYYY-MM-DD, optional)', value: s.dueDate || '' }
             ], async (v) => {
-              const nextDueKm = numOr(v.lastOdoKm) > 0 && numOr(v.intervalKm) > 0 ? numOr(v.lastOdoKm) + numOr(v.intervalKm) : 0;
+              const lastOdo = numOr(v.lastOdoKm) > 0 ? numOr(v.lastOdoKm) : calcOdoForDateKey(v.date);
+              const nextDueKm = lastOdo > 0 && numOr(v.intervalKm) > 0 ? lastOdo + numOr(v.intervalKm) : 0;
+              const lastTs = Date.parse(v.date + 'T12:00:00') || Date.now();
               await setDoc(doc(db, 'users', uid, 'service_items', s._id), {
-                title: s.title, lastOdoKm: numOr(v.lastOdoKm), intervalKm: numOr(v.intervalKm), nextDueKm, dueDate: v.dueDate, updatedMs: Date.now()
+                title: s.title, lastOdoKm: lastOdo, intervalKm: numOr(v.intervalKm), nextDueKm, lastTs, dueDate: v.dueDate, updatedMs: Date.now()
               }, { merge: true });
               showToast('Service checklist updated');
-            });
+            }, (controls) => bindDateAutoOdo(controls, false));
           };
           const bdel = document.createElement('button'); bdel.type='button'; bdel.className='danger btn-xs'; bdel.textContent='🗑️';
           bdel.onclick = async () => { if (confirm(`Delete '${s.title}'?`)) { await deleteDoc(doc(db, 'users', uid, 'service_items', s._id)); showToast('Service item deleted'); } };

@@ -2825,6 +2825,29 @@ public class MainActivity extends Activity {
         showExpenseFormDialog(existing);
     }
 
+    private double estimateOdoForDateStr(String dateStr, double fallbackOdo) {
+        try {
+            if (!TextUtils.isEmpty(dateStr)) {
+                Date d = new SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(dateStr.trim());
+                if (d != null) {
+                    java.util.Calendar cal = java.util.Calendar.getInstance();
+                    cal.setTime(d);
+                    cal.set(java.util.Calendar.HOUR_OF_DAY, 23);
+                    cal.set(java.util.Calendar.MINUTE, 59);
+                    cal.set(java.util.Calendar.SECOND, 59);
+                    if (drivingCalendar != null) {
+                        double est = drivingCalendar.estimateOdoAtMs(cal.getTimeInMillis());
+                        if (est > 0.0) return Math.round(est);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (drivingCalendar != null && drivingCalendar.getTotalCalcOdoKm() > 0.0) {
+            return Math.round(drivingCalendar.getTotalCalcOdoKm());
+        }
+        return fallbackOdo > 0.0 ? Math.round(fallbackOdo) : 0.0;
+    }
+
     private void showExpenseFormDialog(final JSONObject existing) {
         final boolean isEdit = existing != null;
         LinearLayout form = new LinearLayout(this);
@@ -2843,13 +2866,27 @@ public class MainActivity extends Activity {
         form.addView(spCat);
 
         pendingReceiptPath = isEdit ? existing.optString("photoPath", "") : "";
+        final SimpleDateFormat isoDate = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        final String initDate = isEdit && existing.optLong("ts", 0L) > 0L
+                ? isoDate.format(new Date(existing.optLong("ts")))
+                : isoDate.format(new Date());
+        final EditText etDate = dlgField(form, "Date (YYYY-MM-DD)", InputType.TYPE_CLASS_TEXT, initDate);
         final EditText etTitle = dlgField(form, "Title (e.g. DSG Oil + Filter, Castrol 5W-30)", InputType.TYPE_CLASS_TEXT,
                 isEdit ? existing.optString("title", "") : "");
         final EditText etCost = dlgField(form, "Total Cost (" + curSym + ")", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL,
                 isEdit && existing.optDouble("cost", 0.0) > 0 ? String.format(Locale.US, "%.2f", existing.optDouble("cost")) : "");
-        final EditText etOdo = dlgField(form, "Odometer (km)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL,
-                isEdit ? (existing.optDouble("odometerKm", 0.0) > 0 ? String.format(Locale.US, "%.0f", existing.optDouble("odometerKm")) : "")
-                        : (latestOdometerKm > 0 ? String.format(Locale.US, "%.0f", latestOdometerKm) : ""));
+        double existingOdo = isEdit ? existing.optDouble("odometerKm", 0.0) : 0.0;
+        double initOdo = existingOdo > 0 ? existingOdo : estimateOdoForDateStr(initDate, latestOdometerKm);
+        final EditText etOdo = dlgField(form, "Odometer (km · auto from day if 0)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL,
+                initOdo > 0 ? String.format(Locale.US, "%.0f", initOdo) : "");
+        etDate.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override public void onFocusChange(View v, boolean hasFocus) {
+                if (!hasFocus && (!isEdit || existing.optDouble("odometerKm", 0.0) <= 0.0)) {
+                    double dOdo = estimateOdoForDateStr(etDate.getText().toString(), latestOdometerKm);
+                    if (dOdo > 0) etOdo.setText(String.format(Locale.US, "%.0f", dOdo));
+                }
+            }
+        });
         final EditText etDue = dlgField(form, "Next Service Due km (optional, e.g. 245000)", InputType.TYPE_CLASS_NUMBER,
                 isEdit && existing.optDouble("nextDueKm", 0.0) > 0 ? String.format(Locale.US, "%.0f", existing.optDouble("nextDueKm")) : "");
         final EditText etNotes = dlgField(form, "Notes (optional)", InputType.TYPE_CLASS_TEXT,
@@ -2884,17 +2921,32 @@ public class MainActivity extends Activity {
                             if (rawTitle.length() > 200) rawTitle = rawTitle.substring(0, 200);
                             String notes = etNotes.getText().toString().trim();
                             if (notes.length() > 1500) notes = notes.substring(0, 1500);
+                            String dtStr = etDate.getText().toString().trim();
+                            long chosenTs = isEdit ? existing.optLong("ts", System.currentTimeMillis()) : System.currentTimeMillis();
+                            if (!dtStr.isEmpty() && (!isEdit || !dtStr.equals(initDate))) {
+                                try {
+                                    Date parsedD = isoDate.parse(dtStr);
+                                    if (parsedD != null) {
+                                        java.util.Calendar c = java.util.Calendar.getInstance();
+                                        c.setTime(parsedD);
+                                        c.set(java.util.Calendar.HOUR_OF_DAY, 12);
+                                        chosenTs = c.getTimeInMillis();
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
+                            double odoVal = parseD(etOdo.getText().toString(), 0);
+                            if (odoVal <= 0.0) odoVal = estimateOdoForDateStr(dtStr, latestOdometerKm);
                             JSONObject payload = new JSONObject();
                             if (isEdit) {
                                 if (existing.optLong("id", 0L) > 0) payload.put("id", existing.optLong("id"));
-                                if (existing.optLong("ts", 0L) > 0) payload.put("ts", existing.optLong("ts"));
                                 String docId = existing.optString("_docId", "");
                                 if (!TextUtils.isEmpty(docId)) payload.put("_docId", docId);
                             }
+                            payload.put("ts", chosenTs);
                             payload.put("category", String.valueOf(spCat.getSelectedItem()));
                             payload.put("title", rawTitle);
                             payload.put("cost", costVal);
-                            payload.put("odometerKm", parseD(etOdo.getText().toString(), 0));
+                            payload.put("odometerKm", odoVal);
                             payload.put("nextDueKm", parseD(etDue.getText().toString(), 0));
                             payload.put("notes", notes);
                             payload.put("photoPath", pendingReceiptPath);

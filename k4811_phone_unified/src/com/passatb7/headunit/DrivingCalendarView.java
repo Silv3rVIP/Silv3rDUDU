@@ -32,9 +32,11 @@ public final class DrivingCalendarView extends LinearLayout {
     private static final class OdoAnchor {
         final long ts;
         final double odoKm;
-        OdoAnchor(long ts, double odoKm) {
+        final boolean trusted;
+        OdoAnchor(long ts, double odoKm, boolean trusted) {
             this.ts = ts;
             this.odoKm = odoKm;
+            this.trusted = trusted;
         }
     }
 
@@ -265,7 +267,7 @@ public final class DrivingCalendarView extends LinearLayout {
             double odo = r.optDouble("odometerKm", 0.0);
             long ts = r.optLong("ts", 0L);
             if (odo > 0.0 && ts > 0L) {
-                odoAnchors.add(new OdoAnchor(ts, odo));
+                odoAnchors.add(new OdoAnchor(ts, odo, true));
                 if (odo > maxTrustedOdo) maxTrustedOdo = odo;
             }
         }
@@ -273,7 +275,7 @@ public final class DrivingCalendarView extends LinearLayout {
             double odo = e.optDouble("odometerKm", 0.0);
             long ts = e.optLong("ts", 0L);
             if (odo > 0.0 && ts > 0L) {
-                odoAnchors.add(new OdoAnchor(ts, odo));
+                odoAnchors.add(new OdoAnchor(ts, odo, false));
                 if (odo > maxTrustedOdo) maxTrustedOdo = odo;
             }
         }
@@ -283,13 +285,13 @@ public final class DrivingCalendarView extends LinearLayout {
             if (endOdo > 0.0 && ("CAN".equalsIgnoreCase(src) || "OBD".equalsIgnoreCase(src))) {
                 long ts = t.optLong("endMs", 0L);
                 if (ts <= 0L) ts = t.optLong("startMs", 0L);
-                odoAnchors.add(new OdoAnchor(ts, endOdo));
+                odoAnchors.add(new OdoAnchor(ts, endOdo, true));
                 if (endOdo > maxTrustedOdo) maxTrustedOdo = endOdo;
             }
         }
         if (latestOdoKm > maxTrustedOdo + 0.5) {
             long lastTripTs = n > 0 ? Math.max(ascTrips.get(n - 1).optLong("endMs", 0L), ascStartMs[n - 1]) : 0L;
-            odoAnchors.add(new OdoAnchor(Math.max(System.currentTimeMillis(), lastTripTs), latestOdoKm));
+            odoAnchors.add(new OdoAnchor(Math.max(System.currentTimeMillis(), lastTripTs), latestOdoKm, true));
         }
         if (odoAnchors.isEmpty()) {
             for (JSONObject t : ascTrips) {
@@ -297,11 +299,11 @@ public final class DrivingCalendarView extends LinearLayout {
                 if (endOdo > 0.0) {
                     long ts = t.optLong("endMs", 0L);
                     if (ts <= 0L) ts = t.optLong("startMs", 0L);
-                    odoAnchors.add(new OdoAnchor(ts, endOdo));
+                    odoAnchors.add(new OdoAnchor(ts, endOdo, false));
                 }
             }
             if (odoAnchors.isEmpty() && latestOdoKm > 0.0) {
-                odoAnchors.add(new OdoAnchor(System.currentTimeMillis(), latestOdoKm));
+                odoAnchors.add(new OdoAnchor(System.currentTimeMillis(), latestOdoKm, false));
             }
         }
 
@@ -312,13 +314,25 @@ public final class DrivingCalendarView extends LinearLayout {
             }
         });
 
+        boolean[] drop = new boolean[odoAnchors.size()];
+        double minLaterTrusted = Double.MAX_VALUE;
+        for (int i = odoAnchors.size() - 1; i >= 0; i--) {
+            OdoAnchor a = odoAnchors.get(i);
+            if (!a.trusted && a.odoKm > minLaterTrusted + 5.0) {
+                drop[i] = true;
+            } else if (a.trusted && a.odoKm < minLaterTrusted) {
+                minLaterTrusted = a.odoKm;
+            }
+        }
+
         List<OdoAnchor> clean = new ArrayList<>();
         double peak = 0.0;
-        for (OdoAnchor a : odoAnchors) {
-            if (a.odoKm > peak) peak = a.odoKm;
+        for (int i = 0; i < odoAnchors.size(); i++) {
+            if (!drop[i] && odoAnchors.get(i).odoKm > peak) peak = odoAnchors.get(i).odoKm;
         }
         double runningFloor = 0.0;
         for (int i = 0; i < odoAnchors.size(); i++) {
+            if (drop[i]) continue;
             OdoAnchor a = odoAnchors.get(i);
             if (peak > 5000.0 && a.odoKm < 50.0) continue;
             if (a.odoKm + 5.0 < runningFloor) continue;

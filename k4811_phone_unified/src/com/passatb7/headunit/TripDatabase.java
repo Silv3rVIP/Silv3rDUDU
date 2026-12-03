@@ -2419,6 +2419,92 @@ public final class TripDatabase extends SQLiteOpenHelper {
         FirebaseCloudClient.requestCloudSyncSoon(ctx, null, this);
     }
 
+    private synchronized double estimateOdoAtMs(long targetTs) {
+        try {
+            if (targetTs <= 0L) return runningOdoKm;
+            long dayEnd = targetTs;
+            java.util.Calendar cal = java.util.Calendar.getInstance();
+            cal.setTimeInMillis(targetTs);
+            cal.set(java.util.Calendar.HOUR_OF_DAY, 23);
+            cal.set(java.util.Calendar.MINUTE, 59);
+            cal.set(java.util.Calendar.SECOND, 59);
+            dayEnd = Math.max(targetTs, cal.getTimeInMillis());
+            SQLiteDatabase db = getReadableDatabase();
+            java.util.List<long[]> tList = new java.util.ArrayList<>();
+            java.util.List<Double> dList = new java.util.ArrayList<>();
+            try (Cursor c = db.rawQuery("SELECT start_ms, distance_km FROM trips WHERE start_ms > 0 ORDER BY start_ms ASC", null)) {
+                double cum = 0.0;
+                while (c.moveToNext()) {
+                    tList.add(new long[]{c.getLong(0)});
+                    cum += Math.max(0.0, c.getDouble(1));
+                    dList.add(cum);
+                }
+            }
+            java.util.List<double[]> anchors = new java.util.ArrayList<>();
+            try (Cursor c = db.rawQuery("SELECT ts, odometer_km FROM refuels WHERE ts > 0 AND odometer_km > 0", null)) {
+                while (c.moveToNext()) anchors.add(new double[]{c.getLong(0), c.getDouble(1), 1.0});
+            }
+            try (Cursor c = db.rawQuery("SELECT ts, odometer_km FROM expenses WHERE ts > 0 AND odometer_km > 0", null)) {
+                while (c.moveToNext()) anchors.add(new double[]{c.getLong(0), c.getDouble(1), 0.0});
+            }
+            try (Cursor c = db.rawQuery(
+                    "SELECT CASE WHEN end_ms>0 THEN end_ms ELSE start_ms END, end_odo_km FROM trips "
+                            + "WHERE end_odo_km > 0 AND UPPER(COALESCE(odo_source,'')) IN ('CAN','OBD')", null)) {
+                while (c.moveToNext()) anchors.add(new double[]{c.getLong(0), c.getDouble(1), 1.0});
+            }
+            if (runningOdoKm > 0.0) anchors.add(new double[]{System.currentTimeMillis(), runningOdoKm, 1.0});
+            java.util.Collections.sort(anchors, new java.util.Comparator<double[]>() {
+                @Override public int compare(double[] a, double[] b) {
+                    int cp = Double.compare(a[0], b[0]);
+                    return cp != 0 ? cp : Double.compare(a[1], b[1]);
+                }
+            });
+            double minLaterTrusted = Double.MAX_VALUE;
+            boolean[] drop = new boolean[anchors.size()];
+            for (int i = anchors.size() - 1; i >= 0; i--) {
+                double[] a = anchors.get(i);
+                if (a[2] < 0.5 && a[1] > minLaterTrusted + 5.0) drop[i] = true;
+                else if (a[2] > 0.5 && a[1] < minLaterTrusted) minLaterTrusted = a[1];
+            }
+            java.util.List<double[]> clean = new java.util.ArrayList<>();
+            double fl = 0.0;
+            for (int i = 0; i < anchors.size(); i++) {
+                if (drop[i]) continue;
+                double[] a = anchors.get(i);
+                if (a[1] + 5.0 < fl) continue;
+                clean.add(a);
+                if (a[1] > fl) fl = a[1];
+            }
+            if (clean.isEmpty()) return runningOdoKm;
+            double cumAtTarget = 0.0;
+            for (int i = 0; i < tList.size(); i++) {
+                if (tList.get(i)[0] <= dayEnd) cumAtTarget = dList.get(i);
+                else break;
+            }
+            if (dayEnd <= (long) clean.get(0)[0]) return Math.round(clean.get(0)[1]);
+            double[] last = clean.get(clean.size() - 1);
+            if (dayEnd >= (long) last[0]) return Math.round(last[1]);
+            for (int i = 0; i < clean.size() - 1; i++) {
+                double[] a = clean.get(i), b = clean.get(i + 1);
+                if (dayEnd <= (long) b[0]) {
+                    double cumA = 0.0, cumB = 0.0;
+                    for (int j = 0; j < tList.size(); j++) {
+                        long tms = tList.get(j)[0];
+                        if (tms <= (long) a[0]) cumA = dList.get(j);
+                        if (tms <= (long) b[0]) cumB = dList.get(j);
+                        else break;
+                    }
+                    double tsp = cumB - cumA;
+                    double osp = Math.max(0.0, b[1] - a[1]);
+                    double res = tsp > 0.1 ? a[1] + osp * ((cumAtTarget - cumA) / tsp) : a[1];
+                    return Math.round(res);
+                }
+            }
+            return Math.round(runningOdoKm);
+        } catch (Throwable ignored) {}
+        return runningOdoKm;
+    }
+
     public synchronized long addExpense(String category, String title, double odoKm, double cost,
                                         double nextDueKm, String notes, String photoPath) {
         return addExpenseAt(System.currentTimeMillis(), category, title, odoKm, cost, nextDueKm, notes, photoPath);
@@ -2427,6 +2513,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
     public synchronized long addExpenseAt(long tsMs, String category, String title, double odoKm, double cost,
                                           double nextDueKm, String notes, String photoPath) {
         long cleanTs = tsMs > 0 ? tsMs : System.currentTimeMillis();
+        if (odoKm <= 0.0) odoKm = estimateOdoAtMs(cleanTs);
         String cleanTitle = title == null ? "" : title.trim();
         SQLiteDatabase db = getWritableDatabase();
         try (Cursor dup = db.rawQuery(
