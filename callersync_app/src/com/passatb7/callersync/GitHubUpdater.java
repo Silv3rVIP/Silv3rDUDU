@@ -30,7 +30,7 @@ public final class GitHubUpdater {
     public static final String LATEST_RELEASE_API =
             "https://api.github.com/repos/Silv3rVIP/Silv3rDUDU/releases/latest";
     public static final String FALLBACK_RELEASE_API =
-            "https://api.github.com/repos/Silv3rVIP/Silv3rDUDU/releases/tags/v3.1-mod-update";
+            "https://api.github.com/repos/Silv3rVIP/Silv3rDUDU/releases/tags/v3.4.0";
     private static final String PHONE_ASSET = "PassatB7_Phone_Assistant.apk";
     private static final String HEADUNIT_ASSET = "phone-release.apk";
     private static final String VERSION_ASSET = "version.json";
@@ -214,11 +214,12 @@ public final class GitHubUpdater {
             conn.setRequestProperty("Accept", "application/vnd.github+json");
             conn.setRequestProperty("User-Agent", "PassatB7-PhoneAssistant");
             if (conn.getResponseCode() != 200) return null;
-            BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = br.readLine()) != null) sb.append(line);
-            return new JSONObject(sb.toString());
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                return new JSONObject(sb.toString());
+            }
         } catch (Throwable t) {
             return null;
         } finally {

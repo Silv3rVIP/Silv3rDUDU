@@ -88,7 +88,10 @@ public final class CarDispatcher {
                     obj.put("ts", ts);
                     boolean btOk = BluetoothRpcClient.getInstance().sendPacket(appCtx, obj);
                     boolean udpOk = sendUdpBroadcasts(appCtx, (obj.toString() + "\n").getBytes(StandardCharsets.UTF_8));
-                    boolean httpOk = postHttpFast(appCtx, "/api/notif", obj);
+                    boolean httpOk = false;
+                    if (!btOk && (udpOk || AssistantApiClient.isDirectLanMode(appCtx))) {
+                        httpOk = postHttpFast(appCtx, "/api/notif", obj);
+                    }
                     sLastStatus = "Notif " + appName + ": " + (TextUtils.isEmpty(title) ? text : title)
                             + " [HTTP:" + (httpOk ? "OK" : "-") + " UDP:" + (udpOk ? "OK" : "-") + " BT:" + (btOk ? "OK" : "-") + "]";
                 } catch (Throwable ignored) {}

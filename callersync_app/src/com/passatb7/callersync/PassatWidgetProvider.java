@@ -29,18 +29,24 @@ public class PassatWidgetProvider extends AppWidgetProvider {
     public void onReceive(final Context context, Intent intent) {
         super.onReceive(context, intent);
         if (ACTION_REFRESH.equals(intent != null ? intent.getAction() : "")) {
+            final PendingResult pr = goAsync();
             new Thread(new Runnable() {
                 @Override public void run() {
-                    JSONObject live = AssistantApiClient.fetchLive(context, AssistantApiClient.getEffectiveHost(context));
-                    if (live == null && FirebaseCloudClient.isSignedIn(context)) {
-                        live = FirebaseCloudClient.getUserDoc(context, "telemetry/live");
+                    try {
+                        JSONObject live = AssistantApiClient.fetchLive(context, AssistantApiClient.getEffectiveHost(context));
+                        if (live == null && FirebaseCloudClient.isSignedIn(context)) {
+                            live = FirebaseCloudClient.getUserDoc(context, "telemetry/live");
+                        }
+                        if (live != null) {
+                            PhoneCacheDb.get(context).putMeta("last_live_json", live.toString());
+                        }
+                        refreshAll(context);
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (pr != null) try { pr.finish(); } catch (Throwable ignored) {}
                     }
-                    if (live != null) {
-                        new PhoneCacheDb(context).putMeta("last_live_json", live.toString());
-                    }
-                    refreshAll(context);
                 }
-            }).start();
+            }, "Pb7WidgetRefresh").start();
         }
     }
 
@@ -54,7 +60,7 @@ public class PassatWidgetProvider extends AppWidgetProvider {
 
     private static void updateOne(Context ctx, AppWidgetManager mgr, int widgetId) {
         RemoteViews rv = new RemoteViews(ctx.getPackageName(), R.layout.widget_car);
-        String raw = new PhoneCacheDb(ctx).getMeta("last_live_json", "");
+        String raw = PhoneCacheDb.get(ctx).getMeta("last_live_json", "");
         double volt = 0, spd = 0, odo = 0, todayL = 0, pLat = 0, pLon = 0;
         int range = -1, doors = 0;
         String zone = "";

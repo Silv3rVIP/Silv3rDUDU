@@ -15,12 +15,17 @@ public class BtEventReceiver extends BroadcastReceiver {
         Intent svc = new Intent(context, HeadunitMasterService.class);
         if (Intent.ACTION_BOOT_COMPLETED.equals(act)
                 || Intent.ACTION_MY_PACKAGE_REPLACED.equals(act)
+                || Intent.ACTION_SHUTDOWN.equals(act)
+                || "android.intent.action.QUICKBOOT_POWEROFF".equals(act)
                 || "com.nwd.action.ACTION_MCU_STATE_CHANGE".equals(act)) {
             svc.setAction(act);
+            svc.putExtras(intent);
             startCompat(context, svc);
             try {
-                NotificationListenerService.requestRebind(
-                        new ComponentName(context, UnifiedNotificationListener.class));
+                if (Intent.ACTION_BOOT_COMPLETED.equals(act) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(act)) {
+                    NotificationListenerService.requestRebind(
+                            new ComponentName(context, UnifiedNotificationListener.class));
+                }
             } catch (Throwable ignored) {}
             return;
         }

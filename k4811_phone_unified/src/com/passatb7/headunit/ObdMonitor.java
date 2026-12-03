@@ -98,20 +98,24 @@ public final class ObdMonitor {
     }
 
     public synchronized void start() {
-        if (running) return;
+        if (running && worker != null && worker.isAlive()) return;
         running = true;
-        worker = new Thread(new Runnable() {
+        final Thread nextWorker = new Thread(new Runnable() {
             @Override
             public void run() {
                 loop();
             }
         }, "PassatB7ObdLoop");
-        worker.setDaemon(true);
-        worker.start();
+        worker = nextWorker;
+        nextWorker.setDaemon(true);
+        nextWorker.start();
     }
 
     public synchronized void stop() {
         running = false;
+        Thread w = worker;
+        worker = null;
+        if (w != null) w.interrupt();
         telemetry.obdConnected = false;
         telemetry.obdStatus = "Stopped";
         closeTransport();
@@ -158,7 +162,8 @@ public final class ObdMonitor {
     }
 
     private void loop() {
-        while (running) {
+        final Thread self = Thread.currentThread();
+        while (running && worker == self) {
             try {
                 BluetoothDevice dev = findTargetDevice();
                 if (dev == null) {
@@ -368,9 +373,15 @@ public final class ObdMonitor {
                     rxQueue.clear();
                     synchronized (rxAccum) { rxAccum.setLength(0); }
                     wc.setValue((cmd + "\r").getBytes(StandardCharsets.US_ASCII));
-                    g.writeCharacteristic(wc);
+                    if (!g.writeCharacteristic(wc)) {
+                        telemetry.obdConnected = false;
+                        throw new IllegalStateException("BLE write failed");
+                    }
                     String r = rxQueue.poll(1800L, TimeUnit.MILLISECONDS);
-                    if ("\0EOF".equals(r)) throw new IllegalStateException("BLE disconnected");
+                    if ("\0EOF".equals(r)) {
+                        telemetry.obdConnected = false;
+                        throw new IllegalStateException("BLE disconnected");
+                    }
                     return r == null ? "" : r;
                 }
             };
@@ -954,6 +965,9 @@ public final class ObdMonitor {
                     }
                 }
             }
+        } catch (IllegalStateException e) {
+            telemetry.obdConnected = false;
+            telemetry.obdStatus = e.getMessage();
         } catch (Throwable ignored) {
         } finally {
             try { io.exchange("ATSH 7DF"); } catch (Throwable ignored) {}

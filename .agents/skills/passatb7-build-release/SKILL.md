@@ -30,9 +30,9 @@ description: >-
 
 3. **Deploy Firebase Rules & Web Dashboard**
    - From `firebase_cloud/`, deploy updated rules and hosting:
-     `firebase deploy --only "firestore:rules,hosting" --project passatb7-car-cloud`
+     `firebase deploy --only "firestore:rules,storage,hosting" --project passatb7-car-cloud`
    - Live hosting URL: `https://passatb7-car-cloud.web.app`.
 
 4. **Upload GitHub Release Assets**
-   - Upload all 4 release binaries (`K4811_APKs_Mod\phone-release.apk`, `K4811_APKs_Mod\PassatB7_Phone_Assistant.apk`, `PassatB7_1_Fresh_Install.zip`, `PassatB7_2_Mod_Update.zip`) to the target release tag on `Silv3rVIP/Silv3rDUDU`:
+   - Upload all 6 release files (`K4811_APKs_Mod\phone-release.apk`, `K4811_APKs_Mod\PassatB7_Phone_Assistant.apk`, `K4811_APKs_Mod\version.json`, `K4811_APKs_Mod\avm_nowada_K4811_VP1.1.33_RTSP.apk`, `PassatB7_1_Fresh_Install.zip`, `PassatB7_2_Mod_Update.zip`) to the target release tag on `Silv3rVIP/Silv3rDUDU`:
      `gh release upload <tag> ... -R Silv3rVIP/Silv3rDUDU --clobber`

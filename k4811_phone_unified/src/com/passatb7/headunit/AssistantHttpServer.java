@@ -4,9 +4,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.text.TextUtils;
 import android.util.Log;
+import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
+import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
@@ -15,6 +15,9 @@ import java.net.Socket;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Enumeration;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 import org.json.JSONObject;
 
 /**
@@ -34,6 +37,13 @@ public final class AssistantHttpServer {
     private volatile boolean running = false;
     private volatile ServerSocket serverSocket;
     private volatile long lastSyncLogMs = 0L;
+    private final ExecutorService clientPool = Executors.newFixedThreadPool(8, new ThreadFactory() {
+        @Override public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "PassatB7HttpWorker");
+            t.setDaemon(true);
+            return t;
+        }
+    });
 
     public AssistantHttpServer(Context ctx, CarTelemetry telemetry, TripDatabase tripDb, ObdMonitor obdMonitor) {
         this.ctx = ctx.getApplicationContext();
@@ -69,11 +79,9 @@ public final class AssistantHttpServer {
                 Log.i(TAG, "Assistant API listening on :" + PORT);
                 while (running) {
                     final Socket sock = ss.accept();
-                    Thread ct = new Thread(new Runnable() {
+                    clientPool.execute(new Runnable() {
                         @Override public void run() { handleClient(sock); }
                     });
-                    ct.setDaemon(true);
-                    ct.start();
                 }
             } catch (Throwable t) {
                 if (running) {
@@ -83,29 +91,41 @@ public final class AssistantHttpServer {
         }
     }
 
+    private static String readHttpLine(BufferedInputStream bis) throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(128);
+        int b;
+        while ((b = bis.read()) != -1) {
+            if (b == '\n') break;
+            if (b != '\r') baos.write(b);
+            if (baos.size() > 8192) break;
+        }
+        if (b == -1 && baos.size() == 0) return null;
+        return new String(baos.toByteArray(), StandardCharsets.US_ASCII);
+    }
+
     private void handleClient(Socket sock) {
         try {
             sock.setSoTimeout(12000);
-            BufferedReader br = new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8));
-            String reqLine = br.readLine();
+            BufferedInputStream bis = new BufferedInputStream(sock.getInputStream());
+            String reqLine = readHttpLine(bis);
             if (reqLine == null) return;
             int contentLen = 0;
             String line;
-            while ((line = br.readLine()) != null && !line.isEmpty()) {
-                if (line.toLowerCase().startsWith("content-length:")) {
+            while ((line = readHttpLine(bis)) != null && !line.isEmpty()) {
+                if (line.regionMatches(true, 0, "content-length:", 0, 15)) {
                     try { contentLen = Integer.parseInt(line.substring(15).trim()); } catch (Throwable ignored) {}
                 }
             }
             String reqBody = "";
-            if (contentLen > 0 && contentLen < 26214400) {
-                char[] cb = new char[contentLen];
+            if (contentLen > 0 && contentLen <= 8388608) {
+                byte[] buf = new byte[contentLen];
                 int read = 0;
                 while (read < contentLen) {
-                    int n = br.read(cb, read, contentLen - read);
+                    int n = bis.read(buf, read, contentLen - read);
                     if (n < 0) break;
                     read += n;
                 }
-                reqBody = new String(cb, 0, read);
+                reqBody = new String(buf, 0, read, StandardCharsets.UTF_8);
             }
 
             String[] parts = reqLine.split(" ");
@@ -712,6 +732,20 @@ public final class AssistantHttpServer {
                     if (b.has("tag")) tag = b.optString("tag", tag);
                 }
                 boolean ok = tripDb != null && id > 0 && tripDb.setTripTag(id, tag);
+                send(os, 200, "application/json", "{\"ok\":" + ok + "}");
+                return;
+            }
+            if ("/api/trip/del".equals(path)) {
+                long id = -1L;
+                try { id = Long.parseLong(param(query, "id")); } catch (Throwable ignored) {}
+                boolean ok = tripDb != null && id > 0 && tripDb.deleteTrip(id);
+                send(os, 200, "application/json", "{\"ok\":" + ok + "}");
+                return;
+            }
+            if ("/api/service/del".equals(path)) {
+                long id = -1L;
+                try { id = Long.parseLong(param(query, "id")); } catch (Throwable ignored) {}
+                boolean ok = tripDb != null && id > 0 && tripDb.deleteServiceItem(id);
                 send(os, 200, "application/json", "{\"ok\":" + ok + "}");
                 return;
             }

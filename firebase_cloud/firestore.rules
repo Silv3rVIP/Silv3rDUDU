@@ -29,7 +29,8 @@ rules_version = '2';
 //     injectors (injDevCsv/injBalanceStatus <= 200), BEM (bemSohPct 0..100, bemSohSummary <= 200),
 //     hazard (hazardAlert <= 200), valet (valetActive, valetAlerts), totals (number / bool / bounded string),
 //     TPMS (tpmsStatus <= 200, tpmsDiffPct 0..100), brake/EGR (brakeDragStatus <= 200, egrSwirlStatus <= 200),
-//     driver/border/camera (activeDriverName <= 120, currentCountry <= 16, borderVignetteAlert <= 200, curbCamEnabled bool)
+//     driver/border/camera (activeDriverName <= 120, currentCountry <= 16, borderVignetteAlert <= 200, curbCamEnabled bool),
+//     fuel tank (tankCapacityL 1..200, tankLitersRemaining 0..200, obdFuelLevelPct 0..100)
 //
 // Subcollection: users/{userId}/profile
 // Document ID: {docId} (e.g. 'vehicle', 'tires', 'docs')
@@ -58,7 +59,8 @@ rules_version = '2';
 //   - distanceKm: number (required, 0..1000000)
 //   - fuelLiters: number (required, 0..100000)
 //   - maxSpeed: number (required, 0..500)
-//   - Optional summary fields (endMs, durationMs, avgSpeed, avgFuel, title, notes, tag <= 64, odoSource <= 32, etc.)
+//   - Optional summary fields (endMs, durationMs, durationSec, driveSec, idleSec, avgSpeed, avgFuel,
+//     title, notes, tag <= 64, odoSource <= 32, createdMs immutable once set, updatedMs, ownerUid immutable once set)
 //
 // Subcollection: users/{userId}/refuels
 // Document ID: {refuelId}
@@ -67,7 +69,7 @@ rules_version = '2';
 //   - odometerKm: number (required, 0..10000000)
 //   - liters: number (required, 0..10000)
 //   - totalCost: number (required, 0..1000000)
-//   - Optional metadata (station, fuelType, notes, pricePerLiter, fullTank, updatedMs)
+//   - Optional metadata (station, fuelType, notes, pricePerL, pricePerLiter, calcL100, fullTank, updatedMs)
 //
 // Subcollection: users/{userId}/expenses
 // Document ID: {expenseId}
@@ -77,7 +79,7 @@ rules_version = '2';
 //   - title: string (required, 1..200 chars)
 //   - cost: number (required, 0..100000000)
 //   - odometerKm: number (required, 0..10000000)
-//   - Optional metadata (notes, place, vendor, updatedMs)
+//   - Optional metadata (nextDueKm >= 0, photoPath <= 500, notes, place, vendor, updatedMs)
 //
 // Subcollection: users/{userId}/media_index
 // Document ID: {mediaId}
@@ -85,7 +87,7 @@ rules_version = '2';
 //   - name: string (required, 1..256 chars)
 //   - slot: string (required, 1..64 chars)
 //   - downloadUrl: string (required, http/https URL, <= 2048 chars)
-//   - size: int (required, 0..104857600)
+//   - size: int (required, 0..26214400 [25 MiB])
 //   - updatedMs: int (required, epoch ms >= 0)
 //   - Optional metadata (contentType, mimeType, storagePath, notes, folder <= 128 chars)
 //
@@ -111,21 +113,27 @@ rules_version = '2';
 // Document ID: {docId}
 // Fields (max 40 keys):
 //   - updatedMs: int (required, epoch ms >= 0)
-//   - Optional user/app preference fields (theme, units, language, currency, etc.)
+//   - Optional car config & preference fields (currencyCode, currencySymbol, fuelPrice, tankCapacityL,
+//     tankCalOffsetPct, fuelCalFactor, galaEnabled, speedLimitWarnKmh, engineDisplacementL, isDiesel,
+//     obdMac, ttsEnabled, hudEnabled, runningOdoKm, plus legacy theme/units/language/currency)
 //
 // Subcollection: users/{userId}/summary
 // Document ID: {docId}
-// Fields (max 50 keys):
+// Fields (max 55 keys):
 //   - updatedMs: int (required, epoch ms >= 0)
 //   - Optional aggregated vehicle totals, counters, and JSON summaries
-//     (bemSohPct 0..100, bemHistoryJson <= 10000, stationStatsJson <= 20000, tagTotalsJson <= 5000)
+//     (track*, totalFuelCost, totalServiceCost, refuelCount, expenseCount, totalLiters,
+//     latestOdometerKm, runningOdoKm, avgL100, fuelCostPer100, totalCostPerKm, nextService*,
+//     dpfRegenCount, dpfLastRegen*, obdMilOn, vntStatus, bemSohPct -1..100, bemHistoryJson <= 32768,
+//     best060/best0100/best80120/bestQtr/bestBrakeDistM, stationStatsJson <= 32768, tagTotalsJson <= 5000,
+//     plus legacy totalDistanceKm/totalTrips)
 //
 // Subcollection: users/{userId}/trip_routes
 // Document ID: {routeId}
 // Fields (max 10 keys):
 //   - tripId: int (required, >= 0)
 //   - count: int (required, >= 0)
-//   - pointsJson: string (required, <= 800000 chars)
+//   - pointsJson: string (required, <= 700000 chars)
 //   - updatedMs: int (required, epoch ms >= 0)
 //   - Optional metadata (startMs, endMs, distanceKm, device, source)
 //
@@ -156,11 +164,12 @@ rules_version = '2';
 //
 // Subcollection: users/{userId}/perf_runs
 // Document ID: {runId}
-// Fields (max 15 keys):
+// Fields (max 18 keys):
 //   - ts: int (required, epoch ms >= 0)
-//   - type: string (required, 1..32 chars)
+//   - type / runType: string (at least one required, 1..32 chars)
 //   - timeSec: number (required, >= 0)
-//   - Optional run metrics (startSpeed, endSpeed, maxSpeed, distanceM, tempC, notes, etc.)
+//   - Optional run metrics (id, peakSpd, peakRpm, peakBoostBar, launchRpm, lat, lon, meta, updatedMs,
+//     startSpeed, endSpeed, maxSpeed, distanceM, tempC, notes, surface, device)
 //
 // Subcollection: users/{userId}/geofences
 // Document ID: {zoneId}
@@ -169,7 +178,23 @@ rules_version = '2';
 //   - lat: number (required, -90..90)
 //   - lon: number (required, -180..180)
 //   - radiusM: number (required, 1..100000)
-//   - Optional alert flags & metadata (enabled, active, enterAlert, exitAlert, etc.)
+//   - Optional alert flags & metadata (id, createdTs, createdMs, updatedMs, enabled, active, enterAlert, exitAlert, etc.)
+//
+// Subcollection: users/{userId}/hazards
+// Document ID: {hazardId}
+// Fields (max 12 keys):
+//   - name: string (required, 1..120 chars)
+//   - lat: number (required, -90..90)
+//   - lon: number (required, -180..180)
+//   - limitKmh: number (required, 0..300)
+//   - Optional metadata (ts, createdTs, updatedMs, id)
+//
+// Subcollection: users/{userId}/drivers
+// Document ID: {driverId}
+// Fields (max 12 keys):
+//   - mac: string (required, 1..40 chars)
+//   - name: string (required, 1..80 chars)
+//   - Optional metadata (defaultTag <= 64, speedLimitWarnKmh 0..400, ttsEnabled bool, updatedMs, id)
 //
 // Subcollection: users/{userId}/event_logs
 // Document ID: {logId}
@@ -186,9 +211,9 @@ rules_version = '2';
 //   - ownerUid: string (required, must equal request.auth.uid on create, immutable on update)
 //   - active: bool (required)
 //   - expiresMs: int (required, epoch ms >= 0)
-//   - Optional snapshot / metadata (createdMs immutable once set, updatedMs, label, GPS/telemetry,
+//   - Optional snapshot / metadata (createdMs immutable once set, updatedMs, label, GPS/telemetry [speed/speedKmh 0..400],
 //     service/health passport fields: type, year, plate, engineCode, latestOdometerKm, trackDistanceKm,
-//     avgL100, dpfRegenCount, expensesCount, milOn, vntStatus, glowHealthSummary,
+//     avgL100 [0..250], dpfRegenCount, expensesCount, milOn, vntStatus, glowHealthSummary,
 //     serviceItemsJson <= 20000 chars, tiresJson <= 5000 chars)
 //
 // ============================================================================
@@ -319,6 +344,9 @@ service cloud.firestore {
         isValidOptionalNumber(data, 'valetAlerts', 0, 100000) &&
         isValidOptionalNumber(data, 'fuelLevel', -1000, 100000000) &&
         isValidOptionalNumber(data, 'fuelLiters', -1000, 100000000) &&
+        isValidOptionalNumber(data, 'tankCapacityL', 1, 200) &&
+        isValidOptionalNumber(data, 'tankLitersRemaining', 0, 200) &&
+        isValidOptionalNumber(data, 'obdFuelLevelPct', 0, 100) &&
         isValidOptionalNumber(data, 'odometerKm', -1000, 100000000) &&
         isValidOptionalNumber(data, 'totalDistanceKm', -1000, 100000000) &&
         isValidOptionalNumber(data, 'totalFuelLiters', -1000, 100000000) &&
@@ -390,13 +418,40 @@ service cloud.firestore {
         isValidNumberRange(data.distanceKm, 0, 1000000) &&
         isValidNumberRange(data.fuelLiters, 0, 100000) &&
         isValidNumberRange(data.maxSpeed, 0, 500) &&
+        (!('ownerUid' in data) || data.ownerUid == null || (data.ownerUid is string && data.ownerUid == request.auth.uid)) &&
+        isValidOptionalNumber(data, 'id', 0, 1000000000000) &&
+        isValidOptionalEpochMs(data, 'createdMs') &&
         isValidOptionalEpochMs(data, 'endMs') &&
         isValidOptionalEpochMs(data, 'updatedMs') &&
         isValidOptionalNumber(data, 'durationMs', 0, 315360000000) &&
+        isValidOptionalNumber(data, 'durationSec', 0, 315360000) &&
+        isValidOptionalNumber(data, 'driveSec', 0, 315360000) &&
+        isValidOptionalNumber(data, 'idleSec', 0, 315360000) &&
         isValidOptionalNumber(data, 'avgSpeed', 0, 500) &&
         isValidOptionalNumber(data, 'avgSpeedKmh', 0, 500) &&
         isValidOptionalNumber(data, 'avgFuel', 0, 1000) &&
         isValidOptionalNumber(data, 'avgFuelL100', 0, 1000) &&
+        isValidOptionalNumber(data, 'driveFuelL', 0, 100000) &&
+        isValidOptionalNumber(data, 'idleFuelL', 0, 100000) &&
+        isValidOptionalNumber(data, 'maxRpm', -100, 20000) &&
+        isValidOptionalNumber(data, 'maxCoolant', -100, 300) &&
+        isValidOptionalNumber(data, 'minVolt', -10, 100) &&
+        isValidOptionalNumber(data, 'maxVolt', -10, 100) &&
+        isValidOptionalNumber(data, 'drivingScore', 0, 100) &&
+        isValidOptionalNumber(data, 'hardBrakes', 0, 1000000) &&
+        isValidOptionalNumber(data, 'hardAccels', 0, 1000000) &&
+        isValidOptionalNumber(data, 'maxBoostKpa', -100, 1000) &&
+        isValidOptionalNumber(data, 'elevGainM', -10000, 1000000) &&
+        isValidOptionalNumber(data, 'startLat', -90, 90) &&
+        isValidOptionalNumber(data, 'startLon', -180, 180) &&
+        isValidOptionalNumber(data, 'endLat', -90, 90) &&
+        isValidOptionalNumber(data, 'endLon', -180, 180) &&
+        isValidOptionalNumber(data, 'startOdoKm', -1, 10000000) &&
+        isValidOptionalNumber(data, 'endOdoKm', -1, 10000000) &&
+        isValidOptionalNumber(data, 'peakHp', -1, 10000) &&
+        isValidOptionalNumber(data, 'peakNm', -1, 10000) &&
+        isValidOptionalNumber(data, 'coldBoosts', 0, 1000000) &&
+        isValidOptionalBool(data, 'active') &&
         isValidOptionalString(data, 'title', 0, 200) &&
         isValidOptionalString(data, 'notes', 0, 2000) &&
         isValidOptionalString(data, 'startPlace', 0, 200) &&
@@ -414,7 +469,10 @@ service cloud.firestore {
         isValidNumberRange(data.odometerKm, 0, 10000000) &&
         isValidNumberRange(data.liters, 0, 10000) &&
         isValidNumberRange(data.totalCost, 0, 1000000) &&
+        isValidOptionalNumber(data, 'id', 0, 1000000000000) &&
+        isValidOptionalNumber(data, 'pricePerL', 0, 10000) &&
         isValidOptionalNumber(data, 'pricePerLiter', 0, 10000) &&
+        isValidOptionalNumber(data, 'calcL100', 0, 500) &&
         isValidOptionalBool(data, 'fullTank') &&
         isValidOptionalString(data, 'station', 0, 200) &&
         isValidOptionalString(data, 'fuelType', 0, 64) &&
@@ -431,6 +489,9 @@ service cloud.firestore {
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
         isValidNumberRange(data.cost, 0, 100000000) &&
         isValidNumberRange(data.odometerKm, 0, 10000000) &&
+        isValidOptionalNumber(data, 'id', 0, 1000000000000) &&
+        isValidOptionalNumber(data, 'nextDueKm', 0, 10000000) &&
+        isValidOptionalString(data, 'photoPath', 0, 500) &&
         isValidOptionalString(data, 'notes', 0, 2000) &&
         isValidOptionalString(data, 'place', 0, 200) &&
         isValidOptionalString(data, 'vendor', 0, 200) &&
@@ -444,7 +505,7 @@ service cloud.firestore {
         data.name is string && data.name.size() >= 1 && data.name.size() <= 256 &&
         data.slot is string && data.slot.size() >= 1 && data.slot.size() <= 64 &&
         isValidUrl(data.downloadUrl) &&
-        data.size is int && data.size >= 0 && data.size <= 104857600 &&
+        data.size is int && data.size >= 0 && data.size <= 25 * 1024 * 1024 &&
         isValidEpochMs(data.updatedMs) &&
         isValidOptionalString(data, 'contentType', 0, 128) &&
         isValidOptionalString(data, 'mimeType', 0, 128) &&
@@ -491,6 +552,20 @@ service cloud.firestore {
         data.keys().size() <= 40 &&
         hasRequiredFields(data, ['updatedMs']) &&
         isValidEpochMs(data.updatedMs) &&
+        isValidOptionalString(data, 'currencyCode', 0, 16) &&
+        isValidOptionalString(data, 'currencySymbol', 0, 16) &&
+        isValidOptionalNumber(data, 'fuelPrice', 0, 10000) &&
+        isValidOptionalNumber(data, 'tankCapacityL', 1, 200) &&
+        isValidOptionalNumber(data, 'tankCalOffsetPct', -50, 50) &&
+        isValidOptionalNumber(data, 'fuelCalFactor', 0.1, 5.0) &&
+        isValidOptionalBool(data, 'galaEnabled') &&
+        isValidOptionalNumber(data, 'speedLimitWarnKmh', 0, 400) &&
+        isValidOptionalNumber(data, 'engineDisplacementL', 0.1, 15.0) &&
+        isValidOptionalBool(data, 'isDiesel') &&
+        isValidOptionalString(data, 'obdMac', 0, 40) &&
+        isValidOptionalBool(data, 'ttsEnabled') &&
+        isValidOptionalBool(data, 'hudEnabled') &&
+        isValidOptionalNumber(data, 'runningOdoKm', 0, 10000000) &&
         isValidOptionalString(data, 'theme', 0, 64) &&
         isValidOptionalString(data, 'units', 0, 32) &&
         isValidOptionalString(data, 'language', 0, 32) &&
@@ -498,33 +573,65 @@ service cloud.firestore {
         isValidOptionalString(data, 'device', 0, 200) &&
         isValidOptionalString(data, 'deviceName', 0, 120) &&
         isValidOptionalString(data, 'appVersion', 0, 64) &&
-        isValidOptionalNumber(data, 'fuelPrice', 0, 10000) &&
         isValidOptionalEpochMs(data, 'createdMs');
     }
 
     function isValidSummaryDoc(data) {
       return data is map &&
-        data.keys().size() <= 50 &&
+        data.keys().size() <= 55 &&
         hasRequiredFields(data, ['updatedMs']) &&
         isValidEpochMs(data.updatedMs) &&
+        isValidOptionalNumber(data, 'trackDistanceKm', -1000, 100000000) &&
+        isValidOptionalNumber(data, 'trackFuelLiters', -1000, 100000000) &&
+        isValidOptionalNumber(data, 'trackDriveFuelL', -1000, 100000000) &&
+        isValidOptionalNumber(data, 'trackIdleFuelL', -1000, 100000000) &&
+        isValidOptionalNumber(data, 'trackDriveSec', -1000, 10000000000) &&
+        isValidOptionalNumber(data, 'trackIdleSec', -1000, 10000000000) &&
+        isValidOptionalNumber(data, 'trackTrips', 0, 10000000) &&
+        isValidOptionalEpochMs(data, 'trackFirstTs') &&
+        isValidOptionalNumber(data, 'trackAvgL100', 0, 1000000) &&
+        isValidOptionalNumber(data, 'trackKmPerL', 0, 1000000) &&
+        isValidOptionalNumber(data, 'totalFuelCost', -1000, 100000000) &&
+        isValidOptionalNumber(data, 'totalServiceCost', -1000, 100000000) &&
+        isValidOptionalNumber(data, 'refuelCount', 0, 10000000) &&
+        isValidOptionalNumber(data, 'expenseCount', 0, 10000000) &&
+        isValidOptionalNumber(data, 'totalLiters', -1000, 100000000) &&
+        isValidOptionalNumber(data, 'latestOdometerKm', -1000, 100000000) &&
+        isValidOptionalNumber(data, 'runningOdoKm', -1000, 100000000) &&
+        isValidOptionalNumber(data, 'avgL100', -1000, 1000000) &&
+        isValidOptionalNumber(data, 'fuelCostPer100', -1000, 100000000) &&
+        isValidOptionalNumber(data, 'totalCostPerKm', -1000, 100000000) &&
+        isValidOptionalString(data, 'nextServiceTitle', 0, 200) &&
+        isValidOptionalNumber(data, 'nextServiceKmLeft', -1000000, 10000000) &&
+        isValidOptionalNumber(data, 'dpfRegenCount', 0, 1000000) &&
+        isValidOptionalEpochMs(data, 'dpfLastRegenMs') &&
+        isValidOptionalNumber(data, 'dpfLastRegenOdoKm', 0, 10000000) &&
+        isValidOptionalNumber(data, 'lastCrankMinVolt', -1, 100) &&
+        isValidOptionalBool(data, 'obdMilOn') &&
+        isValidOptionalString(data, 'vntStatus', 0, 200) &&
+        isValidOptionalNumber(data, 'bemSohPct', -1, 100) &&
+        isValidOptionalString(data, 'bemHistoryJson', 0, 32768) &&
+        isValidOptionalNumber(data, 'best060', -1, 100000) &&
+        isValidOptionalNumber(data, 'best0100', -1, 100000) &&
+        isValidOptionalNumber(data, 'best80120', -1, 100000) &&
+        isValidOptionalNumber(data, 'bestQtr', -1, 100000) &&
+        isValidOptionalNumber(data, 'bestBrakeDistM', -1, 100000) &&
+        isValidOptionalString(data, 'stationStatsJson', 0, 32768) &&
+        isValidOptionalString(data, 'tagTotalsJson', 0, 5000) &&
         isValidOptionalNumber(data, 'totalDistanceKm', -1000, 100000000) &&
         isValidOptionalNumber(data, 'totalFuelLiters', -1000, 100000000) &&
         isValidOptionalNumber(data, 'totalTrips', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'totalDriveSec', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'totalIdleSec', -1000, 100000000) &&
+        isValidOptionalNumber(data, 'totalDriveSec', -1000, 10000000000) &&
+        isValidOptionalNumber(data, 'totalIdleSec', -1000, 10000000000) &&
         isValidOptionalNumber(data, 'bestOdoKm', -1000, 100000000) &&
         isValidOptionalNumber(data, 'avgFuelL100', -1000, 1000000) &&
         isValidOptionalNumber(data, 'avgSpeedKmh', -1000, 1000000) &&
         isValidOptionalNumber(data, 'totalRefuelCost', -1000, 100000000) &&
         isValidOptionalNumber(data, 'totalExpenseCost', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'bemSohPct', 0, 100) &&
         isValidOptionalEpochMs(data, 'lastTripMs') &&
         isValidOptionalEpochMs(data, 'createdMs') &&
         isValidOptionalString(data, 'device', 0, 200) &&
-        isValidOptionalString(data, 'source', 0, 200) &&
-        isValidOptionalString(data, 'bemHistoryJson', 0, 10000) &&
-        isValidOptionalString(data, 'stationStatsJson', 0, 20000) &&
-        isValidOptionalString(data, 'tagTotalsJson', 0, 5000);
+        isValidOptionalString(data, 'source', 0, 200);
     }
 
     function isValidTripRouteDoc(data) {
@@ -533,7 +640,7 @@ service cloud.firestore {
         hasRequiredFields(data, ['tripId', 'count', 'pointsJson', 'updatedMs']) &&
         data.tripId is int && data.tripId >= 0 &&
         data.count is int && data.count >= 0 &&
-        isValidStringRange(data.pointsJson, 0, 800000) &&
+        isValidStringRange(data.pointsJson, 0, 700000) &&
         isValidEpochMs(data.updatedMs) &&
         isValidOptionalEpochMs(data, 'startMs') &&
         isValidOptionalEpochMs(data, 'endMs') &&
@@ -607,11 +714,22 @@ service cloud.firestore {
 
     function isValidPerfRunDoc(data) {
       return data is map &&
-        data.keys().size() <= 15 &&
-        hasRequiredFields(data, ['ts', 'type', 'timeSec']) &&
+        data.keys().size() <= 18 &&
+        hasRequiredFields(data, ['ts', 'timeSec']) &&
+        (('type' in data && isValidStringRange(data.type, 1, 32)) ||
+          ('runType' in data && isValidStringRange(data.runType, 1, 32))) &&
+        isValidOptionalString(data, 'type', 1, 32) &&
+        isValidOptionalString(data, 'runType', 1, 32) &&
         isValidEpochMs(data.ts) &&
-        isValidStringRange(data.type, 1, 32) &&
         isValidNumberRange(data.timeSec, 0, 1000000) &&
+        isValidOptionalNumber(data, 'id', 0, 1000000000000) &&
+        isValidOptionalNumber(data, 'peakSpd', 0, 500) &&
+        isValidOptionalNumber(data, 'peakRpm', 0, 20000) &&
+        isValidOptionalNumber(data, 'peakBoostBar', -5, 20) &&
+        isValidOptionalNumber(data, 'launchRpm', 0, 20000) &&
+        isValidOptionalNumber(data, 'lat', -90, 90) &&
+        isValidOptionalNumber(data, 'lon', -180, 180) &&
+        isValidOptionalString(data, 'meta', 0, 1000) &&
         isValidOptionalNumber(data, 'startSpeed', 0, 500) &&
         isValidOptionalNumber(data, 'endSpeed', 0, 500) &&
         isValidOptionalNumber(data, 'maxSpeed', 0, 500) &&
@@ -631,16 +749,45 @@ service cloud.firestore {
         isValidNumberRange(data.lat, -90, 90) &&
         isValidNumberRange(data.lon, -180, 180) &&
         isValidNumberRange(data.radiusM, 1, 100000) &&
+        isValidOptionalNumber(data, 'id', 0, 1000000000000) &&
         isValidOptionalBool(data, 'enabled') &&
         isValidOptionalBool(data, 'active') &&
         isValidOptionalBool(data, 'enterAlert') &&
         isValidOptionalBool(data, 'exitAlert') &&
         isValidOptionalBool(data, 'notifyEnter') &&
         isValidOptionalBool(data, 'notifyExit') &&
+        isValidOptionalEpochMs(data, 'createdTs') &&
         isValidOptionalEpochMs(data, 'createdMs') &&
         isValidOptionalEpochMs(data, 'updatedMs') &&
         isValidOptionalString(data, 'type', 0, 64) &&
         isValidOptionalString(data, 'notes', 0, 1000);
+    }
+
+    function isValidHazardDoc(data) {
+      return data is map &&
+        data.keys().size() <= 12 &&
+        hasRequiredFields(data, ['name', 'lat', 'lon', 'limitKmh']) &&
+        isValidStringRange(data.name, 1, 120) &&
+        isValidNumberRange(data.lat, -90, 90) &&
+        isValidNumberRange(data.lon, -180, 180) &&
+        isValidNumberRange(data.limitKmh, 0, 300) &&
+        isValidOptionalEpochMs(data, 'ts') &&
+        isValidOptionalEpochMs(data, 'createdTs') &&
+        isValidOptionalEpochMs(data, 'updatedMs') &&
+        isValidOptionalNumber(data, 'id', 0, 1000000000000);
+    }
+
+    function isValidDriverDoc(data) {
+      return data is map &&
+        data.keys().size() <= 12 &&
+        hasRequiredFields(data, ['mac', 'name']) &&
+        isValidStringRange(data.mac, 1, 40) &&
+        isValidStringRange(data.name, 1, 80) &&
+        isValidOptionalString(data, 'defaultTag', 0, 64) &&
+        isValidOptionalNumber(data, 'speedLimitWarnKmh', 0, 400) &&
+        isValidOptionalBool(data, 'ttsEnabled') &&
+        isValidOptionalEpochMs(data, 'updatedMs') &&
+        isValidOptionalNumber(data, 'id', 0, 1000000000000);
     }
 
     function isValidEventLogDoc(data) {
@@ -677,8 +824,8 @@ service cloud.firestore {
         isValidOptionalNumber(data, 'lon', -180, 180) &&
         isValidOptionalNumber(data, 'lng', -180, 180) &&
         isValidOptionalNumber(data, 'longitude', -180, 180) &&
-        isValidOptionalNumber(data, 'speed', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'speedKmh', -1000, 100000000) &&
+        isValidOptionalNumber(data, 'speed', 0, 400) &&
+        isValidOptionalNumber(data, 'speedKmh', 0, 400) &&
         isValidOptionalNumber(data, 'rpm', -1000, 100000000) &&
         isValidOptionalNumber(data, 'coolant', -1000, 100000000) &&
         isValidOptionalNumber(data, 'volt', -1000, 100000000) &&
@@ -688,7 +835,7 @@ service cloud.firestore {
         isValidOptionalString(data, 'engineCode', 0, 32) &&
         isValidOptionalNumber(data, 'latestOdometerKm', 0, 10000000) &&
         isValidOptionalNumber(data, 'trackDistanceKm', 0, 10000000) &&
-        isValidOptionalNumber(data, 'avgL100', 0, 100) &&
+        isValidOptionalNumber(data, 'avgL100', 0, 250) &&
         isValidOptionalNumber(data, 'dpfRegenCount', 0, 100000) &&
         isValidOptionalNumber(data, 'expensesCount', 0, 100000) &&
         isValidOptionalBool(data, 'milOn') &&
@@ -720,7 +867,13 @@ service cloud.firestore {
 
       match /trips/{tripId} {
         allow get, list, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId) && isValidTripDoc(request.resource.data);
+        allow create: if isOwner(userId) &&
+          isValidTripDoc(request.resource.data) &&
+          (!('ownerUid' in request.resource.data) || request.resource.data.ownerUid == request.auth.uid);
+        allow update: if isOwner(userId) &&
+          isValidTripDoc(request.resource.data) &&
+          (!('createdMs' in resource.data) || request.resource.data.createdMs == resource.data.createdMs) &&
+          (!('ownerUid' in resource.data) || request.resource.data.ownerUid == resource.data.ownerUid);
       }
 
       match /refuels/{refuelId} {
@@ -748,7 +901,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) && isValidCommandDoc(request.resource.data);
         allow update: if isOwner(userId) &&
           isValidCommandDoc(request.resource.data) &&
-          request.resource.data.createdMs == resource.data.createdMs;
+          (!('createdMs' in resource.data) || request.resource.data.createdMs == resource.data.createdMs);
       }
 
       match /settings/{docId} {
@@ -789,6 +942,16 @@ service cloud.firestore {
       match /geofences/{zoneId} {
         allow get, list, delete: if isOwner(userId);
         allow create, update: if isOwner(userId) && isValidGeofenceDoc(request.resource.data);
+      }
+
+      match /hazards/{hazardId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidHazardDoc(request.resource.data);
+      }
+
+      match /drivers/{driverId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidDriverDoc(request.resource.data);
       }
 
       match /event_logs/{logId} {

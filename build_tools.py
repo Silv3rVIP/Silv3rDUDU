@@ -17,7 +17,7 @@ def find_sdk():
         os.path.join(os.environ.get("LOCALAPPDATA", ""), "Android", "Sdk") if os.environ.get("LOCALAPPDATA") else None,
         os.path.expanduser("~/Android/Sdk"),
         os.path.expanduser("~/Library/Android/sdk"),
-        r"C:\Users\silv3\AppData\Local\Android\Sdk",
+        r"C:\Developer\sdk",
     ]
     for path in candidates:
         if path and os.path.isdir(path):
@@ -216,22 +216,28 @@ def build_apk(proj_dir, out_apk, has_code=True):
                 for f in fs:
                     if f.endswith(".java"):
                         javas.append(os.path.join(r, f))
+        javac_bin = shutil.which("javac") or (os.path.join(os.environ.get("JAVA_HOME", ""), "bin", "javac" + (".exe" if os.name == "nt" else "")))
         run(
-            ["javac", "-encoding", "UTF-8", "-source", "1.8", "-target", "1.8", "-cp", ANDROID_JAR, "-d", classes_dir]
+            [javac_bin, "-encoding", "UTF-8", "-source", "1.8", "-target", "1.8", "-cp", ANDROID_JAR, "-d", classes_dir]
             + javas
         )
         classes_jar = os.path.join(build, "classes.jar")
         with zipfile.ZipFile(classes_jar, "w", zipfile.ZIP_DEFLATED) as zc:
             for r, _, fs in os.walk(classes_dir):
-                for f in fs:
+                for f in sorted(fs):
                     if f.endswith(".class"):
                         full = os.path.join(r, f)
                         arc = os.path.relpath(full, classes_dir).replace("\\", "/")
+                        zi = zipfile.ZipInfo(arc, date_time=(2026, 1, 1, 0, 0, 0))
+                        zi.compress_type = zipfile.ZIP_DEFLATED
                         with open(full, "rb") as cf:
-                            zc.writestr(arc, strip_unnamed_method_params(cf.read()))
+                            zc.writestr(zi, strip_unnamed_method_params(cf.read()))
         run([sdk_tool(BT, "d8", ".bat"), "--min-api", "26", "--lib", ANDROID_JAR, "--output", dex_dir, classes_jar])
-        with zipfile.ZipFile(base_apk, "a") as z:
-            z.write(os.path.join(dex_dir, "classes.dex"), "classes.dex")
+        with zipfile.ZipFile(base_apk, "a", zipfile.ZIP_DEFLATED) as z:
+            zi = zipfile.ZipInfo("classes.dex", date_time=(2026, 1, 1, 0, 0, 0))
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            with open(os.path.join(dex_dir, "classes.dex"), "rb") as df:
+                z.writestr(zi, df.read())
 
     aligned = os.path.join(build, "aligned.apk")
     run([sdk_tool(BT, "zipalign"), "-f", "-p", "4", base_apk, aligned])
@@ -256,6 +262,9 @@ def build_apk(proj_dir, out_apk, has_code=True):
         ]
     )
     run([sdk_tool(BT, "apksigner", ".bat"), "verify", "--verbose", out_apk])
+    idsig = out_apk + ".idsig"
+    if os.path.exists(idsig):
+        os.remove(idsig)
 
 
 if __name__ == "__main__":

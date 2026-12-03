@@ -19,17 +19,25 @@ import org.json.JSONObject;
  */
 public final class PhoneCacheDb extends SQLiteOpenHelper {
     private static final String DB_NAME = "passatb7_phone_cache.db";
-    private static final int DB_VER = 4;
+    private static final int DB_VER = 5;
+    private static volatile PhoneCacheDb sInstance;
+
+    public static synchronized PhoneCacheDb get(Context ctx) {
+        if (sInstance == null) sInstance = new PhoneCacheDb(ctx.getApplicationContext());
+        return sInstance;
+    }
 
     public static final class PendingOp {
         public final long id;
         public final String path;
         public final String payload;
+        public final int attempts;
 
-        public PendingOp(long id, String path, String payload) {
+        public PendingOp(long id, String path, String payload, int attempts) {
             this.id = id;
             this.path = path;
             this.payload = payload;
+            this.attempts = attempts;
         }
     }
 
@@ -46,7 +54,7 @@ public final class PhoneCacheDb extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE IF NOT EXISTS dtc_cache (id INTEGER PRIMARY KEY, json TEXT)");
         db.execSQL("CREATE TABLE IF NOT EXISTS dpf_cache (id INTEGER PRIMARY KEY, json TEXT)");
         db.execSQL("CREATE TABLE IF NOT EXISTS kv_meta (k TEXT PRIMARY KEY, v TEXT)");
-        db.execSQL("CREATE TABLE IF NOT EXISTS pending_ops (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT, payload TEXT, ts INTEGER)");
+        db.execSQL("CREATE TABLE IF NOT EXISTS pending_ops (id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT, payload TEXT, ts INTEGER, attempts INTEGER DEFAULT 0, last_error TEXT DEFAULT '')");
     }
 
     @Override
@@ -59,11 +67,15 @@ public final class PhoneCacheDb extends SQLiteOpenHelper {
             try { db.execSQL("DELETE FROM dtc_cache"); } catch (Throwable ignored) {}
         }
         if (oldVersion < 4) {
-            // Clear stale cached duplicates & any stuck /api/vehicle/profile loop ops from v3.2.1/v3.2.2
             try { db.execSQL("DELETE FROM trips_cache"); } catch (Throwable ignored) {}
             try { db.execSQL("DELETE FROM logs_cache"); } catch (Throwable ignored) {}
             try { db.execSQL("DELETE FROM dtc_cache"); } catch (Throwable ignored) {}
             try { db.execSQL("DELETE FROM pending_ops WHERE path='/api/vehicle/profile'"); } catch (Throwable ignored) {}
+        }
+        if (oldVersion < 5) {
+            try { db.execSQL("ALTER TABLE pending_ops ADD COLUMN attempts INTEGER DEFAULT 0"); } catch (Throwable ignored) {}
+            try { db.execSQL("ALTER TABLE pending_ops ADD COLUMN last_error TEXT DEFAULT ''"); } catch (Throwable ignored) {}
+            try { db.execSQL("DELETE FROM pending_ops WHERE payload='' OR payload IS NULL"); } catch (Throwable ignored) {}
         }
     }
 
@@ -317,24 +329,81 @@ public final class PhoneCacheDb extends SQLiteOpenHelper {
         db.beginTransaction();
         try {
             db.delete("trips_cache", null, null);
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.optJSONObject(i);
-                if (o == null) continue;
-                long id = o.optLong("id", -1L);
-                if (id < 0) continue;
-                long sm = o.optLong("startMs", 0L);
-                ContentValues tv = new ContentValues();
-                tv.put("id", id);
-                tv.put("json", o.toString());
-                tv.put("start_ms", sm);
-                tv.put("end_ms", o.optLong("endMs", 0L));
-                db.insertWithOnConflict("trips_cache", null, tv, SQLiteDatabase.CONFLICT_REPLACE);
-            }
+            insertTripsInternal(db, arr);
+            db.execSQL("DELETE FROM points_cache WHERE trip_id NOT IN (SELECT id FROM trips_cache)");
             db.setTransactionSuccessful();
         } catch (Throwable ignored) {
         } finally {
             db.endTransaction();
         }
+    }
+
+    public synchronized void upsertTripsDeltaFromCloud(JSONArray arr) {
+        if (arr == null || arr.length() == 0) return;
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            insertTripsInternal(db, arr);
+            db.setTransactionSuccessful();
+        } catch (Throwable ignored) {
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    private void insertTripsInternal(SQLiteDatabase db, JSONArray arr) {
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            long id = o.optLong("id", -1L);
+            if (id < 0) continue;
+            long sm = o.optLong("startMs", 0L);
+            boolean isImp = "Import".equalsIgnoreCase(o.optString("odoSource", "")) || id >= 20000000L;
+            if (!isImp && !o.optBoolean("active", false) && o.optDouble("distanceKm", 0.0) < 0.05) {
+                continue;
+            }
+            if (sm > 0L) {
+                if (isImp) {
+                    try (Cursor ex = db.rawQuery("SELECT 1 FROM trips_cache WHERE start_ms=? AND id!=? LIMIT 1",
+                            new String[]{String.valueOf(sm), String.valueOf(id)})) {
+                        if (ex.moveToFirst()) continue;
+                    }
+                } else {
+                    db.delete("trips_cache", "start_ms=? AND id!=?", new String[]{String.valueOf(sm), String.valueOf(id)});
+                }
+            }
+            ContentValues tv = new ContentValues();
+            tv.put("id", id);
+            tv.put("json", o.toString());
+            tv.put("start_ms", sm);
+            tv.put("end_ms", o.optLong("endMs", 0L));
+            db.insertWithOnConflict("trips_cache", null, tv, SQLiteDatabase.CONFLICT_REPLACE);
+        }
+    }
+
+    public synchronized void removeTripLocal(long id) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.delete("trips_cache", "id=?", new String[]{String.valueOf(id)});
+        db.delete("points_cache", "trip_id=?", new String[]{String.valueOf(id)});
+    }
+
+    public synchronized void updateTripTagLocal(long id, String tag) {
+        try {
+            SQLiteDatabase db = getWritableDatabase();
+            String json = null;
+            long sm = 0L, em = 0L;
+            try (Cursor c = db.rawQuery("SELECT json, start_ms, end_ms FROM trips_cache WHERE id=?", new String[]{String.valueOf(id)})) {
+                if (c.moveToFirst()) { json = c.getString(0); sm = c.getLong(1); em = c.getLong(2); }
+            }
+            if (json != null) {
+                JSONObject o = new JSONObject(json);
+                o.put("tag", tag == null ? "" : tag);
+                o.put("updatedMs", System.currentTimeMillis());
+                ContentValues tv = new ContentValues();
+                tv.put("id", id); tv.put("json", o.toString()); tv.put("start_ms", sm); tv.put("end_ms", em);
+                db.insertWithOnConflict("trips_cache", null, tv, SQLiteDatabase.CONFLICT_REPLACE);
+            }
+        } catch (Throwable ignored) {}
     }
 
     public synchronized void replaceLogsFromCloud(JSONArray logs) {
@@ -351,6 +420,7 @@ public final class PhoneCacheDb extends SQLiteOpenHelper {
                 lv.put("json", lo.toString());
                 db.insertWithOnConflict("logs_cache", null, lv, SQLiteDatabase.CONFLICT_REPLACE);
             }
+            db.execSQL("DELETE FROM logs_cache WHERE id NOT IN (SELECT id FROM logs_cache ORDER BY id DESC LIMIT 200)");
             db.setTransactionSuccessful();
         } catch (Throwable ignored) {
         } finally {
@@ -495,17 +565,26 @@ public final class PhoneCacheDb extends SQLiteOpenHelper {
         cv.put("path", path);
         cv.put("payload", payload.toString());
         cv.put("ts", System.currentTimeMillis());
+        cv.put("attempts", 0);
+        cv.put("last_error", "");
         getWritableDatabase().insert("pending_ops", null, cv);
     }
 
     public synchronized List<PendingOp> getPendingOps() {
         List<PendingOp> out = new ArrayList<>();
-        try (Cursor c = getReadableDatabase().rawQuery("SELECT id,path,payload FROM pending_ops ORDER BY id ASC", null)) {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT id,path,payload,COALESCE(attempts,0) FROM pending_ops ORDER BY id ASC", null)) {
             while (c.moveToNext()) {
-                out.add(new PendingOp(c.getLong(0), c.getString(1), c.getString(2)));
+                out.add(new PendingOp(c.getLong(0), c.getString(1), c.getString(2), c.getInt(3)));
             }
         } catch (Throwable ignored) {}
         return out;
+    }
+
+    public synchronized void bumpPendingAttempt(long id, String err) {
+        try {
+            getWritableDatabase().execSQL("UPDATE pending_ops SET attempts = COALESCE(attempts,0) + 1, last_error = ? WHERE id = ?",
+                    new Object[]{err == null ? "" : err, id});
+        } catch (Throwable ignored) {}
     }
 
     public synchronized void deletePendingOp(long id) {

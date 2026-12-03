@@ -14,6 +14,10 @@ import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -29,17 +33,44 @@ public final class FirebaseCloudClient {
     public static final String STORAGE_BUCKET = "passatb7-car-cloud.firebasestorage.app";
 
     private static final String PREFS = "passatb7_headunit_firebase";
+    private static final Object TOKEN_LOCK = new Object();
+    private static final ExecutorService CLOUD_EXEC = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "Pb7HeadunitCloud");
+            t.setDaemon(true);
+            return t;
+        }
+    });
+    private static final ExecutorService LIVE_EXEC = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "Pb7HeadunitLive");
+            t.setDaemon(true);
+            return t;
+        }
+    });
     private static volatile boolean crashInstalled = false;
     private static volatile long lastTelemetryPushMs = 0L;
     private static volatile long lastHistoryPushMs = 0L;
     private static volatile long lastPullMs = 0L;
     private static volatile long lastCmdPollMs = 0L;
     private static volatile long lastSyncReqMs = 0L;
+    private static volatile long sBackoffUntilMs = 0L;
+    private static volatile int sFailStreak = 0;
     private static volatile boolean sWasOffline = false;
     private static volatile boolean sInitialPullDone = false;
     private static volatile boolean sSyncRequested = false;
     private static volatile boolean sPullRequested = false;
-    private static volatile boolean sSyncRunning = false;
+    private static final AtomicBoolean sSyncRunning = new AtomicBoolean(false);
+    private static final AtomicBoolean sLiveRunning = new AtomicBoolean(false);
+    private static volatile String lastSettingsHash = "";
+    private static volatile String lastProfileHash = "";
+    private static volatile String lastTiresHash = "";
+    private static volatile String lastDocsHash = "";
+    private static volatile String lastTotalsHash = "";
+    private static volatile String lastSvcHash = "";
+    private static volatile String lastZonesHash = "";
+    private static volatile String lastHazardsHash = "";
+    private static volatile String lastDriversHash = "";
     public static volatile String sLastCloudStatus = "Not signed in";
 
     private FirebaseCloudClient() {}
@@ -79,13 +110,15 @@ public final class FirebaseCloudClient {
     }
 
     public static void adoptTokensFromPhone(Context ctx, String uid, String email, String idToken, String refreshToken) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString("uid", uid)
-                .putString("email", email == null ? "" : email)
-                .putString("id_token", idToken == null ? "" : idToken)
-                .putString("refresh_token", refreshToken == null ? "" : refreshToken)
-                .putLong("exp_ms", System.currentTimeMillis() + 3000_000L)
-                .apply();
+        synchronized (TOKEN_LOCK) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putString("uid", uid)
+                    .putString("email", email == null ? "" : email)
+                    .putString("id_token", idToken == null ? "" : idToken)
+                    .putString("refresh_token", refreshToken == null ? "" : refreshToken)
+                    .putLong("exp_ms", 0L)
+                    .apply();
+        }
     }
 
     private static JSONObject authRequest(Context ctx, String urlStr, String email, String pass) {
@@ -121,76 +154,90 @@ public final class FirebaseCloudClient {
                 .apply();
     }
 
-    public static synchronized String ensureIdToken(Context ctx) {
-        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String tok = sp.getString("id_token", "");
-        String ref = sp.getString("refresh_token", "");
-        long exp = sp.getLong("exp_ms", 0L);
-        if (!TextUtils.isEmpty(tok) && System.currentTimeMillis() < exp) return tok;
-        if (TextUtils.isEmpty(ref)) return "";
-        try {
-            String form = "grant_type=refresh_token&refresh_token=" + URLEncoder.encode(ref, "UTF-8");
-            JSONObject r = httpForm("https://securetoken.googleapis.com/v1/token?key=" + API_KEY, form);
-            if (r != null && !TextUtils.isEmpty(r.optString("id_token"))) {
-                saveTokens(ctx, sp.getString("uid", ""), sp.getString("email", ""),
-                        r.optString("id_token"), r.optString("refresh_token", ref), r.optLong("expires_in", 3600L));
-                return r.optString("id_token");
-            }
-        } catch (Throwable ignored) {}
-        return "";
+    private static void invalidateIdToken(Context ctx) {
+        synchronized (TOKEN_LOCK) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong("exp_ms", 0L).apply();
+        }
+    }
+
+    public static String ensureIdToken(Context ctx) {
+        synchronized (TOKEN_LOCK) {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String tok = sp.getString("id_token", "");
+            String ref = sp.getString("refresh_token", "");
+            long exp = sp.getLong("exp_ms", 0L);
+            long now = System.currentTimeMillis();
+            if (!TextUtils.isEmpty(tok) && now < exp && (exp - now) <= 3600_000L) return tok;
+            if (TextUtils.isEmpty(ref)) return "";
+            try {
+                String form = "grant_type=refresh_token&refresh_token=" + URLEncoder.encode(ref, "UTF-8");
+                JSONObject r = httpForm("https://securetoken.googleapis.com/v1/token?key=" + API_KEY, form);
+                if (r != null && !TextUtils.isEmpty(r.optString("id_token"))) {
+                    saveTokens(ctx, sp.getString("uid", ""), sp.getString("email", ""),
+                            r.optString("id_token"), r.optString("refresh_token", ref), r.optLong("expires_in", 3600L));
+                    return r.optString("id_token");
+                }
+            } catch (Throwable ignored) {}
+            return "";
+        }
     }
 
     public static void requestCloudSyncSoon(final Context ctx, final CarTelemetry t, final TripDatabase tripDb) {
         if (ctx == null || tripDb == null) return;
         sSyncRequested = true;
         final long now = System.currentTimeMillis();
-        if (!isSignedIn(ctx) || sSyncRunning || (now - lastSyncReqMs) < 1500L) return;
+        if (!isSignedIn(ctx) || (now - lastSyncReqMs) < 1500L) return;
         if (t != null && "Offline".equals(t.networkType)) {
             sWasOffline = true;
             return;
         }
         lastSyncReqMs = now;
-        new Thread(new Runnable() {
+        if (!sSyncRunning.compareAndSet(false, true)) return;
+        CLOUD_EXEC.execute(new Runnable() {
             @Override public void run() {
-                if (sSyncRunning) return;
-                sSyncRunning = true;
                 try {
                     JSONObject r = syncAllToCloudBlocking(ctx.getApplicationContext(), tripDb,
                             t != null ? t : HeadunitMasterService.TELEMETRY, false);
                     if (r != null && r.optBoolean("ok", false)) {
                         sSyncRequested = false;
                         sWasOffline = false;
+                        sFailStreak = 0;
+                        sBackoffUntilMs = 0L;
                         lastHistoryPushMs = System.currentTimeMillis();
                     }
                 } catch (Throwable ignored) {
                 } finally {
-                    sSyncRunning = false;
+                    sSyncRunning.set(false);
                 }
             }
-        }, "Pb7CloudFlush").start();
+        });
     }
 
     public static void requestCloudPullNow(final Context ctx, final CarTelemetry t, final TripDatabase tripDb) {
         if (ctx == null || tripDb == null || !isSignedIn(ctx)) return;
         sPullRequested = true;
-        new Thread(new Runnable() {
+        if (!sSyncRunning.compareAndSet(false, true)) return;
+        CLOUD_EXEC.execute(new Runnable() {
             @Override public void run() {
-                if (sSyncRunning) return;
-                sSyncRunning = true;
                 try {
-                    syncAllToCloudBlocking(ctx.getApplicationContext(), tripDb,
+                    JSONObject sr = syncAllToCloudBlocking(ctx.getApplicationContext(), tripDb,
                             t != null ? t : HeadunitMasterService.TELEMETRY, false);
-                    restoreAllFromCloudBlocking(ctx.getApplicationContext(), tripDb,
+                    JSONObject rr = restoreAllFromCloudBlocking(ctx.getApplicationContext(), tripDb,
                             t != null ? t : HeadunitMasterService.TELEMETRY);
-                    sPullRequested = false;
-                    sInitialPullDone = true;
-                    lastPullMs = System.currentTimeMillis();
+                    if (rr != null && rr.optBoolean("ok", false)) {
+                        sPullRequested = false;
+                        sInitialPullDone = true;
+                        lastPullMs = System.currentTimeMillis();
+                    }
+                    if (sr != null && sr.optBoolean("ok", false)) {
+                        sSyncRequested = false;
+                    }
                 } catch (Throwable ignored) {
                 } finally {
-                    sSyncRunning = false;
+                    sSyncRunning.set(false);
                 }
             }
-        }, "Pb7CloudPull").start();
+        });
     }
 
     public static void onTelemetryTick(final Context ctx, final CarTelemetry t, final TripDatabase tripDb) {
@@ -200,93 +247,127 @@ public final class FirebaseCloudClient {
     public static void onTelemetryTick(final Context ctx, final CarTelemetry t, final TripDatabase tripDb, final HeadunitMasterService svc) {
         if (t == null || tripDb == null || !isSignedIn(ctx)) return;
         if ("Offline".equals(t.networkType)) {
-            // Buffer everything locally in SQLite while offline; flush immediately when network returns
             sWasOffline = true;
             return;
         }
         final long now = System.currentTimeMillis();
-        final boolean pollCmds = (now - lastCmdPollMs) >= 12_000L;
-        if (pollCmds) lastCmdPollMs = now;
+        if (now < sBackoffUntilMs) return;
 
-        long telInterval = t.effectiveSpeedKmh() >= 2.0f ? 15000L : 60000L;
+        final boolean pollCmds = (now - lastCmdPollMs) >= 12_000L;
+        long telInterval = t.effectiveSpeedKmh() >= 2.0f ? 15_000L : 60_000L;
         final boolean pushLive = (now - lastTelemetryPushMs) >= telInterval;
-        if (pushLive) lastTelemetryPushMs = now;
+
+        if ((pollCmds || pushLive) && sLiveRunning.compareAndSet(false, true)) {
+            if (pollCmds) lastCmdPollMs = now;
+            if (pushLive) lastTelemetryPushMs = now;
+            LIVE_EXEC.execute(new Runnable() {
+                @Override public void run() {
+                    try {
+                        String uid = getUid(ctx);
+                        String tok = ensureIdToken(ctx);
+                        if (TextUtils.isEmpty(uid) || TextUtils.isEmpty(tok)) {
+                            recordBackoffFailure();
+                            return;
+                        }
+                        if (pushLive) {
+                            TripDatabase.ActiveTripSummary s = tripDb.getSummary(t);
+                            JSONObject live = buildCompactLiveJson(t, s);
+                            if (!patchRawDocWith401Retry(ctx, uid, tok, "users/" + uid + "/telemetry/live", live)) {
+                                recordBackoffFailure();
+                            } else {
+                                sFailStreak = 0;
+                                sBackoffUntilMs = 0L;
+                            }
+                        }
+                        if (pollCmds && svc != null) {
+                            pollAndExecuteCommands(ctx, uid, ensureIdToken(ctx), svc, tripDb, t);
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        sLiveRunning.set(false);
+                    }
+                }
+            });
+        }
+
         final boolean pushHistory = sWasOffline || sSyncRequested || !sInitialPullDone || (now - lastHistoryPushMs) >= 90_000L;
         final boolean pullCloud = sWasOffline || sPullRequested || !sInitialPullDone || (now - lastPullMs) >= 300_000L;
-        if (!pollCmds && !pushLive && !pushHistory && !pullCloud) return;
-        if (pushHistory) lastHistoryPushMs = now;
-        if (pullCloud) lastPullMs = now;
-
-        new Thread(new Runnable() {
-            @Override public void run() {
-                try {
-                    String uid = getUid(ctx);
-                    String tok = ensureIdToken(ctx);
-                    if (TextUtils.isEmpty(uid) || TextUtils.isEmpty(tok)) {
-                        sWasOffline = true;
-                        return;
-                    }
-                    if (pushLive) {
-                        TripDatabase.ActiveTripSummary s = tripDb.getSummary(t);
-                        JSONObject live = buildCompactLiveJson(t, s);
-                        patchRawDoc(tok, "users/" + uid + "/telemetry/live", live);
-                    }
-                    if (pollCmds && svc != null) {
-                        pollAndExecuteCommands(ctx, uid, tok, svc, tripDb, t);
-                    }
-                    if ((pushHistory || pullCloud) && !sSyncRunning) {
-                        sSyncRunning = true;
-                        try {
-                            boolean pushedOk = true;
-                            boolean bootPullFirst = pullCloud && !sInitialPullDone && !sWasOffline && !sSyncRequested;
-                            if (bootPullFirst) {
-                                JSONObject rr = restoreAllFromCloudBlocking(ctx, tripDb, t);
-                                if (rr != null && rr.optBoolean("ok", false)) {
-                                    sInitialPullDone = true;
-                                    sPullRequested = false;
-                                }
-                            }
-                            if (pushHistory) {
-                                JSONObject sr = syncAllToCloudBlocking(ctx, tripDb, t, false);
-                                pushedOk = sr != null && sr.optBoolean("ok", false);
-                            }
-                            if (pushedOk && pullCloud && !bootPullFirst) {
-                                JSONObject rr = restoreAllFromCloudBlocking(ctx, tripDb, t);
-                                if (rr != null && rr.optBoolean("ok", false)) {
-                                    sInitialPullDone = true;
-                                    sPullRequested = false;
-                                }
-                            }
-                            if (pushedOk) {
-                                sWasOffline = false;
-                                sSyncRequested = false;
-                            }
-                        } finally {
-                            sSyncRunning = false;
+        if ((pushHistory || pullCloud) && sSyncRunning.compareAndSet(false, true)) {
+            CLOUD_EXEC.execute(new Runnable() {
+                @Override public void run() {
+                    try {
+                        String uid = getUid(ctx);
+                        String tok = ensureIdToken(ctx);
+                        if (TextUtils.isEmpty(uid) || TextUtils.isEmpty(tok)) {
+                            recordBackoffFailure();
+                            return;
                         }
+                        boolean pushedOk = true;
+                        boolean bootPullFirst = pullCloud && !sInitialPullDone && !sWasOffline && !sSyncRequested;
+                        if (bootPullFirst) {
+                            JSONObject rr = restoreAllFromCloudBlocking(ctx, tripDb, t);
+                            if (rr != null && rr.optBoolean("ok", false)) {
+                                sInitialPullDone = true;
+                                sPullRequested = false;
+                                lastPullMs = System.currentTimeMillis();
+                            }
+                        }
+                        if (pushHistory) {
+                            JSONObject sr = syncAllToCloudBlocking(ctx, tripDb, t, false);
+                            pushedOk = sr != null && sr.optBoolean("ok", false);
+                            if (pushedOk) {
+                                lastHistoryPushMs = System.currentTimeMillis();
+                            } else {
+                                recordBackoffFailure();
+                            }
+                        }
+                        if (pushedOk && pullCloud && !bootPullFirst) {
+                            JSONObject rr = restoreAllFromCloudBlocking(ctx, tripDb, t);
+                            if (rr != null && rr.optBoolean("ok", false)) {
+                                sInitialPullDone = true;
+                                sPullRequested = false;
+                                lastPullMs = System.currentTimeMillis();
+                            }
+                        }
+                        if (pushedOk) {
+                            sWasOffline = false;
+                            sSyncRequested = false;
+                            sFailStreak = 0;
+                            sBackoffUntilMs = 0L;
+                        }
+                    } catch (Throwable ignored) {
+                    } finally {
+                        sSyncRunning.set(false);
                     }
-                } catch (Throwable ignored) {}
-            }
-        }).start();
+                }
+            });
+        }
+    }
+
+    private static void recordBackoffFailure() {
+        int streak = Math.min(6, ++sFailStreak);
+        long delayMs = Math.min(120_000L, 5000L * (1L << Math.max(0, streak - 1)));
+        sBackoffUntilMs = System.currentTimeMillis() + delayMs;
     }
 
     private static void pollAndExecuteCommands(Context ctx, String uid, String tok,
                                                HeadunitMasterService svc, TripDatabase tripDb, CarTelemetry t) {
         try {
-            String url = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID
-                    + "/databases/" + URLEncoder.encode(DATABASE_ID, "UTF-8")
-                    + "/documents/users/" + uid + "/commands?pageSize=20";
-            JSONObject res = httpJson("GET", url, "Bearer " + tok, null, 7000);
-            JSONArray docs = res != null ? res.optJSONArray("documents") : null;
+            if (TextUtils.isEmpty(tok)) return;
+            JSONArray docs = listRawDocsOrdered(tok, "users/" + uid, "commands", "createdMs", true, 25);
             if (docs == null) return;
+            long pruneCutoff = System.currentTimeMillis() - (7L * 24L * 3600_000L);
             for (int i = 0; i < docs.length(); i++) {
-                JSONObject rawDoc = docs.optJSONObject(i);
-                if (rawDoc == null || !rawDoc.has("fields")) continue;
-                String fullName = rawDoc.optString("name", "");
-                String docId = fullName.contains("/") ? fullName.substring(fullName.lastIndexOf('/') + 1) : "";
+                JSONObject c = docs.optJSONObject(i);
+                if (c == null) continue;
+                String docId = c.optString("_docId", "");
                 if (TextUtils.isEmpty(docId)) continue;
-                JSONObject c = fromFirestoreFields(rawDoc.optJSONObject("fields"));
-                if (!"PENDING".equalsIgnoreCase(c.optString("status"))) continue;
+                String st = c.optString("status", "");
+                if ("DONE".equalsIgnoreCase(st) && c.optLong("executedMs", c.optLong("createdMs", Long.MAX_VALUE)) < pruneCutoff) {
+                    deleteRawDoc(tok, "users/" + uid + "/commands/" + docId);
+                    continue;
+                }
+                if (!"PENDING".equalsIgnoreCase(st)) continue;
                 String act = c.optString("action", "").toUpperCase(java.util.Locale.US);
                 String result = executeCloudCommand(svc, tripDb, t, act, c);
                 c.put("status", "DONE");
@@ -405,6 +486,7 @@ public final class FirebaseCloudClient {
             }
 
             java.util.List<String> pendingDels = tripDb.popPendingCloudDeletes();
+            boolean pendingDeletesCleared = true;
             if (!pendingDels.isEmpty()) {
                 java.util.ArrayList<String> failedDels = new java.util.ArrayList<>();
                 for (String relDel : pendingDels) {
@@ -414,7 +496,10 @@ public final class FirebaseCloudClient {
                         uploaded++;
                     }
                 }
-                if (!failedDels.isEmpty()) tripDb.requeuePendingCloudDeletes(failedDels);
+                if (!failedDels.isEmpty()) {
+                    tripDb.requeuePendingCloudDeletes(failedDels);
+                    pendingDeletesCleared = false;
+                }
             }
 
             if (tripDb.getGarageSummary(t).expenseCount == 0) {
@@ -432,23 +517,53 @@ public final class FirebaseCloudClient {
                 }
             }
 
-            // Only push Headunit settings/profile if cloud pull already happened OR no cloud version conflicts
-            if (patchRawDoc(tok, "users/" + uid + "/settings/car_config", tripDb.getCarSettingsJson(t))) uploaded++;
-            if (patchRawDoc(tok, "users/" + uid + "/profile/vehicle", tripDb.getVehicleProfileJson())) uploaded++;
-            if (patchRawDoc(tok, "users/" + uid + "/profile/tires", tripDb.getTiresJson())) uploaded++;
-            if (patchRawDoc(tok, "users/" + uid + "/profile/docs", tripDb.getDocsJson())) uploaded++;
-            if (patchRawDoc(tok, "users/" + uid + "/summary/totals", tripDb.getCloudTotalsJson(t))) uploaded++;
+            // Only push Headunit settings/profile/singletons if initial cloud pull already succeeded AND content actually changed
+            if (sInitialPullDone || fullScan) {
+                JSONObject cfgJ = tripDb.getCarSettingsJson(t);
+                String cfgH = cfgJ.toString();
+                if (!cfgH.equals(lastSettingsHash) && patchRawDoc(tok, "users/" + uid + "/settings/car_config", cfgJ)) {
+                    lastSettingsHash = cfgH; uploaded++;
+                }
+                JSONObject vpJ = tripDb.getVehicleProfileJson();
+                String vpH = vpJ.toString();
+                if (!vpH.equals(lastProfileHash) && patchRawDoc(tok, "users/" + uid + "/profile/vehicle", vpJ)) {
+                    lastProfileHash = vpH; uploaded++;
+                }
+                JSONObject tiJ = tripDb.getTiresJson();
+                String tiH = tiJ.toString();
+                if (!tiH.equals(lastTiresHash) && patchRawDoc(tok, "users/" + uid + "/profile/tires", tiJ)) {
+                    lastTiresHash = tiH; uploaded++;
+                }
+                JSONObject dcJ = tripDb.getDocsJson();
+                String dcH = dcJ.toString();
+                if (!dcH.equals(lastDocsHash) && patchRawDoc(tok, "users/" + uid + "/profile/docs", dcJ)) {
+                    lastDocsHash = dcH; uploaded++;
+                }
+            }
+            JSONObject totJ = tripDb.getCloudTotalsJson(t);
+            String totHashKey = new JSONObject(totJ.toString()).put("updatedMs", 0L).toString();
+            if (fullScan || !totHashKey.equals(lastTotalsHash)) {
+                if (patchRawDoc(tok, "users/" + uid + "/summary/totals", totJ)) {
+                    lastTotalsHash = totHashKey; uploaded++;
+                }
+            }
 
             long mTrip = sp.getLong("max_trip_id", 0L);
-            JSONArray trips = tripDb.listTripsAfterIdJson(mTrip, fullScan ? 5000 : 50);
+            long tripCursor = fullScan ? 0L : sp.getLong("last_push_trip_ms", 0L);
+            JSONArray trips = tripDb.listTripsUpdatedSinceJson(tripCursor, fullScan ? 5000 : 80);
+            long maxTripUms = tripCursor;
             for (int i = 0; i < trips.length(); i++) {
                 JSONObject o = trips.optJSONObject(i);
                 if (o == null) continue;
                 long id = o.optLong("id");
                 if ("Import".equalsIgnoreCase(o.optString("odoSource", "")) || id >= 20000000L) continue;
-                if (patchRawDoc(tok, "users/" + uid + "/trips/t_" + id, o)) {
+                String tDoc = !TextUtils.isEmpty(o.optString("_docId", "")) ? o.optString("_docId") : ("t_" + id);
+                if (patchRawDoc(tok, "users/" + uid + "/trips/" + tDoc, o)) {
+                    tripDb.setCloudDocId("trips", id, tDoc);
                     uploaded++;
                     if (id > mTrip) mTrip = id;
+                    long u = o.optLong("updatedMs", 0L);
+                    if (u > maxTripUms) maxTripUms = u;
                     JSONObject route = tripDb.getCompactTripRouteJson(id, 220);
                     if (route.optInt("count", 0) > 0) {
                         if (patchRawDoc(tok, "users/" + uid + "/trip_routes/r_" + id, route)) uploaded++;
@@ -457,7 +572,9 @@ public final class FirebaseCloudClient {
             }
 
             long mRef = sp.getLong("max_refuel_id", 0L);
-            JSONArray refs = tripDb.listRefuelsAfterIdJson(mRef, fullScan ? 300 : 50);
+            long refCursor = fullScan ? 0L : sp.getLong("last_push_ref_ms", 0L);
+            JSONArray refs = tripDb.listRefuelsUpdatedSinceJson(refCursor, fullScan ? 400 : 60);
+            long maxRefUms = refCursor;
             for (int i = 0; i < refs.length(); i++) {
                 JSONObject r = refs.optJSONObject(i);
                 if (r == null) continue;
@@ -467,11 +584,15 @@ public final class FirebaseCloudClient {
                     tripDb.setCloudDocId("refuels", id, docId);
                     uploaded++;
                     if (id > mRef) mRef = id;
+                    long u = r.optLong("updatedMs", 0L);
+                    if (u > maxRefUms) maxRefUms = u;
                 }
             }
 
             long mExp = sp.getLong("max_exp_id", 0L);
-            JSONArray exps = tripDb.listExpensesAfterIdJson(mExp, fullScan ? 300 : 50);
+            long expCursor = fullScan ? 0L : sp.getLong("last_push_exp_ms", 0L);
+            JSONArray exps = tripDb.listExpensesUpdatedSinceJson(expCursor, fullScan ? 400 : 60);
+            long maxExpUms = expCursor;
             for (int i = 0; i < exps.length(); i++) {
                 JSONObject e = exps.optJSONObject(i);
                 if (e == null) continue;
@@ -481,16 +602,31 @@ public final class FirebaseCloudClient {
                     tripDb.setCloudDocId("expenses", id, docId);
                     uploaded++;
                     if (id > mExp) mExp = id;
+                    long u = e.optLong("updatedMs", 0L);
+                    if (u > maxExpUms) maxExpUms = u;
                 }
             }
 
-            JSONObject svc = tripDb.listServiceChecklistJson(t);
-            JSONArray svcArr = svc.optJSONArray("items");
-            if (svcArr != null) {
-                for (int i = 0; i < svcArr.length(); i++) {
-                    JSONObject s = svcArr.optJSONObject(i);
-                    if (s == null || TextUtils.isEmpty(s.optString("title"))) continue;
-                    if (patchRawDoc(tok, "users/" + uid + "/service_items/s_" + s.optLong("id"), s)) uploaded++;
+            if (sInitialPullDone || fullScan) {
+                JSONObject svc = tripDb.listServiceChecklistJson(t);
+                JSONArray svcArr = svc.optJSONArray("items");
+                if (svcArr != null) {
+                    String svcH = svcArr.toString();
+                    if (fullScan || !svcH.equals(lastSvcHash)) {
+                        boolean allSvcOk = true;
+                        for (int i = 0; i < svcArr.length(); i++) {
+                            JSONObject s = svcArr.optJSONObject(i);
+                            if (s == null || TextUtils.isEmpty(s.optString("title"))) continue;
+                            String sDoc = !TextUtils.isEmpty(s.optString("_docId", "")) ? s.optString("_docId") : ("s_" + s.optLong("id"));
+                            if (patchRawDoc(tok, "users/" + uid + "/service_items/" + sDoc, s)) {
+                                tripDb.setCloudDocId("service_items", s.optLong("id"), sDoc);
+                                uploaded++;
+                            } else {
+                                allSvcOk = false;
+                            }
+                        }
+                        if (allSvcOk) lastSvcHash = svcH;
+                    }
                 }
             }
 
@@ -503,11 +639,13 @@ public final class FirebaseCloudClient {
                 if (patchRawDoc(tok, "users/" + uid + "/dtc_history/d_" + id, d)) {
                     uploaded++;
                     if (id > mDtc) mDtc = id;
-                }
+                } else break;
             }
 
+            long dpfCursor = fullScan ? 0L : sp.getLong("last_push_dpf_ms", 0L);
+            JSONArray dpfs = tripDb.listDpfUpdatedSinceJson(dpfCursor, fullScan ? 200 : 40);
+            long maxDpfUms = dpfCursor;
             long mDpf = sp.getLong("max_dpf_id", 0L);
-            JSONArray dpfs = tripDb.listDpfAfterIdJson(mDpf, fullScan ? 200 : 40);
             for (int i = 0; i < dpfs.length(); i++) {
                 JSONObject p = dpfs.optJSONObject(i);
                 if (p == null) continue;
@@ -515,6 +653,8 @@ public final class FirebaseCloudClient {
                 if (patchRawDoc(tok, "users/" + uid + "/dpf_regens/p_" + id, p)) {
                     uploaded++;
                     if (id > mDpf) mDpf = id;
+                    long u = p.optLong("updatedMs", 0L);
+                    if (u > maxDpfUms) maxDpfUms = u;
                 }
             }
 
@@ -527,17 +667,56 @@ public final class FirebaseCloudClient {
                 if (patchRawDoc(tok, "users/" + uid + "/perf_runs/pr_" + id, pr)) {
                     uploaded++;
                     if (id > mPerf) mPerf = id;
-                }
+                } else break;
             }
 
             JSONArray zones = tripDb.listGeofencesJson();
-            for (int i = 0; i < zones.length(); i++) {
-                JSONObject z = zones.optJSONObject(i);
-                if (z == null || TextUtils.isEmpty(z.optString("name"))) continue;
-                String zDoc = !TextUtils.isEmpty(z.optString("_docId", "")) ? z.optString("_docId") : ("g_" + z.optLong("id"));
-                if (patchRawDoc(tok, "users/" + uid + "/geofences/" + zDoc, z)) {
-                    tripDb.setCloudDocId("geofences", z.optLong("id"), zDoc);
-                    uploaded++;
+            String zHash = zones.toString();
+            if (fullScan || !zHash.equals(lastZonesHash)) {
+                boolean allZOk = true;
+                for (int i = 0; i < zones.length(); i++) {
+                    JSONObject z = zones.optJSONObject(i);
+                    if (z == null || TextUtils.isEmpty(z.optString("name"))) continue;
+                    String zDoc = !TextUtils.isEmpty(z.optString("_docId", "")) ? z.optString("_docId") : ("g_" + z.optLong("id"));
+                    if (patchRawDoc(tok, "users/" + uid + "/geofences/" + zDoc, z)) {
+                        tripDb.setCloudDocId("geofences", z.optLong("id"), zDoc);
+                        uploaded++;
+                    } else {
+                        allZOk = false;
+                    }
+                }
+                if (allZOk) lastZonesHash = zHash;
+            }
+
+            if (sInitialPullDone || fullScan) {
+                JSONArray hz = tripDb.getHazardCamerasJson();
+                String hHash = hz.toString();
+                if (fullScan || !hHash.equals(lastHazardsHash)) {
+                    boolean okHz = true;
+                    for (int i = 0; i < hz.length(); i++) {
+                        JSONObject cam = hz.optJSONObject(i);
+                        if (cam == null || TextUtils.isEmpty(cam.optString("name"))) continue;
+                        String hid = cam.optString("_docId", "");
+                        if (TextUtils.isEmpty(hid)) {
+                            hid = "h_" + Math.abs((cam.optString("name") + "_" + Math.round(cam.optDouble("lat", 0.0) * 10000)).hashCode());
+                        }
+                        if (patchRawDoc(tok, "users/" + uid + "/hazards/" + hid, cam)) uploaded++;
+                        else okHz = false;
+                    }
+                    if (okHz) lastHazardsHash = hHash;
+                }
+                JSONArray drv = tripDb.listDriversJson();
+                String dHash = drv.toString();
+                if (fullScan || !dHash.equals(lastDriversHash)) {
+                    boolean okDrv = true;
+                    for (int i = 0; i < drv.length(); i++) {
+                        JSONObject dr = drv.optJSONObject(i);
+                        if (dr == null || TextUtils.isEmpty(dr.optString("mac"))) continue;
+                        String did = "d_" + dr.optString("mac").replaceAll("[^A-Za-z0-9]", "");
+                        if (patchRawDoc(tok, "users/" + uid + "/drivers/" + did, dr)) uploaded++;
+                        else okDrv = false;
+                    }
+                    if (okDrv) lastDriversHash = dHash;
                 }
             }
 
@@ -550,7 +729,7 @@ public final class FirebaseCloudClient {
                 if (patchRawDoc(tok, "users/" + uid + "/event_logs/l_" + id, l)) {
                     uploaded++;
                     if (id > mLog) mLog = id;
-                }
+                } else break;
             }
 
             flushPendingCrash(ctx);
@@ -558,9 +737,14 @@ public final class FirebaseCloudClient {
             sp.edit().putLong("max_trip_id", mTrip).putLong("max_refuel_id", mRef)
                     .putLong("max_exp_id", mExp).putLong("max_dtc_id", mDtc)
                     .putLong("max_dpf_id", mDpf).putLong("max_perf_id", mPerf)
-                    .putLong("max_log_id", mLog).putLong("last_cloud_sync_wall", now).apply();
+                    .putLong("max_log_id", mLog)
+                    .putLong("last_push_trip_ms", maxTripUms)
+                    .putLong("last_push_ref_ms", maxRefUms)
+                    .putLong("last_push_exp_ms", maxExpUms)
+                    .putLong("last_push_dpf_ms", maxDpfUms)
+                    .putLong("last_cloud_sync_wall", now).apply();
             sLastCloudStatus = "Synced +" + uploaded + " docs";
-            res.put("ok", true);
+            res.put("ok", pendingDeletesCleared);
             res.put("uploaded", uploaded);
         } catch (Throwable e) {
             try { res.put("ok", false); res.put("error", String.valueOf(e.getMessage())); } catch (Throwable ignored) {}
@@ -585,21 +769,38 @@ public final class FirebaseCloudClient {
             if (tires != null && tires.length() > 0) tripDb.saveTiresJson(tires, t, true);
             if (docs != null && docs.length() > 0) tripDb.saveDocsJson(docs, true);
             JSONObject totals = getRawDoc(tok, "users/" + uid + "/summary/totals");
-            JSONArray trips = listAllRawDocs(tok, "users/" + uid + "/trips", 5000);
-            JSONArray routes = listAllRawDocs(tok, "users/" + uid + "/trip_routes", 400);
-            JSONArray refuels = listAllRawDocs(tok, "users/" + uid + "/refuels", 400);
-            JSONArray expenses = listAllRawDocs(tok, "users/" + uid + "/expenses", 400);
-            JSONArray services = listAllRawDocs(tok, "users/" + uid + "/service_items", 100);
-            JSONArray dtcs = listAllRawDocs(tok, "users/" + uid + "/dtc_history", 400);
-            JSONArray dpfs = listAllRawDocs(tok, "users/" + uid + "/dpf_regens", 200);
-            JSONArray perfs = listAllRawDocs(tok, "users/" + uid + "/perf_runs", 200);
-            JSONArray zones = listAllRawDocs(tok, "users/" + uid + "/geofences", 100);
-            JSONArray logs = listAllRawDocs(tok, "users/" + uid + "/event_logs", 400);
+
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            long pullCursor = sp.getLong("last_cloud_pull_ms", 0L);
+            boolean fullPull = (pullCursor <= 0L) || sPullRequested || sWasOffline;
+
+            JSONArray trips = fullPull
+                    ? listAllRawDocsStrict(tok, "users/" + uid + "/trips", 5000)
+                    : listRawDocsUpdatedSince(tok, "users/" + uid, "trips", pullCursor, 500);
+            JSONArray routes = fullPull ? listRawDocsOrdered(tok, "users/" + uid, "trip_routes", "updatedMs", true, 60) : null;
+            JSONArray refuels = listAllRawDocsStrict(tok, "users/" + uid + "/refuels", 1000);
+            JSONArray expenses = listAllRawDocsStrict(tok, "users/" + uid + "/expenses", 1000);
+            JSONArray services = listAllRawDocsStrict(tok, "users/" + uid + "/service_items", 200);
+            JSONArray dtcs = fullPull
+                    ? listRawDocsOrdered(tok, "users/" + uid, "dtc_history", "ts", true, 400)
+                    : listRawDocsOrdered(tok, "users/" + uid, "dtc_history", "ts", true, 40);
+            JSONArray dpfs = listRawDocsOrdered(tok, "users/" + uid, "dpf_regens", "startMs", true, 100);
+            JSONArray perfs = listRawDocsOrdered(tok, "users/" + uid, "perf_runs", "ts", true, 100);
+            JSONArray zones = listAllRawDocsStrict(tok, "users/" + uid + "/geofences", 200);
+            JSONArray logs = fullPull
+                    ? listRawDocsOrdered(tok, "users/" + uid, "event_logs", "ts", true, 250)
+                    : listRawDocsOrdered(tok, "users/" + uid, "event_logs", "ts", true, 60);
+            JSONArray hazards = listAllRawDocsStrict(tok, "users/" + uid + "/hazards", 200);
+            JSONArray drivers = listAllRawDocsStrict(tok, "users/" + uid + "/drivers", 50);
 
             int cnt = tripDb.restoreFromCloudData(settings, profile, totals, trips, routes,
-                    refuels, expenses, services, dtcs, dpfs, perfs, zones, logs, t);
-            if (refuels != null && expenses != null && zones != null) {
+                    refuels, expenses, services, dtcs, dpfs, perfs, zones, logs, hazards, drivers, t);
+            // Reconcile deletions ONLY when full, non-truncated collections succeeded and no local deletes are pending
+            if (refuels != null && expenses != null && zones != null && tripDb.hasNoPendingCloudDeletes()) {
                 tripDb.reconcileCloudDeletions(refuels, expenses, zones);
+            }
+            if (trips != null) {
+                sp.edit().putLong("last_cloud_pull_ms", System.currentTimeMillis()).apply();
             }
             sLastCloudStatus = "Restored " + cnt + " records from Cloud";
             res.put("ok", true);
@@ -621,15 +822,26 @@ public final class FirebaseCloudClient {
     }
 
     private static JSONArray listAllRawDocs(String tok, String colPath, int limit) {
+        JSONArray res = listAllRawDocsStrict(tok, colPath, limit);
+        return res != null ? res : new JSONArray();
+    }
+
+    private static JSONArray listAllRawDocsStrict(String tok, String colPath, int limit) {
         JSONArray out = new JSONArray();
         try {
             String pageTok = "";
-            while (out.length() < limit) {
+            while (true) {
+                int remaining = limit - out.length();
+                if (remaining <= 0) {
+                    // Truncated at limit: caller must NOT treat as full snapshot for deletion reconciliation
+                    return out;
+                }
+                int pageSz = Math.max(1, Math.min(300, remaining));
                 String url = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID
                         + "/databases/" + URLEncoder.encode(DATABASE_ID, "UTF-8") + "/documents/" + colPath
-                        + "?pageSize=300" + (TextUtils.isEmpty(pageTok) ? "" : ("&pageToken=" + URLEncoder.encode(pageTok, "UTF-8")));
+                        + "?pageSize=" + pageSz + (TextUtils.isEmpty(pageTok) ? "" : ("&pageToken=" + URLEncoder.encode(pageTok, "UTF-8")));
                 JSONObject res = httpJson("GET", url, "Bearer " + tok, null, 10000);
-                if (res == null || res.has("error")) return out.length() > 0 ? out : null;
+                if (res == null || res.has("error")) return null;
                 JSONArray docs = res.optJSONArray("documents");
                 if (docs != null) {
                     for (int i = 0; i < docs.length(); i++) {
@@ -646,9 +858,97 @@ public final class FirebaseCloudClient {
                 }
                 pageTok = res.optString("nextPageToken", "");
                 if (TextUtils.isEmpty(pageTok)) break;
+                if (out.length() >= limit) return null; // truncated pagination: abort strict delete reconciliation
             }
-        } catch (Throwable ignored) { return out.length() > 0 ? out : null; }
-        return out;
+            return out;
+        } catch (Throwable ignored) { return null; }
+    }
+
+    private static JSONArray listRawDocsOrdered(String tok, String parentPath, String colId, String orderField, boolean desc, int limit) {
+        return runCollectionQuery(tok, parentPath, colId, null, 0L, orderField, desc, limit);
+    }
+
+    private static JSONArray listRawDocsUpdatedSince(String tok, String parentPath, String colId, long sinceMs, int limit) {
+        return runCollectionQuery(tok, parentPath, colId, "updatedMs", sinceMs, "updatedMs", false, limit);
+    }
+
+    private static JSONArray runCollectionQuery(String tok, String parentPath, String colId,
+                                                String gtField, long gtVal, String orderField, boolean desc, int limit) {
+        HttpURLConnection conn = null;
+        try {
+            String url = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID
+                    + "/databases/" + URLEncoder.encode(DATABASE_ID, "UTF-8")
+                    + "/documents/" + parentPath + ":runQuery";
+            JSONObject sq = new JSONObject()
+                    .put("from", new JSONArray().put(new JSONObject().put("collectionId", colId)))
+                    .put("limit", Math.max(1, limit));
+            if (!TextUtils.isEmpty(gtField)) {
+                JSONObject ff = new JSONObject()
+                        .put("field", new JSONObject().put("fieldPath", gtField))
+                        .put("op", "GREATER_THAN")
+                        .put("value", new JSONObject().put("integerValue", String.valueOf(gtVal)));
+                sq.put("where", new JSONObject().put("fieldFilter", ff));
+            }
+            if (!TextUtils.isEmpty(orderField)) {
+                sq.put("orderBy", new JSONArray().put(new JSONObject()
+                        .put("field", new JSONObject().put("fieldPath", orderField))
+                        .put("direction", desc ? "DESCENDING" : "ASCENDING")));
+            }
+            String body = new JSONObject().put("structuredQuery", sq).toString();
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(12000);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("Authorization", "Bearer " + tok);
+            try (OutputStream os = conn.getOutputStream()) { os.write(body.getBytes(StandardCharsets.UTF_8)); }
+            int code = conn.getResponseCode();
+            String resp = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            if (code < 200 || code >= 300 || TextUtils.isEmpty(resp)) return null;
+            JSONArray rows = new JSONArray(resp);
+            JSONArray out = new JSONArray();
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject r = rows.optJSONObject(i);
+                JSONObject d = r != null ? r.optJSONObject("document") : null;
+                if (d != null && d.has("fields")) {
+                    JSONObject item = fromFirestoreFields(d.optJSONObject("fields"));
+                    String fullName = d.optString("name", "");
+                    if (fullName.contains("/")) {
+                        try { item.put("_docId", fullName.substring(fullName.lastIndexOf('/') + 1)); } catch (Throwable ignored) {}
+                    }
+                    out.put(item);
+                }
+            }
+            return out;
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static boolean patchRawDocWith401Retry(Context ctx, String uid, String tok, String docPath, JSONObject data) {
+        try {
+            String url = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID
+                    + "/databases/" + URLEncoder.encode(DATABASE_ID, "UTF-8") + "/documents/" + docPath;
+            JSONObject body = new JSONObject();
+            body.put("fields", toFirestoreFields(data));
+            JSONObject res = httpJson("PATCH", url, "Bearer " + tok, body.toString(), 7000);
+            if (res != null && res.has("error")) {
+                JSONObject err = res.optJSONObject("error");
+                if (err != null && err.optInt("code", 0) == 401) {
+                    invalidateIdToken(ctx);
+                    String fresh = ensureIdToken(ctx);
+                    if (!TextUtils.isEmpty(fresh)) {
+                        res = httpJson("PATCH", url, "Bearer " + fresh, body.toString(), 7000);
+                    }
+                }
+            }
+            return res != null && !res.has("error") && res.has("name");
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private static boolean deleteRawDoc(String idToken, String docPath) {
@@ -704,7 +1004,9 @@ public final class FirebaseCloudClient {
                     c.put("device", "headunit");
                     c.put("buildDate", buildDate);
                     c.put("thread", t != null ? t.getName() : "main");
-                    c.put("message", String.valueOf(e.getMessage()));
+                    String msg = String.valueOf(e.getMessage());
+                    if (msg.length() > 3500) msg = msg.substring(0, 3500);
+                    c.put("message", msg);
                     c.put("stackTrace", trace);
                     ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                             .putString("pending_crash", c.toString()).commit();
@@ -753,8 +1055,12 @@ public final class FirebaseCloudClient {
         j.put("boostBar", boost);
         j.put("fuelRateLh", t.computeInstantLitersPerHour());
         if (t.dpfSootMassG >= 0f) j.put("dpfSootMassG", t.dpfSootMassG);
-        if (t.dpfSootMeasuredG >= -10f) j.put("dpfSootMeasuredG", t.dpfSootMeasuredG);
+        if (t.dpfSootMeasuredG >= 0f) j.put("dpfSootMeasuredG", t.dpfSootMeasuredG);
         if (t.dpfOilAshL >= 0f) j.put("dpfOilAshL", t.dpfOilAshL);
+        if (t.tankCapacityL > 0f) j.put("tankCapacityL", t.tankCapacityL);
+        double calTank = t.calibratedTankLiters();
+        if (calTank >= 0.0) j.put("tankLitersRemaining", calTank);
+        if (t.obdFuelLevelPct >= 0f && t.obdFuelLevelPct <= 100f) j.put("obdFuelLevelPct", t.obdFuelLevelPct);
         if (t.glowPreHeatMinV > 0f) j.put("glowPreHeatMinV", t.glowPreHeatMinV);
         if (t.crankDurationMs > 0L) j.put("crankDurationMs", t.crankDurationMs);
         j.put("glowHealthSummary", t.glowHealthSummary);
@@ -872,10 +1178,11 @@ public final class FirebaseCloudClient {
 
     private static String readStream(InputStream is) throws Exception {
         if (is == null) return "";
-        BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
-        StringBuilder sb = new StringBuilder();
-        String line;
-        while ((line = br.readLine()) != null) sb.append(line);
-        return sb.toString();
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+            return sb.toString();
+        }
     }
 }

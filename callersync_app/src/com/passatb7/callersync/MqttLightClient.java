@@ -89,6 +89,10 @@ public final class MqttLightClient {
     public synchronized void stop() {
         running = false;
         closeSocket();
+        Thread pt = pingThread;
+        pingThread = null;
+        if (pt != null) pt.interrupt();
+        writeExec.shutdownNow();
     }
 
     public boolean publish(String topic, byte[] payload) {

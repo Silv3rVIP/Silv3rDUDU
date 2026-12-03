@@ -43,6 +43,14 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
     private volatile double alertAnchorLon = 0.0;
     private volatile int movedOutStreak = 0;
     private volatile long lastMoveAlertMs = 0L;
+    private final java.util.concurrent.ExecutorService beatExec =
+            java.util.concurrent.Executors.newSingleThreadExecutor(new java.util.concurrent.ThreadFactory() {
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "Pb7RelayBeat");
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
     private volatile boolean lastBattAlert = false;
     private volatile boolean lastDoorAlert = false;
     private volatile boolean lastMilAlert = false;
@@ -637,19 +645,23 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
         } catch (Throwable ignored) {}
     }
 
-    private void publishHeartbeat(boolean immediate) {
-        try {
-            String[] ips = AssistantHttpServer.resolveIps();
-            JSONObject live = telemetry.toJson(
-                    tripDb != null ? tripDb.getSummary(telemetry) : null,
-                    tripDb != null ? tripDb.getGarageSummary(telemetry) : null,
-                    ips[0], ips[1], ips[2]);
-            JSONObject msg = new JSONObject();
-            msg.put("type", "live_push");
-            msg.put("immediate", immediate);
-            msg.put("data", live);
-            publishEncrypted(msg.toString().getBytes(StandardCharsets.UTF_8));
-        } catch (Throwable ignored) {}
+    private void publishHeartbeat(final boolean immediate) {
+        beatExec.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    String[] ips = AssistantHttpServer.resolveIps();
+                    JSONObject live = telemetry.toJson(
+                            tripDb != null ? tripDb.getSummary(telemetry) : null,
+                            tripDb != null ? tripDb.getGarageSummary(telemetry) : null,
+                            ips[0], ips[1], ips[2]);
+                    JSONObject msg = new JSONObject();
+                    msg.put("type", "live_push");
+                    msg.put("immediate", immediate);
+                    msg.put("data", live);
+                    publishEncrypted(msg.toString().getBytes(StandardCharsets.UTF_8));
+                } catch (Throwable ignored) {}
+            }
+        });
     }
 
     private void publishEncrypted(byte[] plain) {

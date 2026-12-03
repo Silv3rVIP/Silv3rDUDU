@@ -246,7 +246,7 @@ public final class AssistantApiClient {
         }
         int mode = getTransportMode(ctx);
         if (mode != MODE_BT_ONLY && RemoteRelayClient.getInstance().isConnected()) {
-            JSONObject push = RemoteRelayClient.getInstance().getFreshLivePush(120_000L);
+            JSONObject push = RemoteRelayClient.getInstance().getFreshLivePush(45_000L);
             if (push != null) {
                 sUsingBluetooth = false;
                 sUsingRelay = true;
@@ -255,6 +255,10 @@ public final class AssistantApiClient {
             }
         }
         return null;
+    }
+
+    public static boolean isDirectLanMode(Context ctx) {
+        return !sUsingRelay && !sUsingBluetooth;
     }
 
     public static JSONArray fetchTrips(Context ctx, String host) {
@@ -459,11 +463,12 @@ public final class AssistantApiClient {
                         conn.setReadTimeout(15000);
                         if (conn.getResponseCode() == 200) {
                             byte[] buf = new byte[16384];
-                            InputStream is = conn.getInputStream();
-                            int n;
-                            while ((n = is.read(buf)) > 0) {
-                                os.write(buf, 0, n);
-                                totalWritten += n;
+                            try (InputStream is = conn.getInputStream()) {
+                                int n;
+                                while ((n = is.read(buf)) > 0) {
+                                    os.write(buf, 0, n);
+                                    totalWritten += n;
+                                }
                             }
                             directDone = true;
                         }
@@ -688,11 +693,12 @@ public final class AssistantApiClient {
                 }
             }
             if (conn.getResponseCode() != 200) return null;
-            BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = br.readLine()) != null) sb.append(line);
-            return sb.toString();
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                return sb.toString();
+            }
         } catch (Throwable ignored) {
             return null;
         } finally {
@@ -709,9 +715,10 @@ public final class AssistantApiClient {
             if (conn.getResponseCode() != 200) return null;
             byte[] tmp = new byte[8192];
             java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
-            InputStream is = conn.getInputStream();
-            int n;
-            while ((n = is.read(tmp)) > 0) baos.write(tmp, 0, n);
+            try (InputStream is = conn.getInputStream()) {
+                int n;
+                while ((n = is.read(tmp)) > 0) baos.write(tmp, 0, n);
+            }
             return baos.toByteArray();
         } catch (Throwable ignored) {
             return null;

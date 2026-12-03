@@ -34,7 +34,9 @@ public final class FirebaseCloudClient {
     public static final String DASHBOARD_URL = "https://passatb7-car-cloud.web.app";
 
     private static final String PREFS = "passatb7_firebase_cloud";
+    private static final Object TOKEN_LOCK = new Object();
     private static volatile boolean crashInstalled = false;
+    public static volatile int sLastHttpCode = 0;
 
     private FirebaseCloudClient() {}
 
@@ -112,30 +114,48 @@ public final class FirebaseCloudClient {
                 .apply();
     }
 
-    public static synchronized String ensureIdToken(Context ctx) {
-        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String tok = sp.getString("id_token", "");
-        String ref = sp.getString("refresh_token", "");
-        long exp = sp.getLong("exp_ms", 0L);
-        if (!TextUtils.isEmpty(tok) && System.currentTimeMillis() < exp) return tok;
-        if (TextUtils.isEmpty(ref)) return "";
-        try {
-            String form = "grant_type=refresh_token&refresh_token=" + URLEncoder.encode(ref, "UTF-8");
-            JSONObject r = httpForm("https://securetoken.googleapis.com/v1/token?key=" + API_KEY, form);
-            if (r != null && !TextUtils.isEmpty(r.optString("id_token"))) {
-                saveTokens(ctx, sp.getString("uid", ""), sp.getString("email", ""),
-                        r.optString("id_token"), r.optString("refresh_token", ref), r.optLong("expires_in", 3600L));
-                return r.optString("id_token");
-            }
-        } catch (Throwable ignored) {}
-        return "";
+    public static String ensureIdToken(Context ctx) {
+        synchronized (TOKEN_LOCK) {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String tok = sp.getString("id_token", "");
+            String ref = sp.getString("refresh_token", "");
+            long exp = sp.getLong("exp_ms", 0L);
+            long now = System.currentTimeMillis();
+            if (!TextUtils.isEmpty(tok) && now < exp && (exp - now) <= 3600_000L) return tok;
+            if (TextUtils.isEmpty(ref)) return "";
+            try {
+                String form = "grant_type=refresh_token&refresh_token=" + URLEncoder.encode(ref, "UTF-8");
+                JSONObject r = httpForm("https://securetoken.googleapis.com/v1/token?key=" + API_KEY, form);
+                if (r != null && !TextUtils.isEmpty(r.optString("id_token"))) {
+                    saveTokens(ctx, sp.getString("uid", ""), sp.getString("email", ""),
+                            r.optString("id_token"), r.optString("refresh_token", ref), r.optLong("expires_in", 3600L));
+                    return r.optString("id_token");
+                }
+                if (r != null && r.has("error")) {
+                    String em = String.valueOf(r.opt("error"));
+                    if (em.contains("TOKEN_EXPIRED") || em.contains("USER_DISABLED") || em.contains("INVALID_REFRESH_TOKEN")) {
+                        sp.edit().remove("id_token").putLong("exp_ms", 0L).apply();
+                    }
+                }
+            } catch (Throwable ignored) {}
+            return "";
+        }
     }
 
-    public static boolean patchUserDoc(Context ctx, String relPath, JSONObject data) {
+    public static boolean patchUserDoc(Context ctx, String relPath, JSONObject data, String... updateMaskFields) {
         String uid = getUid(ctx);
         String tok = ensureIdToken(ctx);
-        if (TextUtils.isEmpty(uid) || TextUtils.isEmpty(tok) || data == null) return false;
-        return patchRawDoc(tok, "users/" + uid + "/" + relPath, data);
+        if (TextUtils.isEmpty(uid) || TextUtils.isEmpty(tok) || data == null) {
+            sLastHttpCode = 0;
+            return false;
+        }
+        boolean ok = patchRawDoc(tok, "users/" + uid + "/" + relPath, data, updateMaskFields);
+        if (!ok && sLastHttpCode == 401) {
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong("exp_ms", 0L).apply();
+            tok = ensureIdToken(ctx);
+            if (!TextUtils.isEmpty(tok)) ok = patchRawDoc(tok, "users/" + uid + "/" + relPath, data, updateMaskFields);
+        }
+        return ok;
     }
 
     public static boolean patchShareDoc(Context ctx, String shareId, JSONObject data) {
@@ -144,13 +164,21 @@ public final class FirebaseCloudClient {
         return patchRawDoc(tok, "shares/" + shareId, data);
     }
 
-    private static boolean patchRawDoc(String idToken, String docPath, JSONObject data) {
+    private static boolean patchRawDoc(String idToken, String docPath, JSONObject data, String... updateMaskFields) {
         try {
-            String url = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID
-                    + "/databases/" + URLEncoder.encode(DATABASE_ID, "UTF-8") + "/documents/" + docPath;
+            StringBuilder url = new StringBuilder("https://firestore.googleapis.com/v1/projects/")
+                    .append(PROJECT_ID).append("/databases/").append(URLEncoder.encode(DATABASE_ID, "UTF-8"))
+                    .append("/documents/").append(docPath);
+            if (updateMaskFields != null && updateMaskFields.length > 0) {
+                for (int i = 0; i < updateMaskFields.length; i++) {
+                    url.append(i == 0 ? "?" : "&")
+                       .append("updateMask.fieldPaths=")
+                       .append(URLEncoder.encode(updateMaskFields[i], "UTF-8"));
+                }
+            }
             JSONObject body = new JSONObject();
             body.put("fields", toFirestoreFields(data));
-            JSONObject res = httpJson("PATCH", url, "Bearer " + idToken, body.toString(), 7000);
+            JSONObject res = httpJson("PATCH", url.toString(), "Bearer " + idToken, body.toString(), 7000);
             return res != null && !res.has("error") && res.has("name");
         } catch (Throwable t) {
             return false;
@@ -296,6 +324,62 @@ public final class FirebaseCloudClient {
         return null;
     }
 
+    public static JSONArray listUserCollectionIncrementalStrict(Context ctx, String colName, long sinceMs, int limit) {
+        String uid = getUid(ctx);
+        String tok = ensureIdToken(ctx);
+        if (TextUtils.isEmpty(uid) || TextUtils.isEmpty(tok)) return null;
+        HttpURLConnection conn = null;
+        try {
+            String url = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID
+                    + "/databases/" + URLEncoder.encode(DATABASE_ID, "UTF-8")
+                    + "/documents/users/" + uid + ":runQuery";
+            JSONObject sq = new JSONObject()
+                    .put("from", new JSONArray().put(new JSONObject().put("collectionId", colName)))
+                    .put("where", new JSONObject().put("fieldFilter", new JSONObject()
+                            .put("field", new JSONObject().put("fieldPath", "updatedMs"))
+                            .put("op", "GREATER_THAN")
+                            .put("value", new JSONObject().put("integerValue", String.valueOf(sinceMs)))))
+                    .put("orderBy", new JSONArray().put(new JSONObject()
+                            .put("field", new JSONObject().put("fieldPath", "updatedMs"))
+                            .put("direction", "ASCENDING")))
+                    .put("limit", Math.max(1, limit));
+            String body = new JSONObject().put("structuredQuery", sq).toString();
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(12000);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("Authorization", "Bearer " + tok);
+            try (OutputStream os = conn.getOutputStream()) { os.write(body.getBytes(StandardCharsets.UTF_8)); }
+            int code = conn.getResponseCode();
+            sLastHttpCode = code;
+            String resp = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            if (code < 200 || code >= 300 || TextUtils.isEmpty(resp)) return null;
+            JSONArray rows = new JSONArray(resp);
+            JSONArray out = new JSONArray();
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject r = rows.optJSONObject(i);
+                JSONObject doc = r != null ? r.optJSONObject("document") : null;
+                if (doc == null) continue;
+                JSONObject item = fromFirestoreFields(doc.optJSONObject("fields"));
+                if (item != null) {
+                    String dName = doc.optString("name", "");
+                    int sl = dName.lastIndexOf('/');
+                    if (sl >= 0 && sl + 1 < dName.length()) {
+                        try { item.put("_docId", dName.substring(sl + 1)); } catch (Throwable ignored) {}
+                    }
+                    out.put(item);
+                }
+            }
+            return out;
+        } catch (Throwable ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return null;
+    }
+
     public static JSONObject uploadToStorage(Context ctx, String folder, String fileName, String contentType, byte[] data, String slot) {
         JSONObject out = new JSONObject();
         String uid = getUid(ctx);
@@ -304,11 +388,12 @@ public final class FirebaseCloudClient {
             try { out.put("ok", false); out.put("error", "Not signed in to Firebase"); } catch (Throwable ignored) {}
             return out;
         }
+        HttpURLConnection conn = null;
         try {
             String objPath = "users/" + uid + "/" + folder + "/" + fileName;
             String encObj = URLEncoder.encode(objPath, "UTF-8");
             String url = "https://firebasestorage.googleapis.com/v0/b/" + STORAGE_BUCKET + "/o?uploadType=media&name=" + encObj;
-            HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+            conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setRequestMethod("POST");
             conn.setDoOutput(true);
             conn.setConnectTimeout(8000);
@@ -318,7 +403,6 @@ public final class FirebaseCloudClient {
             try (OutputStream os = conn.getOutputStream()) { os.write(data); }
             int code = conn.getResponseCode();
             String resp = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
-            conn.disconnect();
             if (code >= 200 && code < 300) {
                 JSONObject meta = new JSONObject(resp);
                 String dlTok = meta.optString("downloadTokens", "");
@@ -371,7 +455,9 @@ public final class FirebaseCloudClient {
                     c.put("device", deviceTag);
                     c.put("buildDate", buildDate);
                     c.put("thread", t != null ? t.getName() : "main");
-                    c.put("message", String.valueOf(e.getMessage()));
+                    String msg = String.valueOf(e.getMessage());
+                    if (msg.length() > 3500) msg = msg.substring(0, 3500);
+                    c.put("message", msg);
                     c.put("stackTrace", trace);
                     ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                             .putString("pending_crash", c.toString()).commit();
@@ -463,6 +549,15 @@ public final class FirebaseCloudClient {
                 else if (fv.has("integerValue")) out.put(k, Long.parseLong(fv.optString("integerValue", "0")));
                 else if (fv.has("doubleValue")) out.put(k, fv.optDouble("doubleValue", 0.0));
                 else if (fv.has("booleanValue")) out.put(k, fv.optBoolean("booleanValue", false));
+                else if (fv.has("timestampValue")) out.put(k, fv.optString("timestampValue"));
+                else if (fv.has("mapValue")) {
+                    JSONObject mv = fv.optJSONObject("mapValue");
+                    if (mv != null && mv.has("fields")) out.put(k, fromFirestoreFields(mv.optJSONObject("fields")));
+                } else if (fv.has("arrayValue")) {
+                    JSONObject av = fv.optJSONObject("arrayValue");
+                    JSONArray vals = av != null ? av.optJSONArray("values") : null;
+                    if (vals != null) out.put(k, vals.toString());
+                }
             }
         } catch (Throwable ignored) {}
         return out;
@@ -482,9 +577,11 @@ public final class FirebaseCloudClient {
                 try (OutputStream os = conn.getOutputStream()) { os.write(body.getBytes(StandardCharsets.UTF_8)); }
             }
             int code = conn.getResponseCode();
+            sLastHttpCode = code;
             String s = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
             return s.isEmpty() ? null : new JSONObject(s);
         } catch (Throwable t) {
+            sLastHttpCode = 0;
             return null;
         } finally {
             if (conn != null) conn.disconnect();
@@ -513,10 +610,11 @@ public final class FirebaseCloudClient {
 
     private static String readStream(InputStream is) throws Exception {
         if (is == null) return "";
-        BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8));
-        StringBuilder sb = new StringBuilder();
-        String line;
-        while ((line = br.readLine()) != null) sb.append(line);
-        return sb.toString();
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+            return sb.toString();
+        }
     }
 }

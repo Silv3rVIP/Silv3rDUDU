@@ -254,7 +254,9 @@ public final class DrivingCalendarView extends LinearLayout {
             for (int i = 0; i < refuelsArr.length(); i++) {
                 JSONObject r = refuelsArr.optJSONObject(i);
                 if (r == null || r.optLong("ts", 0L) <= 0L) continue;
-                String rk = (r.optLong("ts", 0L) / 60000L) + "|" + Math.round(r.optDouble("liters", 0.0) * 100.0);
+                String dId = r.optString("_docId", "");
+                String rk = !TextUtils.isEmpty(dId) ? dId
+                        : (r.optLong("ts", 0L) + "|" + Math.round(r.optDouble("liters", 0.0) * 100.0));
                 if (seenR.add(rk)) refuels.add(r);
             }
         }
@@ -264,7 +266,9 @@ public final class DrivingCalendarView extends LinearLayout {
             for (int i = 0; i < expensesArr.length(); i++) {
                 JSONObject e = expensesArr.optJSONObject(i);
                 if (e == null || e.optLong("ts", 0L) <= 0L) continue;
-                String ek = (e.optLong("ts", 0L) / 60000L) + "|" + e.optString("title", "").trim().toLowerCase(Locale.US);
+                String dId = e.optString("_docId", "");
+                String ek = !TextUtils.isEmpty(dId) ? dId
+                        : (e.optLong("ts", 0L) + "|" + e.optString("title", "").trim().toLowerCase(Locale.US));
                 if (seenE.add(ek)) expenses.add(e);
             }
         }
@@ -272,7 +276,8 @@ public final class DrivingCalendarView extends LinearLayout {
         this.currencySym = TextUtils.isEmpty(curSym) ? "KM" : curSym;
         rebuildOdoModel();
 
-        if (!autoFocused && !trips.isEmpty()) {
+        boolean firstAutoFocus = !autoFocused && !trips.isEmpty();
+        if (firstAutoFocus) {
             autoFocused = true;
             String curPrefix = String.format(Locale.US, "%04d-%02d", calYear, calMonth + 1);
             boolean hasCur = false;
@@ -293,9 +298,19 @@ public final class DrivingCalendarView extends LinearLayout {
                 }
             }
         }
-        render();
-        notifyDaySelected();
+        String sig = trips.size() + ":" + (trips.isEmpty() ? 0L : trips.get(0).optLong("startMs", 0L))
+                + ":" + refuels.size() + ":" + expenses.size() + ":" + Math.round(this.latestOdoKm);
+        if (!sig.equals(lastRenderedSig) || firstAutoFocus) {
+            lastRenderedSig = sig;
+            render();
+        }
+        if (!hasInitialSelectionNotified && !trips.isEmpty()) {
+            hasInitialSelectionNotified = true;
+            notifyDaySelected();
+        }
     }
+    private String lastRenderedSig = "";
+    private boolean hasInitialSelectionNotified = false;
 
     private void rebuildOdoModel() {
         ascTrips.clear();

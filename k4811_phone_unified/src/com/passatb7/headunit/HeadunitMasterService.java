@@ -302,6 +302,22 @@ public class HeadunitMasterService extends Service implements LocationListener {
             String act = intent.getAction();
             if (ACTION_BT_BROADCAST.equals(act)) {
                 handleBtBroadcast(intent.getStringExtra(EXTRA_ORIG_ACTION), intent);
+            } else if ("com.nwd.action.ACTION_MCU_STATE_CHANGE".equals(act)
+                    || Intent.ACTION_SHUTDOWN.equals(act)
+                    || "android.intent.action.QUICKBOOT_POWEROFF".equals(act)) {
+                boolean isSleep = Intent.ACTION_SHUTDOWN.equals(act)
+                        || "android.intent.action.QUICKBOOT_POWEROFF".equals(act)
+                        || intent.getIntExtra("mcu_state", -1) == 0
+                        || intent.getIntExtra("state", -1) == 0
+                        || !intent.getBooleanExtra("acc_on", true);
+                if (isSleep) {
+                    if (tripDb != null) tripDb.flushOnSleepBlocking(TELEMETRY);
+                    if (wakeLock != null && wakeLock.isHeld()) {
+                        try { wakeLock.release(); } catch (Throwable ignored) {}
+                    }
+                } else {
+                    acquireWakeLock();
+                }
             } else if (ACTION_LOCAL_VOIP_EVENT.equals(act)) {
                 handleIncomingVoipPush(
                         intent.getStringExtra("app"),
@@ -313,7 +329,9 @@ public class HeadunitMasterService extends Service implements LocationListener {
         if (btFeature == null || !btFeature.isAlive()) {
             bindNwdBtService();
         }
-        initGps();
+        if (locationManager == null) {
+            initGps();
+        }
         return START_STICKY;
     }
 
@@ -620,7 +638,9 @@ public class HeadunitMasterService extends Service implements LocationListener {
             @Override public void run() {
                 try {
                     org.json.JSONObject chk = GitHubUpdater.checkForUpdate(HeadunitMasterService.this);
-                    if (chk.optBoolean("updateAvailable", false) && TELEMETRY.effectiveSpeedKmh() < 1.0f) {
+                    if (chk.optBoolean("updateAvailable", false)
+                            && !chk.optBoolean("stagedPendingReboot", false)
+                            && TELEMETRY.effectiveSpeedKmh() < 1.0f) {
                         GitHubUpdater.downloadAndInstall(HeadunitMasterService.this, tripDb);
                     }
                 } catch (Throwable ignored) {
@@ -693,7 +713,8 @@ public class HeadunitMasterService extends Service implements LocationListener {
         StringBuilder sb = new StringBuilder();
         double fuelLeft = t.calibratedTankLiters();
         if (fuelLeft > 0) sb.append(String.format(java.util.Locale.US, "Fuel %.0f liters. ", fuelLeft));
-        if (t.canFuelRemaining > 0) sb.append(String.format(java.util.Locale.US, "Range %d kilometers. ", t.canFuelRemaining));
+        if (t.canRangeKm > 0) sb.append(String.format(java.util.Locale.US, "Range %d kilometers. ", t.canRangeKm));
+        else if (t.canFuelRemaining > 0) sb.append(String.format(java.util.Locale.US, "Range %.0f kilometers. ", t.canFuelRemaining));
         float volt = t.effectiveVoltage();
         if (volt > 1f) sb.append(String.format(java.util.Locale.US, "Battery %.1f volts. ", volt));
         if (t.obdOilTempC > -40f) sb.append(String.format(java.util.Locale.US, "Oil %.0f degrees. ", t.obdOilTempC));

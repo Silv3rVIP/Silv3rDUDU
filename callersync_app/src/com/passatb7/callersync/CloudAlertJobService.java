@@ -23,6 +23,8 @@ import org.json.JSONObject;
 public class CloudAlertJobService extends JobService {
     private static final int JOB_ID = 48120;
     private static final String PREFS = "passatb7_bg_alerts";
+    private static final java.util.concurrent.atomic.AtomicInteger NOTIF_SEQ = new java.util.concurrent.atomic.AtomicInteger(107);
+    private volatile Thread worker;
 
     public static void schedule(Context ctx) {
         try {
@@ -38,7 +40,7 @@ public class CloudAlertJobService extends JobService {
 
     @Override
     public boolean onStartJob(final JobParameters params) {
-        new Thread(new Runnable() {
+        worker = new Thread(new Runnable() {
             @Override public void run() {
                 try {
                     if (FirebaseCloudClient.isSignedIn(CloudAlertJobService.this)) {
@@ -54,37 +56,50 @@ public class CloudAlertJobService extends JobService {
                                             "Car battery dropped below 11.7V while parked.");
                                 }
                             }
-                            if (live.optInt("valetAlerts", 0) > sp.getInt("last_valet_alerts", 0)) {
-                                int cur = live.optInt("valetAlerts", 0);
-                                sp.edit().putInt("last_valet_alerts", cur).apply();
-                                pushAlert("Valet Mode Alert (#" + cur + ")",
+                            int curValet = live.optInt("valetAlerts", 0);
+                            int prevValet = sp.getInt("last_valet_alerts", 0);
+                            if (curValet == 0 && prevValet > 0) {
+                                sp.edit().putInt("last_valet_alerts", 0).apply();
+                            } else if (curValet > prevValet) {
+                                sp.edit().putInt("last_valet_alerts", curValet).apply();
+                                pushAlert("Valet Mode Alert (#" + curValet + ")",
                                         "Speed/RPM/Fence limit exceeded while in Valet Mode.");
                             }
                         }
-                        JSONArray logs = FirebaseCloudClient.listUserCollection(CloudAlertJobService.this, "event_logs", 15);
-                        long lastTs = sp.getLong("last_log_ts", 0L);
-                        long maxTs = lastTs;
-                        for (int i = 0; i < logs.length(); i++) {
-                            JSONObject l = logs.optJSONObject(i);
-                            if (l == null) continue;
-                            long ts = l.optLong("ts", 0L);
-                            String tag = l.optString("tag", "");
-                            if (ts > lastTs && ("SHOCK".equals(tag) || "VALET".equals(tag) || "SENTRY".equals(tag) || "WARN".equals(l.optString("level")))) {
-                                pushAlert("Passat B7 " + tag, l.optString("msg", "Alert logged"));
+                        JSONArray logs = FirebaseCloudClient.listUserCollectionOrderedStrict(
+                                CloudAlertJobService.this, "event_logs", "ts", true, 15);
+                        if (logs != null) {
+                            long lastTs = sp.getLong("last_log_ts", 0L);
+                            long maxTs = lastTs;
+                            for (int i = 0; i < logs.length(); i++) {
+                                JSONObject l = logs.optJSONObject(i);
+                                if (l == null) continue;
+                                long ts = l.optLong("ts", 0L);
+                                String tag = l.optString("tag", "");
+                                if (ts > lastTs && ("SHOCK".equals(tag) || "VALET".equals(tag) || "SENTRY".equals(tag) || "WARN".equals(l.optString("level")))) {
+                                    pushAlert("Passat B7 " + tag, l.optString("msg", "Alert logged"));
+                                }
+                                if (ts > maxTs) maxTs = ts;
                             }
-                            if (ts > maxTs) maxTs = ts;
+                            if (maxTs > lastTs) sp.edit().putLong("last_log_ts", maxTs).apply();
                         }
-                        if (maxTs > lastTs) sp.edit().putLong("last_log_ts", maxTs).apply();
                     }
-                } catch (Throwable ignored) {}
-                jobFinished(params, false);
+                } catch (Throwable ignored) {
+                } finally {
+                    worker = null;
+                    jobFinished(params, false);
+                }
             }
-        }).start();
+        }, "Pb7CloudAlertJob");
+        worker.start();
         return true;
     }
 
     @Override
     public boolean onStopJob(JobParameters params) {
+        Thread w = worker;
+        worker = null;
+        if (w != null) w.interrupt();
         return true;
     }
 
@@ -104,7 +119,7 @@ public class CloudAlertJobService extends JobService {
                     .setContentText(body)
                     .setAutoCancel(true)
                     .setContentIntent(pi);
-            nm.notify((int) (System.currentTimeMillis() & 0xFFFF), nb.build());
+            nm.notify(NOTIF_SEQ.incrementAndGet(), nb.build());
         } catch (Throwable ignored) {}
     }
 }

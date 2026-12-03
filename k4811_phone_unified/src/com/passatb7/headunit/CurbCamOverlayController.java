@@ -140,35 +140,42 @@ public final class CurbCamOverlayController {
         });
     }
 
-    private void startFrameLoop() {
+    private synchronized void startFrameLoop() {
         if (runningLoop) return;
         runningLoop = true;
         new Thread(new Runnable() {
             @Override public void run() {
-                while (runningLoop && visible) {
-                    try {
-                        final String view = activeView;
-                        HttpURLConnection conn = (HttpURLConnection) new URL("http://127.0.0.1:8555/snap.jpg?view=" + view).openConnection();
-                        conn.setConnectTimeout(1000);
-                        conn.setReadTimeout(1500);
-                        if (conn.getResponseCode() == 200) {
-                            try (InputStream is = conn.getInputStream()) {
-                                final Bitmap bmp = BitmapFactory.decodeStream(is);
-                                if (bmp != null) {
-                                    ui.post(new Runnable() {
-                                        @Override public void run() {
-                                            if (ivFrame != null && visible) {
-                                                ivFrame.setImageBitmap(bmp);
-                                                if (tvHdr != null) tvHdr.setText("CURB CAM · " + view.toUpperCase());
+                try {
+                    while (runningLoop && visible) {
+                        HttpURLConnection conn = null;
+                        try {
+                            final String view = activeView;
+                            conn = (HttpURLConnection) new URL("http://127.0.0.1:8555/snap.jpg?view=" + view).openConnection();
+                            conn.setConnectTimeout(1000);
+                            conn.setReadTimeout(1500);
+                            if (conn.getResponseCode() == 200) {
+                                try (InputStream is = conn.getInputStream()) {
+                                    final Bitmap bmp = BitmapFactory.decodeStream(is);
+                                    if (bmp != null) {
+                                        ui.post(new Runnable() {
+                                            @Override public void run() {
+                                                if (ivFrame != null && visible && runningLoop) {
+                                                    ivFrame.setImageBitmap(bmp);
+                                                    if (tvHdr != null) tvHdr.setText("CURB CAM · " + view.toUpperCase());
+                                                }
                                             }
-                                        }
-                                    });
+                                        });
+                                    }
                                 }
                             }
+                        } catch (Throwable ignored) {
+                        } finally {
+                            if (conn != null) conn.disconnect();
                         }
-                        conn.disconnect();
-                    } catch (Throwable ignored) {}
-                    try { Thread.sleep(360L); } catch (InterruptedException ignored) { break; }
+                        try { Thread.sleep(360L); } catch (InterruptedException ignored) { break; }
+                    }
+                } finally {
+                    runningLoop = false;
                 }
             }
         }, "Pb7CurbCam").start();

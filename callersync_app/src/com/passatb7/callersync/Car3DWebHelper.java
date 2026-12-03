@@ -62,19 +62,26 @@ public final class Car3DWebHelper {
         }
     }
 
-    private static void loadAssetGlbIntoWebView(WebView wv, Context ctx, String assetPath) {
+    private static void loadAssetGlbIntoWebView(final WebView wv, final Context ctx, final String assetPath) {
         if (wv == null || ctx == null) return;
-        try (java.io.InputStream is = ctx.getAssets().open(assetPath)) {
-            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
-            byte[] all = bos.toByteArray();
-            if (all.length > 0 && all.length <= 16 * 1024 * 1024) {
-                String b64 = Base64.encodeToString(all, Base64.NO_WRAP);
-                wv.evaluateJavascript("if(window.loadModelB64)loadModelB64('glb'," + q(b64) + ");", null);
+        final Context appCtx = ctx.getApplicationContext();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try (java.io.InputStream is = appCtx.getAssets().open(assetPath)) {
+                    java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+                    byte[] all = bos.toByteArray();
+                    if (all.length > 0 && all.length <= 16 * 1024 * 1024) {
+                        final String js = "if(window.loadModelB64)loadModelB64('glb'," + q(Base64.encodeToString(all, Base64.NO_WRAP)) + ");";
+                        wv.post(new Runnable() {
+                            @Override public void run() { wv.evaluateJavascript(js, null); }
+                        });
+                    }
+                } catch (Throwable ignored) {}
             }
-        } catch (Throwable ignored) {}
+        }, "Pb7Load3D").start();
     }
 
     public static void loadModelFileIntoWebView(WebView wv, File f) {

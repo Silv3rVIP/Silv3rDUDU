@@ -29,7 +29,7 @@ public final class MjpegStreamView extends ImageView {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private volatile boolean running = false;
-    private Thread thread;
+    private volatile Thread thread;
     private StatusListener statusListener;
     private int overlaySteerDeg = 0;
     private final int[] overlayRadar = new int[]{-1,-1,-1,-1,-1,-1,-1,-1};
@@ -140,8 +140,15 @@ public final class MjpegStreamView extends ImageView {
         thread.start();
     }
 
+    private volatile HttpURLConnection activeConn;
+
     public synchronized void stopStream() {
         running = false;
+        HttpURLConnection c = activeConn;
+        activeConn = null;
+        if (c != null) {
+            try { c.disconnect(); } catch (Throwable ignored) {}
+        }
         if (thread != null) {
             thread.interrupt();
             thread = null;
@@ -161,47 +168,52 @@ public final class MjpegStreamView extends ImageView {
         HttpURLConnection conn = null;
         try {
             conn = AssistantApiClient.openConnectionForUrl(ctx, urlStr, host);
+            activeConn = conn;
             conn.setConnectTimeout(1500);
             conn.setReadTimeout(6000);
             if (conn.getResponseCode() != 200) return false;
             postStatus("LIVE 360 MJPEG (Wi-Fi / Hotspot)");
-            InputStream in = new BufferedInputStream(conn.getInputStream(), 32768);
-            ByteArrayOutputStream jpegBuf = new ByteArrayOutputStream(65536);
-            int prev = -1;
-            boolean inJpeg = false;
-            byte[] chunk = new byte[4096];
-            while (running) {
-                int n = in.read(chunk);
-                if (n < 0) break;
-                for (int i = 0; i < n; i++) {
-                    int b = chunk[i] & 0xFF;
-                    if (!inJpeg) {
-                        if (prev == 0xFF && b == 0xD8) {
-                            inJpeg = true;
-                            jpegBuf.reset();
-                            jpegBuf.write(0xFF);
-                            jpegBuf.write(0xD8);
-                        }
-                    } else {
-                        jpegBuf.write(b);
-                        if (prev == 0xFF && b == 0xD9) {
-                            inJpeg = false;
-                            byte[] frameBytes = jpegBuf.toByteArray();
-                            final Bitmap bmp = BitmapFactory.decodeByteArray(frameBytes, 0, frameBytes.length);
-                            if (bmp != null && running) {
-                                main.post(new Runnable() {
-                                    @Override public void run() { setImageBitmap(bmp); }
-                                });
+            try (InputStream in = new BufferedInputStream(conn.getInputStream(), 32768)) {
+                ByteArrayOutputStream jpegBuf = new ByteArrayOutputStream(65536);
+                int prev = -1;
+                boolean inJpeg = false;
+                byte[] chunk = new byte[4096];
+                while (running) {
+                    int n = in.read(chunk);
+                    if (n < 0) break;
+                    for (int i = 0; i < n; i++) {
+                        int b = chunk[i] & 0xFF;
+                        if (!inJpeg) {
+                            if (prev == 0xFF && b == 0xD8) {
+                                inJpeg = true;
+                                jpegBuf.reset();
+                                jpegBuf.write(0xFF);
+                                jpegBuf.write(0xD8);
+                            }
+                        } else {
+                            jpegBuf.write(b);
+                            if (prev == 0xFF && b == 0xD9) {
+                                inJpeg = false;
+                                byte[] frameBytes = jpegBuf.toByteArray();
+                                Bitmap bmpTmp = null;
+                                try { bmpTmp = BitmapFactory.decodeByteArray(frameBytes, 0, frameBytes.length); } catch (OutOfMemoryError ignored) {}
+                                final Bitmap bmp = bmpTmp;
+                                if (bmp != null && running) {
+                                    main.post(new Runnable() {
+                                        @Override public void run() { if (running) setImageBitmap(bmp); }
+                                    });
+                                }
                             }
                         }
+                        prev = b;
                     }
-                    prev = b;
                 }
             }
             return true;
         } catch (Throwable ignored) {
             return false;
         } finally {
+            activeConn = null;
             if (conn != null) conn.disconnect();
         }
     }
@@ -213,7 +225,9 @@ public final class MjpegStreamView extends ImageView {
             try {
                 byte[] jpg = AssistantApiClient.fetchSnapshotBytes(ctx, host, viewMode);
                 if (jpg != null && jpg.length > 512) {
-                    final Bitmap bmp = BitmapFactory.decodeByteArray(jpg, 0, jpg.length);
+                    Bitmap bmpTmp = null;
+                    try { bmpTmp = BitmapFactory.decodeByteArray(jpg, 0, jpg.length); } catch (OutOfMemoryError ignored) {}
+                    final Bitmap bmp = bmpTmp;
                     if (bmp != null && running) {
                         frames++;
                         final int fc = frames;
@@ -223,6 +237,7 @@ public final class MjpegStreamView extends ImageView {
                         main.post(new Runnable() {
                             @Override
                             public void run() {
+                                if (!running) return;
                                 setImageBitmap(bmp);
                                 postStatus(String.format(java.util.Locale.US,
                                         "LIVE 360 [%s] · Frame #%d (%d KB)", via, fc, kb));

@@ -2,7 +2,7 @@
   "conditions": [],
   "parameters": {
     "latest_release_tag": {
-      "defaultValue": { "value": "v3.1-mod-update" },
+      "defaultValue": { "value": "v3.4.0" },
       "description": "GitHub release tag used for OTA updates"
     },
     "fuel_price_bam_default": {

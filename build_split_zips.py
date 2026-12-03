@@ -174,26 +174,30 @@ install_apk_safe() {
 }
 """
 
-def sync_common_mods(dst_dir, include_dudu_vivi_configs=False):
+def sync_common_mods(dst_dir, include_avm=False):
     # Systemlessly replace OEM /system/priv-app/com.nwd.android.phone with our unified app
     priv_dir = os.path.join(dst_dir, "system", "priv-app", "com.nwd.android.phone")
     os.makedirs(priv_dir, exist_ok=True)
     hu_src = os.path.join(MOD_APKS, "phone-release.apk")
-    if not os.path.exists(hu_src):
-        hu_src = os.path.join(ONEKEY, "apks", "phone-release.apk")
+    if not os.path.isfile(hu_src):
+        raise FileNotFoundError(f"Missing freshly built Headunit APK: {hu_src} (run build_tools.py --all first)")
     shutil.copy2(hu_src, os.path.join(priv_dir, "com.nwd.android.phone.apk"))
 
     os.makedirs(os.path.join(dst_dir, "phone_companion"), exist_ok=True)
     ph_src = os.path.join(MOD_APKS, "PassatB7_Phone_Assistant.apk")
-    if not os.path.exists(ph_src):
-        ph_src = os.path.join(ONEKEY, "phone_companion", "PassatB7_Phone_Assistant.apk")
+    if not os.path.isfile(ph_src):
+        raise FileNotFoundError(f"Missing freshly built Phone APK: {ph_src} (run build_tools.py --all first)")
     shutil.copy2(ph_src, os.path.join(dst_dir, "phone_companion", "PassatB7_Phone_Assistant.apk"))
 
-    os.makedirs(os.path.join(dst_dir, "avm_mod"), exist_ok=True)
-    shutil.copy2(
-        os.path.join(MOD_APKS, "avm_nowada_K4811_VP1.1.33_RTSP.apk"),
-        os.path.join(dst_dir, "avm_mod", "avm_nowada_K4811_VP1.1.33_RTSP.apk"),
-    )
+    avm_dst = os.path.join(dst_dir, "avm_mod")
+    if os.path.exists(avm_dst):
+        shutil.rmtree(avm_dst)
+    if include_avm:
+        os.makedirs(avm_dst, exist_ok=True)
+        avm_src = os.path.join(MOD_APKS, "avm_nowada_K4811_VP1.1.33_RTSP.apk")
+        if not os.path.isfile(avm_src):
+            raise FileNotFoundError(f"Missing AVM APK: {avm_src}")
+        shutil.copy2(avm_src, os.path.join(avm_dst, "avm_nowada_K4811_VP1.1.33_RTSP.apk"))
 
     ov_mount = os.path.join(dst_dir, "system", "vendor", "overlay")
     os.makedirs(ov_mount, exist_ok=True)
@@ -263,7 +267,7 @@ for legacy_apk in ("PassatB7BtPhone.apk", "PassatB7MfdBridge.apk"):
     if os.path.exists(p):
         os.remove(p)
 
-sync_common_mods(fresh_dir, include_dudu_vivi_configs=True)
+sync_common_mods(fresh_dir, include_avm=True)
 write_magisk_meta(fresh_dir)
 
 with open(os.path.join(fresh_dir, "module.prop"), "w", encoding="utf-8", newline="\n") as f:
@@ -280,25 +284,36 @@ fresh_cust_path = os.path.join(fresh_dir, "customize.sh")
 fresh_cust = open(fresh_cust_path, "r", encoding="utf-8").read()
 if "run_pm_timeout()" not in fresh_cust:
     fresh_cust = fresh_cust.replace("SKIPUNZIP=0", "SKIPUNZIP=0\n" + INSTALL_HELPER_SH, 1)
-fresh_cust = fresh_cust.replace(
-    'for apk in $MODPATH/apks/*.apk; do\n    [ -f "$apk" ] && pm install -r -d -g "$apk" >/dev/null 2>&1\ndone',
-    'for apk in $MODPATH/apks/*.apk; do\n    install_apk_safe "$apk"\ndone',
-)
-fresh_cust = fresh_cust.replace("settings put system hide_sim_options 1", "settings put system hide_sim_options 0")
-fresh_cust = fresh_cust.replace("settings put system jump_to_cloud_sim_disabled 1", "settings put system jump_to_cloud_sim_disabled 0")
-fresh_cust = fresh_cust.replace(
-    'ui_print "- Installing Passat B7 MFD Bridge..."\npm install -r -d -g "$MODPATH/apks/PassatB7MfdBridge.apk" >/dev/null 2>&1\ncmd notification allow_listener com.passatb7.mfdbridge/com.passatb7.mfdbridge.BridgeNotificationService 2>/dev/null\ndumpsys deviceidle whitelist +com.passatb7.mfdbridge 2>/dev/null\nam set-standby-bucket com.passatb7.mfdbridge active 2>/dev/null',
-    'ui_print "- Unified Passat B7 BT Phone + Assistant mounted at /system/priv-app/com.nwd.android.phone"\n'
-    'chmod 644 $MODPATH/system/priv-app/com.nwd.android.phone/*.apk 2>/dev/null\n'
-    'if [ -d /data/nwdappconfig/app/.app ]; then cp -f $MODPATH/system/priv-app/com.nwd.android.phone/com.nwd.android.phone.apk /data/nwdappconfig/app/.app/phone-release.apk.tmp 2>/dev/null && chmod 777 /data/nwdappconfig/app/.app/phone-release.apk.tmp 2>/dev/null && mv -f /data/nwdappconfig/app/.app/phone-release.apk.tmp /data/nwdappconfig/app/.app/phone-release.apk 2>/dev/null; fi\n'
-    'rm -rf /data/system/package_cache/*/*com.nwd.android.phone* /data/dalvik-cache/*/*com.nwd.android.phone* 2>/dev/null\n'
-    + AVM_INSTALL_SNIPPET
-)
+
+LEGACY_BTPHONE_BLOCK = """ui_print "- Configuring Passat B7 BT Phone & VoIP Modal..."
+appops set com.passatb7.btphone SYSTEM_ALERT_WINDOW allow 2>/dev/null
+cmd notification allow_listener com.passatb7.btphone/com.passatb7.btphone.LocalVoipNotifService 2>/dev/null
+dumpsys deviceidle whitelist +com.passatb7.btphone 2>/dev/null
+am set-standby-bucket com.passatb7.btphone active 2>/dev/null"""
+
+assert LEGACY_BTPHONE_BLOCK in fresh_cust, "Expected legacy btphone block in V3 customize.sh"
+UNIFIED_PHONE_CONFIG_BLOCK = """ui_print "- Configuring unified Passat B7 Phone & Assistant (com.nwd.android.phone)..."
+chmod 755 $MODPATH/system/priv-app $MODPATH/system/priv-app/com.nwd.android.phone $MODPATH/post-fs-data.sh 2>/dev/null
+chmod 644 $MODPATH/system/priv-app/com.nwd.android.phone/com.nwd.android.phone.apk 2>/dev/null
+chcon u:object_r:system_file:s0 $MODPATH/system/priv-app/com.nwd.android.phone/com.nwd.android.phone.apk 2>/dev/null
+if $BOOTMODE; then
+    run_pm_timeout 8 "$TMPDIR/pm_rm1.out" "" pm uninstall com.passatb7.btphone
+    run_pm_timeout 8 "$TMPDIR/pm_rm2.out" "" pm uninstall com.passatb7.mfdbridge
+    for p in android.permission.ACCESS_FINE_LOCATION android.permission.ACCESS_COARSE_LOCATION android.permission.ACCESS_BACKGROUND_LOCATION android.permission.READ_CONTACTS android.permission.CALL_PHONE; do
+        pm grant com.nwd.android.phone "$p" 2>/dev/null
+    done
+    appops set com.nwd.android.phone SYSTEM_ALERT_WINDOW allow 2>/dev/null
+    cmd notification allow_listener com.nwd.android.phone/com.passatb7.headunit.UnifiedNotificationListener 2>/dev/null
+    dumpsys deviceidle whitelist +com.nwd.android.phone 2>/dev/null
+    am set-standby-bucket com.nwd.android.phone active 2>/dev/null
+fi"""
+fresh_cust = fresh_cust.replace(LEGACY_BTPHONE_BLOCK, UNIFIED_PHONE_CONFIG_BLOCK, 1)
+assert "LocalVoipNotifService" not in fresh_cust and "UnifiedNotificationListener" in fresh_cust
 with open(fresh_cust_path, "w", encoding="utf-8", newline="\n") as f:
     f.write(fresh_cust)
 
-# --- 2. PassatB7_2_Mod_Update.zip = Unified BT Phone + Assistant Mod ONLY (no DUDU/ViVi/Radarbot/V4A) ---
-sync_common_mods(mod_dir, include_dudu_vivi_configs=False)
+# --- 2. PassatB7_2_Mod_Update.zip = Unified BT Phone + Assistant Mod ONLY (no DUDU/ViVi/Radarbot/V4A/AVM) ---
+sync_common_mods(mod_dir, include_avm=False)
 write_magisk_meta(mod_dir)
 
 with open(os.path.join(mod_dir, "module.prop"), "w", encoding="utf-8", newline="\n") as f:
@@ -311,66 +326,8 @@ with open(os.path.join(mod_dir, "module.prop"), "w", encoding="utf-8", newline="
         "description=Replaces OEM BT Phone with unified persistent Passat B7 Phone & Assistant (Offline Trips/Logs, 2.0 TDI 130kW DQ250, Garage, Notification Bubbles, BT SPP RPC), SystemUI Dark Glass + Hotspot & DSP.\n"
     )
 
-mod_tweak_sh = """#!/system/bin/sh
-while [ "$(getprop sys.boot_completed)" != "1" ]; do
-    sleep 3
-done
-sleep 3
-
-echo 20 > /proc/sys/vm/swappiness 2>/dev/null
-echo 60 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null
-
-settings put system accelerometer_rotation 0
-settings put system user_rotation 1
-settings put global enable_freeform_support 1
-settings put global force_resizable_activities 1
-settings put system nwd_statusbar_voltage_display 1
-settings put system hide_sim_options 0
-settings put system jump_to_cloud_sim_disabled 0
-settings put system only_header_enable 1
-settings put secure icon_blacklist "rotate,managed_profile,work"
-
-cmd overlay enable --user 0 com.passatb7.systemui.plugin.overlay 2>/dev/null
-
-# Ensure unified com.nwd.android.phone has all required permissions & stays permanently alive
-for p in android.permission.ACCESS_FINE_LOCATION android.permission.ACCESS_COARSE_LOCATION android.permission.ACCESS_BACKGROUND_LOCATION android.permission.READ_CONTACTS android.permission.CALL_PHONE; do
-    pm grant com.nwd.android.phone "$p" 2>/dev/null
-done
-appops set com.nwd.android.phone SYSTEM_ALERT_WINDOW allow 2>/dev/null
-cmd notification allow_listener com.nwd.android.phone/com.passatb7.headunit.UnifiedNotificationListener 2>/dev/null
-
-for pkg in com.nwd.android.phone com.ivicar.avm; do
-    am set-standby-bucket "$pkg" active 2>/dev/null
-    dumpsys deviceidle whitelist +"$pkg" 2>/dev/null
-done
-
-for bgpkg in com.google.android.youtube com.google.android.googlequicksearchbox; do
-    appops set "$bgpkg" RUN_IN_BACKGROUND ignore 2>/dev/null
-    appops set "$bgpkg" RUN_ANY_IN_BACKGROUND ignore 2>/dev/null
-done
-
-setprop sys.whitelist.enable false
-am start-foreground-service -n com.nwd.android.phone/com.passatb7.headunit.HeadunitMasterService 2>/dev/null
-
-setprop service.adb.tcp.port 5555
-setprop persist.adb.tcp.port 5555
-stop adbd
-sleep 1
-start adbd
-(
-    for i in 1 2 3 4 5 6; do
-        sleep 10
-        if ! netstat -tlpn 2>/dev/null | grep -q ":5555"; then
-            setprop service.adb.tcp.port 5555
-            stop adbd
-            sleep 1
-            start adbd
-        fi
-    done
-) &
-"""
-with open(os.path.join(mod_dir, "scripts", "99-headunit-tweaks.sh"), "w", encoding="utf-8", newline="\n") as f:
-    f.write(mod_tweak_sh)
+# Preserve full OneKeyInstall/scripts/99-headunit-tweaks.sh (PiP smallwindowlist, .install_apks_on_boot, DUDU/ViVi/Radarbot/V4A policies)
+shutil.copy2(os.path.join(ONEKEY, "scripts", "99-headunit-tweaks.sh"), os.path.join(mod_dir, "scripts", "99-headunit-tweaks.sh"))
 
 mod_customize_sh = f"""SKIPUNZIP=0
 {INSTALL_HELPER_SH}
@@ -382,6 +339,7 @@ ui_print "***********************************************"
 ui_print "- Setting systemless priv-app permissions..."
 chmod 755 $MODPATH/system/priv-app $MODPATH/system/priv-app/com.nwd.android.phone
 chmod 644 $MODPATH/system/priv-app/com.nwd.android.phone/com.nwd.android.phone.apk
+chcon u:object_r:system_file:s0 $MODPATH/system/priv-app/com.nwd.android.phone/com.nwd.android.phone.apk 2>/dev/null
 chmod 755 $MODPATH/post-fs-data.sh
 if [ -d /data/nwdappconfig/app/.app ]; then
     ui_print "- Syncing NWD /data/nwdappconfig/app/.app/phone-release.apk..."
@@ -395,9 +353,12 @@ if $BOOTMODE; then
     ui_print "- Removing legacy standalone PassatB7 APKs if present..."
     run_pm_timeout 8 "$TMPDIR/pm_rm1.out" "" pm uninstall com.passatb7.btphone
     run_pm_timeout 8 "$TMPDIR/pm_rm2.out" "" pm uninstall com.passatb7.mfdbridge
+    for p in android.permission.ACCESS_FINE_LOCATION android.permission.ACCESS_COARSE_LOCATION android.permission.ACCESS_BACKGROUND_LOCATION android.permission.READ_CONTACTS android.permission.CALL_PHONE; do
+        pm grant com.nwd.android.phone "$p" 2>/dev/null
+    done
+    appops set com.nwd.android.phone SYSTEM_ALERT_WINDOW allow 2>/dev/null
+    cmd notification allow_listener com.nwd.android.phone/com.passatb7.headunit.UnifiedNotificationListener 2>/dev/null
 fi
-
-{AVM_INSTALL_SNIPPET}
 
 ui_print "- Restoring NWD OEM Whitelists & CAN rules..."
 mkdir -p /data/nwdappconfig/app

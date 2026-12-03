@@ -137,11 +137,14 @@ public final class CanBusMonitor {
     }
 
     public void stop() {
+        handler.removeCallbacksAndMessages(null);
         try { ctx.unregisterReceiver(canReceiver); } catch (Throwable ignored) {}
         if (bound) {
             try { ctx.unbindService(conn); } catch (Throwable ignored) {}
             bound = false;
         }
+        canFeature = null;
+        telemetry.canConnected = false;
     }
 
     private void tryBind() {

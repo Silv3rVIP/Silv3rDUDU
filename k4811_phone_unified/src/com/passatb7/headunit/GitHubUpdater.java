@@ -27,7 +27,7 @@ public final class GitHubUpdater {
     public static final String LATEST_RELEASE_API =
             "https://api.github.com/repos/Silv3rVIP/Silv3rDUDU/releases/latest";
     public static final String FALLBACK_RELEASE_API =
-            "https://api.github.com/repos/Silv3rVIP/Silv3rDUDU/releases/tags/v3.1-mod-update";
+            "https://api.github.com/repos/Silv3rVIP/Silv3rDUDU/releases/tags/v3.4.0";
     private static final String ASSET_NAME = "phone-release.apk";
     private static final String VERSION_ASSET = "version.json";
     private static final String PREFS = "passatb7_ota_prefs";
@@ -112,6 +112,7 @@ public final class GitHubUpdater {
             int remoteCode = parseSemverCode(releaseTag);
             String remoteVersion = releaseTag.startsWith("v") ? releaseTag.substring(1) : releaseTag;
             String expectedSha = "";
+            long expectedSize = match.optLong("size", 0L);
             if (versionAsset != null) {
                 String vUrl = versionAsset.optString("browser_download_url", "");
                 if (!vUrl.isEmpty()) {
@@ -121,6 +122,7 @@ public final class GitHubUpdater {
                         if (hu.optInt("versionCode", 0) > 0) remoteCode = hu.optInt("versionCode", 0);
                         if (!hu.optString("versionName", "").isEmpty()) remoteVersion = hu.optString("versionName", "");
                         expectedSha = hu.optString("sha256", "");
+                        if (hu.optLong("size", 0L) > 0L) expectedSize = hu.optLong("size", 0L);
                     }
                 }
             }
@@ -138,7 +140,7 @@ public final class GitHubUpdater {
             out.put("remoteVersion", remoteVersion);
             out.put("sha256", expectedSha);
             out.put("remoteUpdated", match.optString("updated_at", ""));
-            out.put("size", match.optLong("size", 0L));
+            out.put("size", expectedSize);
             out.put("url", match.optString("browser_download_url", ""));
         } catch (Throwable t) {
             try {
@@ -149,24 +151,33 @@ public final class GitHubUpdater {
         return out;
     }
 
-    public static JSONObject downloadAndInstall(Context ctx, TripDatabase tripDb) {
+    public static synchronized JSONObject downloadAndInstall(Context ctx, TripDatabase tripDb) {
         JSONObject res = new JSONObject();
         try {
             JSONObject chk = checkForUpdate(ctx);
+            if (!chk.optBoolean("ok", false)) return chk;
             String url = chk.optString("url", "");
+            int installedCode = chk.optInt("installedCode", 0);
             int remoteCode = chk.optInt("remoteCode", 0);
             String remoteVer = chk.optString("remoteVersion", "");
             String expectedSha = chk.optString("sha256", "");
+            long expectedSize = chk.optLong("size", 0L);
             if (url.isEmpty()) return chk;
+            if (remoteCode <= installedCode) {
+                res.put("ok", false);
+                res.put("error", "Already up to date (" + installedCode + " >= " + remoteCode + ")");
+                return res;
+            }
 
             File tmpApk = new File("/data/local/tmp/phone-release.apk");
             if (tmpApk.getParentFile() == null || !tmpApk.getParentFile().canWrite()) {
                 tmpApk = new File(ctx.getCacheDir(), "phone-release.apk");
             }
             long bytes = downloadFile(url, tmpApk);
-            if (bytes < 80_000L) {
+            if (bytes < 80_000L || (expectedSize > 0L && bytes != expectedSize)) {
+                tmpApk.delete();
                 res.put("ok", false);
-                res.put("error", "Downloaded APK too small: " + bytes);
+                res.put("error", "Downloaded APK size mismatch: " + bytes + " vs " + expectedSize);
                 return res;
             }
             if (!expectedSha.isEmpty()) {
@@ -178,46 +189,49 @@ public final class GitHubUpdater {
                     return res;
                 }
             }
-            // Copy to /sdcard/UpdateApk/phone-release.apk for stock UpdateApk fallback too
-            try {
-                File updDir = new File("/sdcard/UpdateApk");
-                updDir.mkdirs();
-                copyFile(tmpApk, new File(updDir, "phone-release.apk"));
-            } catch (Throwable ignored) {}
 
             // Persistent system priv-apps on K4811 reject runtime 'pm install -r', so atomically stage BOTH
             // /data/nwdappconfig/app/.app/phone-release.apk and Magisk module (tmp + mv avoids mmap SIGBUS)
-            // + clear dex/package cache.
+            // + apply SELinux context + clear dex/package cache.
             String p = tmpApk.getAbsolutePath();
             String cmd = "chmod 644 '" + p + "' && "
-                    + "pm install -r -g '" + p + "' 2>/dev/null ; "
+                    + "STAGED=0; "
                     + "if [ -d /data/nwdappconfig/app/.app ]; then "
                     + "  cp -f '" + p + "' /data/nwdappconfig/app/.app/phone-release.apk.tmp && "
                     + "  chmod 777 /data/nwdappconfig/app/.app/phone-release.apk.tmp && "
-                    + "  mv -f /data/nwdappconfig/app/.app/phone-release.apk.tmp /data/nwdappconfig/app/.app/phone-release.apk; "
+                    + "  mv -f /data/nwdappconfig/app/.app/phone-release.apk.tmp /data/nwdappconfig/app/.app/phone-release.apk && "
+                    + "  STAGED=1; "
                     + "fi; "
                     + "for m in PassatB7_Mod_Update PassatB7_Fresh_Install; do "
                     + "  d=\"/data/adb/modules/$m/system/priv-app/com.nwd.android.phone\"; "
-                    + "  if [ -d \"$d\" ]; then cp -f '" + p + "' \"$d/com.nwd.android.phone.apk.tmp\" && chmod 644 \"$d/com.nwd.android.phone.apk.tmp\" && mv -f \"$d/com.nwd.android.phone.apk.tmp\" \"$d/com.nwd.android.phone.apk\"; fi; "
+                    + "  if [ -d \"$d\" ]; then "
+                    + "    cp -f '" + p + "' \"$d/com.nwd.android.phone.apk.tmp\" && "
+                    + "    chmod 644 \"$d/com.nwd.android.phone.apk.tmp\" && "
+                    + "    chcon u:object_r:system_file:s0 \"$d/com.nwd.android.phone.apk.tmp\" 2>/dev/null ; "
+                    + "    mv -f \"$d/com.nwd.android.phone.apk.tmp\" \"$d/com.nwd.android.phone.apk\" && "
+                    + "    STAGED=1; "
+                    + "  fi; "
                     + "done; "
-                    + "rm -rf /data/system/package_cache/*/*com.nwd.android.phone* /data/dalvik-cache/*/*com.nwd.android.phone* 2>/dev/null; true";
+                    + "rm -rf /data/system/package_cache/*/*com.nwd.android.phone* /data/dalvik-cache/*/*com.nwd.android.phone* 2>/dev/null; "
+                    + "sync; test \"$STAGED\" -eq 1";
             int rc = runSu(cmd);
             if (rc == 0 && remoteCode > 0) {
                 ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                         .putInt(KEY_STAGED_CODE, remoteCode).apply();
             }
             if (tripDb != null) {
-                tripDb.logEvent("INFO", "OTA", "Headunit OTA v" + remoteVer + " (" + remoteCode + ") staged ("
+                tripDb.logEvent(rc == 0 ? "INFO" : "WARN", "OTA", "Headunit OTA v" + remoteVer + " (" + remoteCode + ") staged ("
                         + (bytes / 1024) + " KB, su rc=" + rc + ") - reboot headunit");
             }
-            res.put("ok", true);
+            res.put("ok", rc == 0);
             res.put("bytes", bytes);
             res.put("suExitCode", rc);
             res.put("remoteCode", remoteCode);
             res.put("remoteVersion", remoteVer);
             res.put("method", rc == 0
                     ? ("Staged v" + remoteVer + " in NWD AppConfig & Magisk (reboot to activate)")
-                    : "Saved to /sdcard/UpdateApk/phone-release.apk");
+                    : "Root staging failed (rc=" + rc + ")");
+            if (rc != 0) res.put("error", "su staging exited " + rc);
         } catch (Throwable t) {
             try {
                 res.put("ok", false);
@@ -230,6 +244,10 @@ public final class GitHubUpdater {
     private static int runSu(String shellCmd) {
         try {
             Process p = new ProcessBuilder("su", "-c", shellCmd).redirectErrorStream(true).start();
+            try (InputStream is = p.getInputStream()) {
+                byte[] buf = new byte[1024];
+                while (is.read(buf) > 0) {}
+            }
             return p.waitFor();
         } catch (Throwable t) {
             return -1;
