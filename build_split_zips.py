@@ -251,8 +251,8 @@ def file_sha256(path):
     return h.hexdigest()
 
 
-HU_VER_CODE, HU_VER_NAME = read_manifest_version(os.path.join(WORKSPACE, "k4811_phone_unified", "AndroidManifest.xml"))
-PH_VER_CODE, PH_VER_NAME = read_manifest_version(os.path.join(WORKSPACE, "callersync_app", "AndroidManifest.xml"))
+HU_VER_CODE, HU_VER_NAME = read_manifest_version(os.path.join(WORKSPACE, "PassatB7Connect", "k4811_phone_unified", "AndroidManifest.xml"))
+PH_VER_CODE, PH_VER_NAME = read_manifest_version(os.path.join(WORKSPACE, "PassatB7Connect", "callersync_app", "AndroidManifest.xml"))
 REL_VERSION_NAME = HU_VER_NAME
 REL_VERSION_CODE = HU_VER_CODE
 REL_TAG = f"v{REL_VERSION_NAME}"

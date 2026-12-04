@@ -4,17 +4,17 @@ description: >-
   Builds, signs, verifies, and publishes the Passat B7 K4811 Headunit APK,
   Phone Companion APK, split Magisk installer ZIPs, Firebase rules/hosting,
   and GitHub Release assets. Use when compiling APK changes, repackaging
-  Magisk ZIPs, deploying firebase_cloud, or cutting a release update.
+  Magisk ZIPs, deploying PassatB7Connect/firebase_cloud, or cutting a release update.
 ---
 
 # Passat B7 Build, Package & Release Workflow
 
 ## Artifact & Source Locations
-- **Workspace root**: `C:\Users\silv3\Downloads\PassatB7`
+- **Workspace root**: `c:\Users\silvio.suljic\.gemini\antigravity\scratch\Silv3rDUDU`
 - **Signed output APKs**: `K4811_APKs_Mod\phone-release.apk` and `K4811_APKs_Mod\PassatB7_Phone_Assistant.apk`
 - **Split Magisk ZIP outputs**: `PassatB7_1_Fresh_Install.zip` and `PassatB7_2_Mod_Update.zip`
-- **Firebase project (`passatb7-car-cloud`)**: `firebase_cloud/` (`firestore.rules`, `public/index.html`, `firebase.json`)
-- **Java source & Python/Java build helpers**: Located directly in the workspace root: `build_tools.py`, `build_split_zips.py`, `VerifyMagiskZip.java`, `keys/`, `k4811_phone_unified/`, and `callersync_app/`.
+- **Firebase project (`passatb7-car-cloud`)**: `PassatB7Connect/firebase_cloud/` (`firestore.rules`, `public/index.html`, `firebase.json`)
+- **Java source & Python/Java build helpers**: Build helpers at root (`build_tools.py`, `build_split_zips.py`, `VerifyMagiskZip.java`, `keys/`); app projects under `PassatB7Connect/k4811_phone_unified/` and `PassatB7Connect/callersync_app/`.
 
 ## Steps
 
@@ -29,7 +29,7 @@ description: >-
    - Validate both ZIPs with `VerifyMagiskZip` (ensure exit code `0` and expected Magisk `update-binary`, `post-fs-data.sh`, and APK entries).
 
 3. **Deploy Firebase Rules & Web Dashboard**
-   - From `firebase_cloud/`, deploy updated rules and hosting:
+   - From `PassatB7Connect/firebase_cloud/`, deploy updated rules and hosting:
      `firebase deploy --only "firestore:rules,storage,hosting" --project passatb7-car-cloud`
    - Live hosting URL: `https://passatb7-car-cloud.web.app`.
 

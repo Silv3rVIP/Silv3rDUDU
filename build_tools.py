@@ -270,12 +270,12 @@ def build_apk(proj_dir, out_apk, has_code=True):
 if __name__ == "__main__":
     if len(sys.argv) == 1 or sys.argv[1] == "--all":
         build_apk(
-            os.path.join(BASE_DIR, "k4811_phone_unified"),
+            os.path.join(BASE_DIR, "PassatB7Connect", "k4811_phone_unified"),
             os.path.join(BASE_DIR, "K4811_APKs_Mod", "phone-release.apk"),
             has_code=True,
         )
         build_apk(
-            os.path.join(BASE_DIR, "callersync_app"),
+            os.path.join(BASE_DIR, "PassatB7Connect", "callersync_app"),
             os.path.join(BASE_DIR, "K4811_APKs_Mod", "PassatB7_Phone_Assistant.apk"),
             has_code=True,
         )
