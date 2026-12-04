@@ -103,9 +103,10 @@ public final class CurbCamOverlayController {
                     bar.addView(tvHdr, new LinearLayout.LayoutParams(0, -2, 1f));
 
                     TextView btnClose = new TextView(ctx);
-                    btnClose.setText("  ✕  ");
+                    btnClose.setText("  ✕ Close  ");
                     btnClose.setTextColor(0xFFFCA5A5);
-                    btnClose.setTextSize(13);
+                    btnClose.setTextSize(14);
+                    btnClose.setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 6), UiKit.dp(ctx, 10), UiKit.dp(ctx, 6));
                     btnClose.setTypeface(Typeface.DEFAULT_BOLD);
                     btnClose.setOnClickListener(new View.OnClickListener() {
                         @Override public void onClick(View v) {

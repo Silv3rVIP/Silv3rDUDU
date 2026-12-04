@@ -422,8 +422,8 @@ public class HeadunitMasterService extends Service implements LocationListener {
                 ? new Notification.Builder(this, CH_ID)
                 : new Notification.Builder(this);
         nb.setSmallIcon(R.drawable.ic_vw_logo)
-                .setContentTitle("Passat B7 Active (Dialer + Telemetry)")
-                .setContentText("Offline trip logger, CAN/OBD, BT Phone & Bubbles (:48112)")
+                .setContentTitle("Passat B7 Assistant")
+                .setContentText("Bluetooth phone, trip tracking & vehicle telemetry active")
                 .setContentIntent(contentPi)
                 .setOngoing(true);
         startForeground(NOTIF_ID, nb.build());

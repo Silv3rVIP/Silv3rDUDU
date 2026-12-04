@@ -60,6 +60,7 @@ public final class FirebaseCloudClient {
     private static volatile boolean sInitialPullDone = false;
     private static volatile boolean sSyncRequested = false;
     private static volatile boolean sPullRequested = false;
+    private static volatile boolean sCatchupPending = false;
     private static final AtomicBoolean sSyncRunning = new AtomicBoolean(false);
     private static final AtomicBoolean sLiveRunning = new AtomicBoolean(false);
     private static volatile String lastSettingsHash = "";
@@ -304,7 +305,7 @@ public final class FirebaseCloudClient {
             });
         }
 
-        final boolean pushHistory = sWasOffline || sSyncRequested || !sInitialPullDone || (now - lastHistoryPushMs) >= 90_000L;
+        final boolean pushHistory = sWasOffline || sSyncRequested || sCatchupPending || !sInitialPullDone || (now - lastHistoryPushMs) >= 90_000L;
         final boolean pullCloud = sWasOffline || sPullRequested || !sInitialPullDone || (now - lastPullMs) >= 300_000L;
         if ((pushHistory || pullCloud) && sSyncRunning.compareAndSet(false, true)) {
             CLOUD_EXEC.execute(new Runnable() {
@@ -565,8 +566,11 @@ public final class FirebaseCloudClient {
 
             long mTrip = sp.getLong("max_trip_id", 0L);
             long tripCursor = fullScan ? 0L : sp.getLong("last_push_trip_ms", 0L);
-            JSONArray trips = tripDb.listTripsUpdatedSinceJson(tripCursor, fullScan ? 5000 : 80);
+            long tripIdCursor = fullScan ? 0L : sp.getLong("last_push_trip_id", 0L);
+            int tripBatchLim = fullScan ? 5000 : 80;
+            JSONArray trips = tripDb.listTripsUpdatedSinceJson(tripCursor, tripIdCursor, tripBatchLim);
             long maxTripUms = tripCursor;
+            long maxTripUId = tripIdCursor;
             boolean tripBlocked = false;
             for (int i = 0; i < trips.length(); i++) {
                 JSONObject o = trips.optJSONObject(i);
@@ -580,7 +584,10 @@ public final class FirebaseCloudClient {
                     if (id > mTrip) mTrip = id;
                     if (!tripBlocked) {
                         long u = o.optLong("updatedMs", 0L);
-                        if (u > maxTripUms) maxTripUms = u;
+                        if (u > maxTripUms || (u == maxTripUms && id > maxTripUId)) {
+                            maxTripUms = u;
+                            maxTripUId = id;
+                        }
                     }
                     JSONObject route = tripDb.getCompactTripRouteJson(id, 220);
                     if (route.optInt("count", 0) > 0) {
@@ -590,6 +597,7 @@ public final class FirebaseCloudClient {
                     tripBlocked = true;
                 }
             }
+            sCatchupPending = (!tripBlocked && trips.length() >= tripBatchLim);
 
             long mRef = sp.getLong("max_refuel_id", 0L);
             long refCursor = fullScan ? 0L : sp.getLong("last_push_ref_ms", 0L);
@@ -769,6 +777,7 @@ public final class FirebaseCloudClient {
                     .putLong("max_dpf_id", mDpf).putLong("max_perf_id", mPerf)
                     .putLong("max_log_id", mLog)
                     .putLong("last_push_trip_ms", maxTripUms)
+                    .putLong("last_push_trip_id", maxTripUId)
                     .putLong("last_push_ref_ms", maxRefUms)
                     .putLong("last_push_exp_ms", maxExpUms)
                     .putLong("last_push_dpf_ms", maxDpfUms)

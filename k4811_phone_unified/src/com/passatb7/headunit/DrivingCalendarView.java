@@ -130,8 +130,8 @@ public final class DrivingCalendarView extends LinearLayout {
                 render();
             }
         });
-        navRow.addView(btnPrev, new LayoutParams(0, UiKit.dp(ctx, 30), 1f));
-        LayoutParams midLp = new LayoutParams(0, UiKit.dp(ctx, 30), 1f);
+        navRow.addView(btnPrev, new LayoutParams(0, UiKit.dp(ctx, 38), 1f));
+        LayoutParams midLp = new LayoutParams(0, UiKit.dp(ctx, 38), 1f);
         midLp.leftMargin = UiKit.dp(ctx, 6);
         navRow.addView(btnToday, midLp);
         navRow.addView(btnNext, midLp);

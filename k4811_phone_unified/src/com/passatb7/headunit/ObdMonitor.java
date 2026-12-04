@@ -895,7 +895,7 @@ public final class ObdMonitor {
                     float swlPct = (swlH != null && swlH.length() >= 2) ? ((hexByte(swlH, 0) * 100f) / 255f) : -1f;
                     boolean risk = swlPct >= 0f && (swlPct > 97f || (swlPct < 4f && telemetry.obdRpm > 1200));
                     telemetry.egrSwirlStatus = risk
-                            ? String.format(java.util.Locale.US, "⚠️ Swirl Limit %.0f%% (P2015 Risk)", swlPct)
+                            ? String.format(java.util.Locale.US, "Swirl Flap Alert %.0f%% (Check Intake)", swlPct)
                             : String.format(java.util.Locale.US, "EGR %.0f%%%s", egrPct, swlPct >= 0 ? String.format(java.util.Locale.US, " · Swirl %.0f%%", swlPct) : "");
                 }
             }

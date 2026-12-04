@@ -174,18 +174,18 @@ public final class NotificationBubbleController {
         tvApp.setTypeface(Typeface.DEFAULT_BOLD);
         top.addView(tvApp, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        Button bHide = smallPillBtn("Bubble", 0xFF1E293B);
+        Button bHide = smallPillBtn("Minimize", 0xFF1E293B);
         bHide.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 hideBanner();
                 showOrb();
             }
         });
-        top.addView(bHide, new LinearLayout.LayoutParams(-2, UiKit.dp(ctx, 28)));
+        top.addView(bHide, new LinearLayout.LayoutParams(-2, UiKit.dp(ctx, 36)));
 
         if (!TextUtils.isEmpty(e.pkg)) {
             Button bMute = smallPillBtn("Mute App", 0xFF3F1D2B);
-            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-2, UiKit.dp(ctx, 28));
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-2, UiKit.dp(ctx, 36));
             mlp.leftMargin = UiKit.dp(ctx, 6);
             bMute.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
@@ -342,10 +342,10 @@ public final class NotificationBubbleController {
         bClear.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { clearAll(); }
         });
-        hdr.addView(bClear, new LinearLayout.LayoutParams(-2, UiKit.dp(ctx, 32)));
+        hdr.addView(bClear, new LinearLayout.LayoutParams(-2, UiKit.dp(ctx, 40)));
 
         Button bClose = smallPillBtn("Close", 0xFF1D4ED8);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, UiKit.dp(ctx, 32));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, UiKit.dp(ctx, 40));
         clp.leftMargin = UiKit.dp(ctx, 8);
         bClose.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {

@@ -569,6 +569,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
             repairLegacyOutliersAndClock(db);
             repairDedupeV13(db);
             repairUnsyncedTripsV14(db);
+            repairSyncAndDedupeV15(db);
         } catch (Throwable ignored) {}
     }
 
@@ -589,6 +590,37 @@ public final class TripDatabase extends SQLiteOpenHelper {
                             1796242500000L))
                     .apply();
             putKv("migration_v14_trip_resync", "done");
+        } catch (Throwable ignored) {}
+    }
+
+    /** v3.5.0 one-time repair: fixes SQLite expression affinity duplicates in refuels/expenses and resets recent/unsynced trip cursors. */
+    private void repairSyncAndDedupeV15(SQLiteDatabase db) {
+        try {
+            if ("done".equals(getKv("migration_v15_affinity_repair", ""))) return;
+            try {
+                db.execSQL("DELETE FROM refuels WHERE id NOT IN ("
+                        + "SELECT MIN(id) FROM refuels GROUP BY CAST(ts/60000 AS INTEGER), CAST(ROUND(liters*100) AS INTEGER))");
+            } catch (Throwable ignored) {}
+            try {
+                db.execSQL("DELETE FROM expenses WHERE id NOT IN ("
+                        + "SELECT MIN(id) FROM expenses GROUP BY CAST(ts/60000 AS INTEGER), LOWER(TRIM(title)))");
+            } catch (Throwable ignored) {}
+            long baseTs = Math.max(System.currentTimeMillis(), 1796412000000L);
+            try {
+                db.execSQL("UPDATE trips SET cloud_doc_id='', updated_ms=? + id "
+                        + "WHERE active=0 AND COALESCE(odo_source,'') != 'Import' AND id < 20000000 "
+                        + "AND (COALESCE(updated_ms,0)=0 OR COALESCE(cloud_doc_id,'')='' OR start_ms >= 1796166000000) "
+                        + "AND (distance_km >= 0.05 OR drive_sec >= 15 OR end_odo_km > start_odo_km + 0.05)",
+                        new Object[]{baseTs});
+            } catch (Throwable ignored) {}
+            ctx.getSharedPreferences("passatb7_headunit_firebase", Context.MODE_PRIVATE).edit()
+                    .putLong("last_push_trip_ms", 0L)
+                    .putLong("last_push_trip_id", 0L)
+                    .putLong("last_push_ref_ms", 0L)
+                    .putLong("last_push_exp_ms", 0L)
+                    .putLong("last_push_dpf_ms", 0L)
+                    .apply();
+            putKv("migration_v15_affinity_repair", "done");
         } catch (Throwable ignored) {}
     }
 
@@ -1019,11 +1051,13 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 refuelCandidateL = tankL;
                 refuelStableSinceMs = now;
             } else if ((now - refuelStableSinceMs) >= 10_000L) {
-                double odo = Math.max(resolveLiveOdometer(t), runningOdoKm);
-                boolean fullTank = tankL >= (t.tankCapacityL * 0.90f);
-                double ppl = t.defaultFuelPrice > 0.2 ? t.defaultFuelPrice : 2.45;
-                addRefuelAt(now, odo, delta, ppl, delta * ppl, fullTank, "Diesel", "Auto-Detected",
-                        String.format(java.util.Locale.US, "Tank %.1fL -> %.1fL", refuelBaselineL, tankL));
+                if (!existsRow(getReadableDatabase(), "refuels", "ts > CAST(? AS INTEGER)", new String[]{String.valueOf(now - 1_800_000L)})) {
+                    double odo = Math.max(resolveLiveOdometer(t), runningOdoKm);
+                    boolean fullTank = tankL >= (t.tankCapacityL * 0.90f);
+                    double ppl = t.defaultFuelPrice > 0.2 ? t.defaultFuelPrice : 2.45;
+                    addRefuelAt(now, odo, delta, ppl, delta * ppl, fullTank, "Diesel", "Auto-Detected",
+                            String.format(java.util.Locale.US, "Tank %.1fL -> %.1fL", refuelBaselineL, tankL));
+                }
                 lastAutoRefuelMs = now;
                 refuelBaselineL = tankL;
                 refuelStableSinceMs = 0L;
@@ -2410,7 +2444,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
         long cleanTs = tsMs > 0 ? tsMs : System.currentTimeMillis();
         SQLiteDatabase db = getWritableDatabase();
         try (Cursor dup = db.rawQuery(
-                "SELECT id FROM refuels WHERE CAST(ts/60000 AS INTEGER)=? AND ROUND(liters*100)=? LIMIT 1",
+                "SELECT id FROM refuels WHERE CAST(ts/60000 AS INTEGER)=CAST(? AS INTEGER) AND CAST(ROUND(liters*100) AS INTEGER)=CAST(? AS INTEGER) LIMIT 1",
                 new String[]{String.valueOf(cleanTs / 60000L), String.valueOf(Math.round(liters * 100.0))})) {
             if (dup.moveToFirst()) return dup.getLong(0);
         } catch (Throwable ignored) {}
@@ -2542,7 +2576,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
         String cleanTitle = title == null ? "" : title.trim();
         SQLiteDatabase db = getWritableDatabase();
         try (Cursor dup = db.rawQuery(
-                "SELECT id FROM expenses WHERE CAST(ts/60000 AS INTEGER)=? AND LOWER(TRIM(title))=LOWER(TRIM(?)) LIMIT 1",
+                "SELECT id FROM expenses WHERE CAST(ts/60000 AS INTEGER)=CAST(? AS INTEGER) AND LOWER(TRIM(title))=LOWER(TRIM(?)) LIMIT 1",
                 new String[]{String.valueOf(cleanTs / 60000L), cleanTitle})) {
             if (dup.moveToFirst()) return dup.getLong(0);
         } catch (Throwable ignored) {}
@@ -3403,8 +3437,15 @@ public final class TripDatabase extends SQLiteOpenHelper {
     }
 
     public synchronized JSONArray listTripsUpdatedSinceJson(long sinceMs, int limit) {
-        return queryTripsJson("active=0 AND COALESCE(NULLIF(updated_ms,0), end_ms, start_ms) > ? AND odo_source != 'Import' AND (distance_km >= 0.05 OR drive_sec >= 15 OR end_odo_km > start_odo_km + 0.05)",
-                new String[]{String.valueOf(sinceMs), String.valueOf(limit)}, "COALESCE(NULLIF(updated_ms,0), end_ms, start_ms) ASC, id ASC");
+        return listTripsUpdatedSinceJson(sinceMs, 0L, limit);
+    }
+
+    public synchronized JSONArray listTripsUpdatedSinceJson(long sinceMs, long sinceId, int limit) {
+        return queryTripsJson("active=0 AND odo_source != 'Import' AND (distance_km >= 0.05 OR drive_sec >= 15 OR end_odo_km > start_odo_km + 0.05) "
+                        + "AND (COALESCE(cloud_doc_id,'')='' OR COALESCE(NULLIF(updated_ms,0), end_ms, start_ms) > CAST(? AS INTEGER) "
+                        + "OR (COALESCE(NULLIF(updated_ms,0), end_ms, start_ms) = CAST(? AS INTEGER) AND id > CAST(? AS INTEGER)))",
+                new String[]{String.valueOf(sinceMs), String.valueOf(sinceMs), String.valueOf(sinceId), String.valueOf(limit)},
+                "COALESCE(NULLIF(updated_ms,0), end_ms, start_ms) ASC, id ASC");
     }
 
     private JSONArray queryTripsJson(String whereClause, String[] args, String orderClause) {
@@ -3506,7 +3547,8 @@ public final class TripDatabase extends SQLiteOpenHelper {
     }
 
     public synchronized JSONArray listRefuelsUpdatedSinceJson(long sinceMs, int limit) {
-        return queryRefuelsJson("COALESCE(NULLIF(updated_ms,0), ts) > ?", new String[]{String.valueOf(sinceMs), String.valueOf(limit)}, "COALESCE(NULLIF(updated_ms,0), ts) ASC, id ASC");
+        return queryRefuelsJson("COALESCE(cloud_doc_id,'')='' OR COALESCE(NULLIF(updated_ms,0), ts) > CAST(? AS INTEGER)",
+                new String[]{String.valueOf(sinceMs), String.valueOf(limit)}, "COALESCE(NULLIF(updated_ms,0), ts) ASC, id ASC");
     }
 
     private JSONArray queryRefuelsJson(String whereClause, String[] args, String orderClause) {
@@ -3556,7 +3598,8 @@ public final class TripDatabase extends SQLiteOpenHelper {
     }
 
     public synchronized JSONArray listExpensesUpdatedSinceJson(long sinceMs, int limit) {
-        return queryExpensesJson("COALESCE(NULLIF(updated_ms,0), ts) > ?", new String[]{String.valueOf(sinceMs), String.valueOf(limit)}, "COALESCE(NULLIF(updated_ms,0), ts) ASC, id ASC");
+        return queryExpensesJson("COALESCE(cloud_doc_id,'')='' OR COALESCE(NULLIF(updated_ms,0), ts) > CAST(? AS INTEGER)",
+                new String[]{String.valueOf(sinceMs), String.valueOf(limit)}, "COALESCE(NULLIF(updated_ms,0), ts) ASC, id ASC");
     }
 
     private JSONArray queryExpensesJson(String whereClause, String[] args, String orderClause) {
@@ -3611,7 +3654,8 @@ public final class TripDatabase extends SQLiteOpenHelper {
     }
 
     public synchronized JSONArray listDpfUpdatedSinceJson(long sinceMs, int limit) {
-        return queryDpfJson("COALESCE(NULLIF(updated_ms,0), end_ts, start_ts) > ?", new String[]{String.valueOf(sinceMs), String.valueOf(limit)}, "COALESCE(NULLIF(updated_ms,0), end_ts, start_ts) ASC, id ASC");
+        return queryDpfJson("COALESCE(NULLIF(updated_ms,0), end_ts, start_ts) > CAST(? AS INTEGER)",
+                new String[]{String.valueOf(sinceMs), String.valueOf(limit)}, "COALESCE(NULLIF(updated_ms,0), end_ts, start_ts) ASC, id ASC");
     }
 
     private JSONArray queryDpfJson(String whereClause, String[] args, String orderClause) {
@@ -3769,7 +3813,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
                             if (o.has("tag")) ucv.put("tag", o.optString("tag", ""));
                             ucv.put("updated_ms", remUpd);
                             if (!TextUtils.isEmpty(tDoc)) ucv.put("cloud_doc_id", tDoc);
-                            db.update("trips", ucv, "start_ms=? AND COALESCE(updated_ms,0) < ?",
+                            db.update("trips", ucv, "start_ms=? AND COALESCE(updated_ms,0) < CAST(? AS INTEGER)",
                                     new String[]{String.valueOf(sm), String.valueOf(remUpd)});
                         }
                     } catch (Throwable ignored) {}
@@ -3803,8 +3847,12 @@ public final class TripDatabase extends SQLiteOpenHelper {
                         if (r == null) continue;
                         long ts = r.optLong("ts", 0L);
                         String docId = r.optString("_docId", "");
-                        if (!existsRow(db, "refuels", "CAST(ts/60000 AS INTEGER)=? AND ROUND(liters*100)=?",
-                                new String[]{String.valueOf(ts / 60000L), String.valueOf(Math.round(r.optDouble("liters") * 100.0))})) {
+                        String minKey = String.valueOf(ts / 60000L);
+                        String litKey = String.valueOf(Math.round(r.optDouble("liters") * 100.0));
+                        boolean hasRef = (!TextUtils.isEmpty(docId) && existsRow(db, "refuels", "cloud_doc_id=?", new String[]{docId}))
+                                || existsRow(db, "refuels", "CAST(ts/60000 AS INTEGER)=CAST(? AS INTEGER) AND CAST(ROUND(liters*100) AS INTEGER)=CAST(? AS INTEGER)",
+                                new String[]{minKey, litKey});
+                        if (!hasRef) {
                             ContentValues cv = new ContentValues();
                             cv.put("ts", ts); cv.put("odometer_km", r.optDouble("odometerKm"));
                             cv.put("liters", r.optDouble("liters")); cv.put("price_per_liter", r.optDouble("pricePerLiter", r.optDouble("pricePerL", 0.0)));
@@ -3818,8 +3866,8 @@ public final class TripDatabase extends SQLiteOpenHelper {
                         } else if (!TextUtils.isEmpty(docId)) {
                             ContentValues cv = new ContentValues();
                             cv.put("cloud_doc_id", docId);
-                            db.update("refuels", cv, "CAST(ts/60000 AS INTEGER)=? AND ROUND(liters*100)=? AND COALESCE(cloud_doc_id,'')=''",
-                                    new String[]{String.valueOf(ts / 60000L), String.valueOf(Math.round(r.optDouble("liters") * 100.0))});
+                            db.update("refuels", cv, "CAST(ts/60000 AS INTEGER)=CAST(? AS INTEGER) AND CAST(ROUND(liters*100) AS INTEGER)=CAST(? AS INTEGER) AND COALESCE(cloud_doc_id,'')=''",
+                                    new String[]{minKey, litKey});
                         }
                     } catch (Throwable ignored) {}
                 }
@@ -3831,11 +3879,15 @@ public final class TripDatabase extends SQLiteOpenHelper {
                         if (e == null) continue;
                         long ts = e.optLong("ts", 0L);
                         String docId = e.optString("_docId", "");
-                        if (!existsRow(db, "expenses", "CAST(ts/60000 AS INTEGER)=? AND LOWER(TRIM(title))=LOWER(TRIM(?))",
-                                new String[]{String.valueOf(ts / 60000L), e.optString("title", "")})) {
+                        String expMinKey = String.valueOf(ts / 60000L);
+                        String expTitle = e.optString("title", "");
+                        boolean hasExp = (!TextUtils.isEmpty(docId) && existsRow(db, "expenses", "cloud_doc_id=?", new String[]{docId}))
+                                || existsRow(db, "expenses", "CAST(ts/60000 AS INTEGER)=CAST(? AS INTEGER) AND LOWER(TRIM(title))=LOWER(TRIM(?))",
+                                new String[]{expMinKey, expTitle});
+                        if (!hasExp) {
                             ContentValues cv = new ContentValues();
                             cv.put("ts", ts); cv.put("category", e.optString("category", "Service"));
-                            cv.put("title", e.optString("title", "")); cv.put("odometer_km", e.optDouble("odometerKm"));
+                            cv.put("title", expTitle); cv.put("odometer_km", e.optDouble("odometerKm"));
                             cv.put("cost", e.optDouble("cost")); cv.put("next_due_km", e.optDouble("nextDueKm"));
                             cv.put("notes", e.optString("notes", "")); cv.put("photo_path", e.optString("photoPath", ""));
                             cv.put("updated_ms", e.optLong("updatedMs", ts));
@@ -3845,8 +3897,8 @@ public final class TripDatabase extends SQLiteOpenHelper {
                         } else if (!TextUtils.isEmpty(docId)) {
                             ContentValues cv = new ContentValues();
                             cv.put("cloud_doc_id", docId);
-                            db.update("expenses", cv, "CAST(ts/60000 AS INTEGER)=? AND LOWER(TRIM(title))=LOWER(TRIM(?)) AND COALESCE(cloud_doc_id,'')=''",
-                                    new String[]{String.valueOf(ts / 60000L), e.optString("title", "")});
+                            db.update("expenses", cv, "CAST(ts/60000 AS INTEGER)=CAST(? AS INTEGER) AND LOWER(TRIM(title))=LOWER(TRIM(?)) AND COALESCE(cloud_doc_id,'')=''",
+                                    new String[]{expMinKey, expTitle});
                         }
                     } catch (Throwable ignored) {}
                 }
@@ -3868,11 +3920,11 @@ public final class TripDatabase extends SQLiteOpenHelper {
                         if (!TextUtils.isEmpty(sDoc)) cv.put("cloud_doc_id", sDoc);
                         int u = 0;
                         if (!TextUtils.isEmpty(sDoc)) {
-                            u = db.update("service_items", cv, "cloud_doc_id=? AND COALESCE(updated_ms,0) <= ?",
+                            u = db.update("service_items", cv, "cloud_doc_id=? AND COALESCE(updated_ms,0) <= CAST(? AS INTEGER)",
                                     new String[]{sDoc, String.valueOf(remUpd > 0 ? remUpd : Long.MAX_VALUE)});
                         }
                         if (u == 0) {
-                            u = db.update("service_items", cv, "title=? AND COALESCE(updated_ms,0) <= ?",
+                            u = db.update("service_items", cv, "title=? AND COALESCE(updated_ms,0) <= CAST(? AS INTEGER)",
                                     new String[]{ttl, String.valueOf(remUpd > 0 ? remUpd : Long.MAX_VALUE)});
                         }
                         if (u == 0 && !existsRow(db, "service_items", "title=?", new String[]{ttl})) {

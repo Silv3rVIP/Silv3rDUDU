@@ -170,7 +170,7 @@ public final class CarTelemetry {
     // TDI Coach, Cranking Battery & DPF Countdown
     public volatile float lastCrankMinVolt = -1f;
     public volatile long lastCrankTs = 0L;
-    public volatile String crankHealth = "Waiting Crank";
+    public volatile String crankHealth = "Awaiting Start";
     public volatile String altStatus = "--";
     public volatile String tdiCoachStatus = "Normal";
     public volatile int tdiCoachLevel = 0; // 0=OK, 1=Warmup, 2=ColdRevWarn, 3=Cooldown
@@ -188,9 +188,9 @@ public final class CarTelemetry {
     public volatile float dpfOilAshL = -1f;
     public volatile float glowPreHeatMinV = -1f;
     public volatile long crankDurationMs = -1L;
-    public volatile String glowHealthSummary = "Waiting Cold Start";
+    public volatile String glowHealthSummary = "Awaiting Cold Start";
     public volatile float peakBoostBar = 0f;
-    public volatile String vntStatus = "Standby (Need Load)";
+    public volatile String vntStatus = "Ready (Awaiting Load)";
     public volatile boolean valetActive = false;
     public volatile double valetLat = 0.0;
     public volatile double valetLon = 0.0;
@@ -202,18 +202,18 @@ public final class CarTelemetry {
     public volatile float dsgOilTempC = -999f;
     public volatile float dsgK1Bar = -1f;
     public volatile float dsgK2Bar = -1f;
-    public volatile String dsgHealthSummary = "Standby (ATSH 7E1)";
+    public volatile String dsgHealthSummary = "Standby";
     public volatile String injDevCsv = "";
-    public volatile String injBalanceStatus = "Waiting Warm Idle";
+    public volatile String injBalanceStatus = "Awaiting Warm Idle";
     public volatile int bemSohPct = -1;
-    public volatile String bemSohSummary = "Waiting Cold Starts";
+    public volatile String bemSohSummary = "Awaiting Cold Starts";
     public volatile String hazardAlert = "";
 
     // All-10 Wave: ABS Indirect TPMS, Coast-Down Brake Drag, EGR/Swirl, Curb Cam, Driver Profiles & Border Guard
     public volatile float tpmsDiffPct = 0f;
-    public volatile String tpmsStatus = "Waiting Straight Roll";
-    public volatile String brakeDragStatus = "Standby (80->50 Coast)";
-    public volatile String egrSwirlStatus = "Standby";
+    public volatile String tpmsStatus = "Calibrating";
+    public volatile String brakeDragStatus = "Ready";
+    public volatile String egrSwirlStatus = "Ready";
     public volatile boolean curbCamEnabled = false;
     public volatile String activeDriverName = "Default";
     public volatile String activeDriverMac = "";

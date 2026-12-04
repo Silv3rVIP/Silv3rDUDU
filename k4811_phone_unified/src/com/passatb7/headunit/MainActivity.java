@@ -77,13 +77,14 @@ public class MainActivity extends Activity {
     private boolean lastAppliedNightMode = true;
 
     private TextView tvBtPill, tvStatusSub, tvDialInput, tvMatchHint, tvVoipDiag;
-    private TextView tvCockpitLive, tvCockpitDsg, tvCockpitTrip, tvCockpitDiag;
-    private TextView tvTripsText, tvLogsText;
+    private TextView tvCockpitLive, tvCockpitDsg, tvCockpitTrip, tvCockpitDiag, tvCockpitSys;
+    private TextView tvTripsText, tvLogsText, tvSettingsSummary;
     private DrivingCalendarView drivingCalendar;
     private EditText etSearch;
     private ListView listView;
     private LinearLayout voipPanel;
     private Button btnSuppressStock;
+    private Button btnCockpitHud, btnCockpitTts, btnCockpitCurb, btnCockpitValet;
     private final StringBuilder dialBuffer = new StringBuilder();
     private final SimpleDateFormat timeFmt = new SimpleDateFormat("dd.MM HH:mm", Locale.getDefault());
     private final SimpleDateFormat logFmt = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault());
@@ -187,40 +188,40 @@ public class MainActivity extends Activity {
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
         TextView title = new TextView(this);
-        title.setText("PASSAT B7  ·  UNIFIED PHONE & ASSISTANT");
+        title.setText("PASSAT B7  ·  DRIVER CONSOLE");
         title.setTextColor(UiKit.TEXT_PRIMARY);
-        title.setTextSize(15);
+        title.setTextSize(16);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         titleCol.addView(title);
 
         tvStatusSub = new TextView(this);
-        tvStatusSub.setText("Background logger & HFP service running");
+        tvStatusSub.setText("Phone, trip tracker & vehicle health ready");
         tvStatusSub.setTextColor(UiKit.TEXT_SECONDARY);
-        tvStatusSub.setTextSize(11);
+        tvStatusSub.setTextSize(12);
         titleCol.addView(tvStatusSub);
         header.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        String[] pageTitles = {"BT Phone", "Cockpit", "Trips & Fuel", "Logs"};
+        String[] pageTitles = {"Phone", "Drive", "Trips & Fuel", "Settings"};
         for (int i = 0; i < 4; i++) {
             final int pIdx = i;
             Button b = makeActionBtn(pageTitles[i], UiKit.BG_CARD, UiKit.BORDER_SUBTLE);
-            b.setTextSize(12);
+            b.setTextSize(13);
             b.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { switchPage(pIdx); }
             });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, UiKit.dp(this, 36));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, UiKit.dp(this, 44));
             lp.leftMargin = UiKit.dp(this, 6);
             header.addView(b, lp);
             topNavBtns[i] = b;
         }
 
         tvBtPill = new TextView(this);
-        tvBtPill.setText("HFP WAITING");
-        tvBtPill.setTextSize(11);
+        tvBtPill.setText("BT Waiting");
+        tvBtPill.setTextSize(12);
         tvBtPill.setTypeface(Typeface.DEFAULT_BOLD);
         tvBtPill.setTextColor(0xFFFFFFFF);
-        tvBtPill.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 6), UiKit.dp(this, 10), UiKit.dp(this, 6));
-        tvBtPill.setBackground(UiKit.roundRect(this, UiKit.ACCENT_AMBER, 10f, 0, 0));
+        tvBtPill.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 8), UiKit.dp(this, 12), UiKit.dp(this, 8));
+        tvBtPill.setBackground(UiKit.roundRect(this, UiKit.ACCENT_AMBER, 12f, 0, 0));
         LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(-2, -2);
         pillLp.leftMargin = UiKit.dp(this, 8);
         header.addView(tvBtPill, pillLp);
@@ -275,9 +276,9 @@ public class MainActivity extends Activity {
 
         LinearLayout tabRow = new LinearLayout(this);
         tabRow.setOrientation(LinearLayout.HORIZONTAL);
-        leftCard.addView(tabRow, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 40)));
+        leftCard.addView(tabRow, new LinearLayout.LayoutParams(-1, UiKit.dp(this, 44)));
 
-        String[] tabNames = {"★ Favorites", "Contacts", "Recent", "VoIP / Setup"};
+        String[] tabNames = {"Favorites", "Contacts", "Recent", "Setup"};
         for (int i = 0; i < 4; i++) {
             final int tabIdx = i;
             Button tb = new Button(this);
@@ -435,7 +436,7 @@ public class MainActivity extends Activity {
         });
         row1.addView(btnSync, new LinearLayout.LayoutParams(0, UiKit.dp(this, 42), 1f));
 
-        Button btnPerm = makeActionBtn("Permissions", 0xFF1F2B3D, UiKit.BORDER_SUBTLE);
+        Button btnPerm = makeActionBtn("System Permissions", 0xFF1F2B3D, UiKit.BORDER_SUBTLE);
         btnPerm.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (!Settings.canDrawOverlays(MainActivity.this)) {
@@ -445,14 +446,14 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, UiKit.dp(this, 42), 1f);
+        LinearLayout.LayoutParams p2 = new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f);
         p2.leftMargin = UiKit.dp(this, 8);
         row1.addView(btnPerm, p2);
         LinearLayout.LayoutParams r1Lp = new LinearLayout.LayoutParams(-1, -2);
         r1Lp.topMargin = UiKit.dp(this, 10);
         panel.addView(row1, r1Lp);
 
-        Button btnPreview = makeActionBtn("Test Caller Modal & Notification Bubble", UiKit.ACCENT_BLUE, UiKit.ACCENT_CYAN);
+        Button btnPreview = makeActionBtn("Preview Call & Message Popups", UiKit.ACCENT_BLUE, UiKit.ACCENT_CYAN);
         btnPreview.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (service != null) {
@@ -461,11 +462,11 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        LinearLayout.LayoutParams p3 = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 44));
+        LinearLayout.LayoutParams p3 = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 46));
         p3.topMargin = UiKit.dp(this, 8);
         panel.addView(btnPreview, p3);
 
-        btnSuppressStock = makeActionBtn("Suppress Stock Small Popup: ON", 0xFF1F2B3D, UiKit.BORDER_SUBTLE);
+        btnSuppressStock = makeActionBtn("Hide Factory Popup: ON", 0xFF1F2B3D, UiKit.BORDER_SUBTLE);
         btnSuppressStock.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (service != null) {
@@ -474,7 +475,7 @@ public class MainActivity extends Activity {
                 }
             }
         });
-        LinearLayout.LayoutParams p4 = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 42));
+        LinearLayout.LayoutParams p4 = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 44));
         p4.topMargin = UiKit.dp(this, 8);
         panel.addView(btnSuppressStock, p4);
         return panel;
@@ -488,162 +489,169 @@ public class MainActivity extends Activity {
         cards.setOrientation(LinearLayout.HORIZONTAL);
         page.addView(cards, new LinearLayout.LayoutParams(-1, 0, 1f));
 
+        // Left Card: Hero Driving & Engine Systems
+        ScrollView leftScroll = new ScrollView(this);
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
         left.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 14), UiKit.dp(this, 16), UiKit.dp(this, 14));
         left.setBackground(UiKit.roundRect(this, UiKit.BG_PANEL, 16f, UiKit.BORDER_SUBTLE, 1f));
+        leftScroll.addView(left, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, -1, 1f);
         lp1.rightMargin = UiKit.dp(this, 10);
-        cards.addView(left, lp1);
+        cards.addView(leftScroll, lp1);
 
         tvCockpitDsg = new TextView(this);
         tvCockpitDsg.setTextColor(UiKit.ACCENT_CYAN);
-        tvCockpitDsg.setTextSize(22);
+        tvCockpitDsg.setTextSize(21);
         tvCockpitDsg.setTypeface(Typeface.DEFAULT_BOLD);
         left.addView(tvCockpitDsg);
 
         tvCockpitLive = new TextView(this);
         tvCockpitLive.setTextColor(UiKit.TEXT_PRIMARY);
         tvCockpitLive.setTextSize(15);
+        tvCockpitLive.setLineSpacing(UiKit.dp(this, 3), 1f);
         tvCockpitLive.setPadding(0, UiKit.dp(this, 10), 0, 0);
         left.addView(tvCockpitLive);
 
+        tvCockpitSys = new TextView(this);
+        tvCockpitSys.setTextColor(UiKit.TEXT_SECONDARY);
+        tvCockpitSys.setTextSize(13);
+        tvCockpitSys.setLineSpacing(UiKit.dp(this, 3), 1f);
+        tvCockpitSys.setPadding(0, UiKit.dp(this, 10), 0, 0);
+        left.addView(tvCockpitSys);
+
+        // Right Card: Active Trip, Today & Vehicle Connectivity
+        ScrollView rightScroll = new ScrollView(this);
         LinearLayout right = new LinearLayout(this);
         right.setOrientation(LinearLayout.VERTICAL);
         right.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 14), UiKit.dp(this, 16), UiKit.dp(this, 14));
         right.setBackground(UiKit.roundRect(this, UiKit.BG_PANEL, 16f, UiKit.BORDER_SUBTLE, 1f));
-        cards.addView(right, new LinearLayout.LayoutParams(0, -1, 1f));
+        rightScroll.addView(right, new LinearLayout.LayoutParams(-1, -2));
+        cards.addView(rightScroll, new LinearLayout.LayoutParams(0, -1, 1f));
 
         tvCockpitTrip = new TextView(this);
         tvCockpitTrip.setTextColor(UiKit.TEXT_PRIMARY);
         tvCockpitTrip.setTextSize(15);
+        tvCockpitTrip.setLineSpacing(UiKit.dp(this, 3), 1f);
         right.addView(tvCockpitTrip);
 
         tvCockpitDiag = new TextView(this);
         tvCockpitDiag.setTextColor(UiKit.TEXT_SECONDARY);
         tvCockpitDiag.setTextSize(13);
+        tvCockpitDiag.setLineSpacing(UiKit.dp(this, 3), 1f);
         tvCockpitDiag.setPadding(0, UiKit.dp(this, 12), 0, 0);
         right.addView(tvCockpitDiag);
 
-        LinearLayout btnRow = new LinearLayout(this);
-        btnRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 46));
-        brLp.topMargin = UiKit.dp(this, 10);
-        page.addView(btnRow, brLp);
+        // Bottom Controls: 2 comfortable automotive rows (46dp high) instead of 11 cramped buttons
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams r1Lp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 46));
+        r1Lp.topMargin = UiKit.dp(this, 10);
+        page.addView(row1, r1Lp);
 
-        Button btnObd = makeActionBtn("Pair / Toggle OBD2", UiKit.ACCENT_BLUE, UiKit.ACCENT_CYAN);
-        btnObd.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showObdPicker(); }
-        });
-        btnRow.addView(btnObd, new LinearLayout.LayoutParams(0, -1, 1f));
-
-        Button btnFinishTrip = makeActionBtn("Finish Active Trip", 0xFF1F2B3D, UiKit.BORDER_SUBTLE);
+        Button btnFinishTrip = makeActionBtn("End Current Trip", 0xFF1F2B3D, UiKit.BORDER_SUBTLE);
         btnFinishTrip.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (service != null && service.getTripDb() != null) {
                     service.getTripDb().finishActiveTrip(HeadunitMasterService.TELEMETRY);
+                    Toast.makeText(MainActivity.this, "Trip saved", Toast.LENGTH_SHORT).show();
                     refreshCockpit();
                 }
             }
         });
+        row1.addView(btnFinishTrip, new LinearLayout.LayoutParams(0, -1, 1f));
+
         LinearLayout.LayoutParams ftLp = new LinearLayout.LayoutParams(0, -1, 1f);
         ftLp.leftMargin = UiKit.dp(this, 8);
-        btnRow.addView(btnFinishTrip, ftLp);
 
-        Button btnScanDtc = makeActionBtn("Scan DTCs", 0xFF7C2D12, 0xFFF59E0B);
+        Button btnScanDtc = makeActionBtn("Check Faults", 0xFF7C2D12, 0xFFF59E0B);
         btnScanDtc.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (service != null && service.getObdMonitor() != null) {
                     service.getObdMonitor().requestDtcScan();
-                    Toast.makeText(MainActivity.this, "OBD2 DTC scan queued", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, "Vehicle fault scan started", Toast.LENGTH_SHORT).show();
                 }
             }
         });
-        btnRow.addView(btnScanDtc, ftLp);
+        row1.addView(btnScanDtc, ftLp);
 
         Button btnMarkDpf = makeActionBtn("Log DPF Regen", 0xFF14532D, 0xFF22C55E);
         btnMarkDpf.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (service != null && service.getTripDb() != null) {
                     service.getTripDb().markManualRegen(HeadunitMasterService.TELEMETRY, "log");
-                    Toast.makeText(MainActivity.this, "Logged DPF regeneration", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, "DPF cleaning logged", Toast.LENGTH_SHORT).show();
                     refreshCockpit();
                 }
             }
         });
-        btnRow.addView(btnMarkDpf, ftLp);
+        row1.addView(btnMarkDpf, ftLp);
 
-        Button btnRelayKey = makeActionBtn("4G Relay Key", 0xFF312E81, 0xFF818CF8);
-        btnRelayKey.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showRemoteRelayDialog(); }
-        });
-        btnRow.addView(btnRelayKey, ftLp);
-
-        Button btnCloud = makeActionBtn("☁️ Cloud Login", 0xFF9A3412, 0xFFFB923C);
-        btnCloud.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showHeadunitCloudDialog(); }
-        });
-        btnRow.addView(btnCloud, ftLp);
-
-        Button btnHud = makeActionBtn("HUD", 0xFF0F766E, 0xFF2DD4BF);
-        btnHud.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                if (service != null) {
-                    boolean on = service.toggleHud();
-                    Toast.makeText(MainActivity.this, on ? "Floating HUD: ON" : "Floating HUD: OFF", Toast.LENGTH_SHORT).show();
-                    refreshCockpit();
-                }
-            }
-        });
-        btnRow.addView(btnHud, ftLp);
-
-        Button btnTts = makeActionBtn("Voice TTS", 0xFF1E293B, UiKit.BORDER_SUBTLE);
-        btnTts.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                if (service != null) {
-                    boolean on = service.toggleTts();
-                    Toast.makeText(MainActivity.this, on ? "Voice TTS: ON" : "Voice TTS: OFF", Toast.LENGTH_SHORT).show();
-                    refreshCockpit();
-                }
-            }
-        });
-        btnRow.addView(btnTts, ftLp);
-
-        Button btnBrief = makeActionBtn("🔊 Brief", 0xFF1E3A8A, 0xFF60A5FA);
-        btnBrief.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                if (service != null) {
-                    String txt = service.speakVoiceBrief();
-                    Toast.makeText(MainActivity.this, TextUtils.isEmpty(txt) ? "Voice brief muted" : txt, Toast.LENGTH_LONG).show();
-                }
-            }
-        });
-        btnRow.addView(btnBrief, ftLp);
-
-        Button btnValet = makeActionBtn("🔑 Valet", 0xFF4C1D95, 0xFFA78BFA);
-        btnValet.setOnClickListener(new View.OnClickListener() {
+        btnCockpitValet = makeActionBtn("Valet Mode: OFF", 0xFF4C1D95, 0xFFA78BFA);
+        btnCockpitValet.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (service != null && service.getTripDb() != null) {
                     boolean next = !HeadunitMasterService.TELEMETRY.valetActive;
                     service.getTripDb().setValetMode(next, HeadunitMasterService.TELEMETRY);
-                    Toast.makeText(MainActivity.this, next ? "Valet Mode ARMED" : "Valet Mode DISARMED", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, next ? "Valet alerts turned on" : "Valet alerts turned off", Toast.LENGTH_SHORT).show();
                     refreshCockpit();
                 }
             }
         });
-        btnRow.addView(btnValet, ftLp);
+        row1.addView(btnCockpitValet, ftLp);
 
-        Button btnCurb = makeActionBtn("📷 Curb", 0xFF155E75, 0xFF22D3EE);
-        btnCurb.setOnClickListener(new View.OnClickListener() {
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams r2Lp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 46));
+        r2Lp.topMargin = UiKit.dp(this, 8);
+        page.addView(row2, r2Lp);
+
+        btnCockpitHud = makeActionBtn("Floating HUD: OFF", 0xFF0F766E, 0xFF2DD4BF);
+        btnCockpitHud.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (service != null) {
+                    boolean on = service.toggleHud();
+                    Toast.makeText(MainActivity.this, on ? "Floating HUD on" : "Floating HUD off", Toast.LENGTH_SHORT).show();
+                    refreshCockpit();
+                }
+            }
+        });
+        row2.addView(btnCockpitHud, new LinearLayout.LayoutParams(0, -1, 1f));
+
+        btnCockpitTts = makeActionBtn("Voice Alerts: ON", 0xFF1E293B, UiKit.BORDER_SUBTLE);
+        btnCockpitTts.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (service != null) {
+                    boolean on = service.toggleTts();
+                    Toast.makeText(MainActivity.this, on ? "Voice alerts on" : "Voice alerts muted", Toast.LENGTH_SHORT).show();
+                    refreshCockpit();
+                }
+            }
+        });
+        row2.addView(btnCockpitTts, ftLp);
+
+        btnCockpitCurb = makeActionBtn("Curb Cam: OFF", 0xFF155E75, 0xFF22D3EE);
+        btnCockpitCurb.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (service != null) {
                     boolean on = service.toggleCurbCam();
-                    Toast.makeText(MainActivity.this, on ? "Curb Cam Auto-Overlay: ON" : "Curb Cam Auto-Overlay: OFF", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, on ? "Auto curb camera on" : "Auto curb camera off", Toast.LENGTH_SHORT).show();
                     refreshCockpit();
                 }
             }
         });
-        btnRow.addView(btnCurb, ftLp);
+        row2.addView(btnCockpitCurb, ftLp);
+
+        Button btnBrief = makeActionBtn("Speak Summary", 0xFF1E3A8A, 0xFF60A5FA);
+        btnBrief.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (service != null) {
+                    String txt = service.speakVoiceBrief();
+                    Toast.makeText(MainActivity.this, TextUtils.isEmpty(txt) ? "Voice alerts are muted" : txt, Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+        row2.addView(btnBrief, ftLp);
         return page;
     }
 
@@ -654,9 +662,9 @@ public class MainActivity extends Activity {
         et.setText(rc.getSecretKey());
         et.setSingleLine(true);
         new AlertDialog.Builder(this)
-                .setTitle("Mobile 4G Cloud Relay (E2E Encrypted)")
+                .setTitle("4G Remote Pairing Key")
                 .setMessage("Status: " + HeadunitMasterService.TELEMETRY.remoteRelayStatus
-                        + "\n\nUse the same Pairing Key in Phone Assistant -> Sync (auto-syncs when connected locally).")
+                        + "\n\nEnter this same pairing key in your Phone App -> Settings to enable remote access over mobile data.")
                 .setView(et)
                 .setPositiveButton("Save & Reconnect", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
@@ -684,11 +692,11 @@ public class MainActivity extends Activity {
         long lastWall = FirebaseCloudClient.getLastSyncWallMs(this);
         TextView info = new TextView(this);
         info.setTextColor(UiKit.TEXT_SECONDARY);
-        info.setTextSize(13);
+        info.setTextSize(14);
         info.setText((signedIn
-                ? ("Signed In: " + FirebaseCloudClient.getEmail(this) + "\nUID: " + FirebaseCloudClient.getUid(this))
-                : "Not signed in. Sign in or create your Passat B7 Cloud account below:")
-                + "\nLast Cloud Backup: " + (lastWall > 0 ? logFmt.format(new Date(lastWall)) : "Never")
+                ? ("Signed in as " + FirebaseCloudClient.getEmail(this))
+                : "Sign in or create an account to back up trips, fuel logs, and service history.")
+                + "\nLast Cloud Sync: " + (lastWall > 0 ? logFmt.format(new Date(lastWall)) : "Never")
                 + "\nStatus: " + FirebaseCloudClient.sLastCloudStatus);
         box.addView(info);
 
@@ -696,21 +704,24 @@ public class MainActivity extends Activity {
         etEmail.setHint("Email (e.g. you@gmail.com)");
         etEmail.setText(FirebaseCloudClient.getEmail(this));
         etEmail.setSingleLine(true);
-        box.addView(etEmail);
 
         final EditText etPass = new EditText(this);
         etPass.setHint("Password (min 6 chars)");
         etPass.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         etPass.setSingleLine(true);
-        box.addView(etPass);
+
+        if (!signedIn) {
+            box.addView(etEmail);
+            box.addView(etPass);
+        }
 
         if (signedIn) {
             LinearLayout actRow = new LinearLayout(this);
             actRow.setOrientation(LinearLayout.HORIZONTAL);
-            Button bUp = makeActionBtn("Backup ALL to Cloud ⬆️", UiKit.ACCENT_GREEN, 0xFF34D399);
+            Button bUp = makeActionBtn("Back Up All Data", UiKit.ACCENT_GREEN, 0xFF34D399);
             bUp.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
-                    Toast.makeText(MainActivity.this, "Backing up ALL DB tables to Firestore...", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, "Backing up trips and logs to cloud...", Toast.LENGTH_SHORT).show();
                     new Thread(new Runnable() {
                         @Override public void run() {
                             final JSONObject r = service != null ? FirebaseCloudClient.syncAllToCloudBlocking(
@@ -718,7 +729,7 @@ public class MainActivity extends Activity {
                             uiHandler.post(new Runnable() {
                                 @Override public void run() {
                                     String msg = (r != null && r.optBoolean("ok"))
-                                            ? ("Full Cloud Backup OK! (" + r.optInt("uploaded") + " docs)")
+                                            ? ("Cloud backup complete (" + r.optInt("uploaded") + " items synced)")
                                             : ("Backup error: " + (r != null ? r.optString("error") : "Service offline"));
                                     Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
                                     refreshCockpit();
@@ -728,12 +739,12 @@ public class MainActivity extends Activity {
                     }).start();
                 }
             });
-            actRow.addView(bUp, new LinearLayout.LayoutParams(0, UiKit.dp(this, 42), 1f));
+            actRow.addView(bUp, new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f));
 
-            Button bDown = makeActionBtn("Restore ALL from Cloud ⬇️", UiKit.ACCENT_BLUE, UiKit.ACCENT_CYAN);
+            Button bDown = makeActionBtn("Restore from Cloud", UiKit.ACCENT_BLUE, UiKit.ACCENT_CYAN);
             bDown.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
-                    Toast.makeText(MainActivity.this, "Downloading ALL tables from Firestore...", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, "Restoring trips and logs from cloud...", Toast.LENGTH_SHORT).show();
                     new Thread(new Runnable() {
                         @Override public void run() {
                             final JSONObject r = service != null ? FirebaseCloudClient.restoreAllFromCloudBlocking(
@@ -741,7 +752,7 @@ public class MainActivity extends Activity {
                             uiHandler.post(new Runnable() {
                                 @Override public void run() {
                                     String msg = (r != null && r.optBoolean("ok"))
-                                            ? ("Restored " + r.optInt("restored") + " records from Cloud!")
+                                            ? ("Restored " + r.optInt("restored") + " records from cloud")
                                             : ("Restore error: " + (r != null ? r.optString("error") : "Service offline"));
                                     Toast.makeText(MainActivity.this, msg, Toast.LENGTH_LONG).show();
                                     refreshUi();
@@ -751,7 +762,7 @@ public class MainActivity extends Activity {
                     }).start();
                 }
             });
-            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, UiKit.dp(this, 42), 1f);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, UiKit.dp(this, 44), 1f);
             dlp.leftMargin = UiKit.dp(this, 8);
             actRow.addView(bDown, dlp);
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
@@ -759,29 +770,32 @@ public class MainActivity extends Activity {
             box.addView(actRow, rlp);
         }
 
-        new AlertDialog.Builder(this)
-                .setTitle("Passat B7 Firebase Cloud Sync")
-                .setView(box)
-                .setPositiveButton("Sign In", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) {
-                        performHeadunitCloudAuth(etEmail.getText().toString().trim(), etPass.getText().toString(), false);
-                    }
-                })
-                .setNeutralButton("Create Account", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) {
-                        performHeadunitCloudAuth(etEmail.getText().toString().trim(), etPass.getText().toString(), true);
-                    }
-                })
-                .setNegativeButton(signedIn ? "Sign Out" : "Close", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) {
-                        if (FirebaseCloudClient.isSignedIn(MainActivity.this)) {
+        AlertDialog.Builder dlgB = new AlertDialog.Builder(this)
+                .setTitle("Cloud Backup & Sync")
+                .setView(box);
+        if (signedIn) {
+            dlgB.setPositiveButton("Close", null)
+                    .setNegativeButton("Sign Out", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
                             FirebaseCloudClient.signOut(MainActivity.this);
-                            Toast.makeText(MainActivity.this, "Signed out of Firebase", Toast.LENGTH_SHORT).show();
+                            Toast.makeText(MainActivity.this, "Signed out", Toast.LENGTH_SHORT).show();
                             refreshCockpit();
                         }
-                    }
-                })
-                .show();
+                    });
+        } else {
+            dlgB.setPositiveButton("Sign In", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            performHeadunitCloudAuth(etEmail.getText().toString().trim(), etPass.getText().toString(), false);
+                        }
+                    })
+                    .setNeutralButton("Create Account", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) {
+                            performHeadunitCloudAuth(etEmail.getText().toString().trim(), etPass.getText().toString(), true);
+                        }
+                    })
+                    .setNegativeButton("Close", null);
+        }
+        dlgB.show();
     }
 
     private void performHeadunitCloudAuth(final String email, final String pass, final boolean createNew) {
@@ -819,13 +833,14 @@ public class MainActivity extends Activity {
 
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
         TextView hdr = new TextView(this);
-        hdr.setText("Saved Offline SQLite Trips & Fuel/Service Ledger (Auto-syncs to Phone)");
-        hdr.setTextColor(UiKit.TEXT_PRIMARY); hdr.setTextSize(15); hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        hdr.setText("Trip Calendar & Fuel History");
+        hdr.setTextColor(UiKit.TEXT_PRIMARY); hdr.setTextSize(16); hdr.setTypeface(Typeface.DEFAULT_BOLD);
         top.addView(hdr, new LinearLayout.LayoutParams(0, -2, 1f));
         Button btnRef = makeActionBtn("Refresh", UiKit.ACCENT_BLUE, UiKit.ACCENT_CYAN);
         btnRef.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { refreshTrips(); } });
-        top.addView(btnRef, new LinearLayout.LayoutParams(-2, UiKit.dp(this, 36)));
+        top.addView(btnRef, new LinearLayout.LayoutParams(-2, UiKit.dp(this, 42)));
         page.addView(top);
 
         ScrollView sv = new ScrollView(this);
@@ -840,8 +855,8 @@ public class MainActivity extends Activity {
 
         tvTripsText = new TextView(this);
         tvTripsText.setTextColor(UiKit.TEXT_SECONDARY);
-        tvTripsText.setTextSize(13);
-        tvTripsText.setTypeface(Typeface.MONOSPACE);
+        tvTripsText.setTextSize(14);
+        tvTripsText.setLineSpacing(UiKit.dp(this, 3), 1f);
         body.addView(tvTripsText);
 
         sv.addView(body);
@@ -855,36 +870,87 @@ public class MainActivity extends Activity {
         page.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 12));
         page.setBackground(UiKit.roundRect(this, UiKit.BG_PANEL, 16f, UiKit.BORDER_SUBTLE, 1f));
 
-        LinearLayout top = new LinearLayout(this);
-        top.setOrientation(LinearLayout.HORIZONTAL);
+        // Top Summary Card: Connectivity & System Status
         TextView hdr = new TextView(this);
-        hdr.setText("Event & Sync Logs");
-        hdr.setTextColor(UiKit.TEXT_PRIMARY); hdr.setTextSize(15); hdr.setTypeface(Typeface.DEFAULT_BOLD);
-        top.addView(hdr, new LinearLayout.LayoutParams(0, -2, 1f));
+        hdr.setText("Vehicle Settings, Connectivity & System Activity");
+        hdr.setTextColor(UiKit.TEXT_PRIMARY); hdr.setTextSize(16); hdr.setTypeface(Typeface.DEFAULT_BOLD);
+        page.addView(hdr);
 
-        Button btnRef = makeActionBtn("Refresh", UiKit.ACCENT_BLUE, UiKit.ACCENT_CYAN);
-        btnRef.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { refreshLogs(); } });
-        top.addView(btnRef, new LinearLayout.LayoutParams(-2, UiKit.dp(this, 36)));
+        tvSettingsSummary = new TextView(this);
+        tvSettingsSummary.setTextColor(UiKit.TEXT_SECONDARY);
+        tvSettingsSummary.setTextSize(13);
+        tvSettingsSummary.setLineSpacing(UiKit.dp(this, 2), 1f);
+        tvSettingsSummary.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 10), UiKit.dp(this, 12), UiKit.dp(this, 10));
+        tvSettingsSummary.setBackground(UiKit.roundRect(this, UiKit.BG_CARD, 12f, UiKit.BORDER_SUBTLE, 1f));
+        LinearLayout.LayoutParams sumLp = new LinearLayout.LayoutParams(-1, -2);
+        sumLp.topMargin = UiKit.dp(this, 8);
+        page.addView(tvSettingsSummary, sumLp);
 
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, UiKit.dp(this, 36));
-        clp.leftMargin = UiKit.dp(this, 6);
+        // Settings Action Row (46dp high automotive touch buttons)
+        LinearLayout toolsRow = new LinearLayout(this);
+        toolsRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 46));
+        trLp.topMargin = UiKit.dp(this, 8);
+        page.addView(toolsRow, trLp);
 
-        Button btnAdb = makeActionBtn("ADB :5555", 0xFF164E63, UiKit.ACCENT_CYAN);
+        Button btnObd = makeActionBtn("OBD2 Adapter", UiKit.ACCENT_BLUE, UiKit.ACCENT_CYAN);
+        btnObd.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showObdPicker(); }
+        });
+        toolsRow.addView(btnObd, new LinearLayout.LayoutParams(0, -1, 1f));
+
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(0, -1, 1f);
+        tl.leftMargin = UiKit.dp(this, 8);
+
+        Button btnCloudLog = makeActionBtn("Cloud Backup", 0xFF9A3412, 0xFFFB923C);
+        btnCloudLog.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showHeadunitCloudDialog(); }
+        });
+        toolsRow.addView(btnCloudLog, tl);
+
+        Button btnRelayKey = makeActionBtn("4G Pairing Key", 0xFF312E81, 0xFF818CF8);
+        btnRelayKey.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showRemoteRelayDialog(); }
+        });
+        toolsRow.addView(btnRelayKey, tl);
+
+        Button btnOta = makeActionBtn("Updates & Reboot", 0xFF1F2B3D, UiKit.BORDER_SUBTLE);
+        btnOta.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showOtaRebootDialog(); }
+        });
+        toolsRow.addView(btnOta, tl);
+
+        // Activity Log Controls Row
+        LinearLayout logBar = new LinearLayout(this);
+        logBar.setOrientation(LinearLayout.HORIZONTAL);
+        logBar.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lbLp = new LinearLayout.LayoutParams(-1, UiKit.dp(this, 42));
+        lbLp.topMargin = UiKit.dp(this, 10);
+        page.addView(logBar, lbLp);
+
+        TextView logTitle = new TextView(this);
+        logTitle.setText("Activity Log");
+        logTitle.setTextColor(UiKit.TEXT_PRIMARY);
+        logTitle.setTextSize(14);
+        logTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        logBar.addView(logTitle, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        Button btnAdb = makeActionBtn("Wi-Fi Debug", 0xFF164E63, UiKit.ACCENT_CYAN);
         btnAdb.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                Toast.makeText(MainActivity.this, "Enabling Wi-Fi ADB :5555...", Toast.LENGTH_SHORT).show();
+                Toast.makeText(MainActivity.this, "Starting wireless debug...", Toast.LENGTH_SHORT).show();
                 new Thread(new Runnable() {
                     @Override public void run() {
                         final JSONObject r = GitHubUpdater.enableWifiAdb();
                         if (service != null && service.getTripDb() != null) {
-                            service.getTripDb().logEvent("INFO", "SYS", "Wi-Fi ADB :5555 toggled (ok=" + (r != null && r.optBoolean("ok")) + ")");
+                            service.getTripDb().logEvent("INFO", "SYS", "Wi-Fi debug toggled (ok=" + (r != null && r.optBoolean("ok")) + ")");
                         }
                         uiHandler.post(new Runnable() {
                             @Override public void run() {
                                 boolean ok = r != null && r.optBoolean("ok");
                                 String[] ips = AssistantHttpServer.resolveIps();
                                 Toast.makeText(MainActivity.this,
-                                        ok ? ("ADB ready: " + ips[0] + ":5555") : "ADB enable failed (needs Magisk root)",
+                                        ok ? ("Wi-Fi debug ready at " + ips[0] + ":5555") : "Could not enable Wi-Fi debug (root access needed)",
                                         Toast.LENGTH_LONG).show();
                                 refreshLogs();
                             }
@@ -893,57 +959,50 @@ public class MainActivity extends Activity {
                 }).start();
             }
         });
-        top.addView(btnAdb, clp);
+        logBar.addView(btnAdb, new LinearLayout.LayoutParams(-2, UiKit.dp(this, 40)));
 
-        Button btnOta = makeActionBtn("OTA / Reboot", 0xFF312E81, 0xFF818CF8);
-        btnOta.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showOtaRebootDialog(); }
-        });
-        top.addView(btnOta, clp);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, UiKit.dp(this, 40));
+        clp.leftMargin = UiKit.dp(this, 8);
 
-        Button btnClr = makeActionBtn("Clear", 0xFF3A1F28, UiKit.ACCENT_RED);
+        Button btnRef = makeActionBtn("Refresh", UiKit.ACCENT_BLUE, UiKit.ACCENT_CYAN);
+        btnRef.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { refreshLogs(); } });
+        logBar.addView(btnRef, clp);
+
+        Button btnClr = makeActionBtn("Clear Logs", 0xFF3A1F28, UiKit.ACCENT_RED);
         btnClr.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (service != null && service.getTripDb() != null) service.getTripDb().clearLogs();
                 refreshLogs();
             }
         });
-        top.addView(btnClr, clp);
-
-        Button btnCloudLog = makeActionBtn("☁️ Cloud", 0xFF9A3412, 0xFFFB923C);
-        btnCloudLog.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showHeadunitCloudDialog(); }
-        });
-        top.addView(btnCloudLog, clp);
-        page.addView(top);
+        logBar.addView(btnClr, clp);
 
         ScrollView sv = new ScrollView(this);
         tvLogsText = new TextView(this);
         tvLogsText.setTextColor(0xFFCBD5E1);
         tvLogsText.setTextSize(12);
         tvLogsText.setTypeface(Typeface.MONOSPACE);
-        tvLogsText.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 10));
+        tvLogsText.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 10));
         sv.addView(tvLogsText);
         page.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
         return page;
     }
 
     private void showOtaRebootDialog() {
-        final String buildInfo = "Installed: v" + GitHubUpdater.getInstalledVersionName(this)
-                + " (code " + GitHubUpdater.getInstalledVersionCode(this)
-                + " · " + com.passatb7.BuildStamp.BUILD_DATE + ")";
+        final String buildInfo = "Installed Version: v" + GitHubUpdater.getInstalledVersionName(this)
+                + " · " + com.passatb7.BuildStamp.BUILD_DATE;
         final TextView tv = new TextView(this);
         tv.setTextColor(0xFFE2E8F0);
-        tv.setTextSize(13);
+        tv.setTextSize(14);
         tv.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 12), UiKit.dp(this, 18), UiKit.dp(this, 12));
-        tv.setText(buildInfo + "\nChecking GitHub Releases...");
+        tv.setText(buildInfo + "\nChecking for software updates...");
 
         final AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("Headunit OTA & System Control")
+                .setTitle("Headunit Software Updates")
                 .setView(tv)
-                .setPositiveButton("Download & Stage OTA", new DialogInterface.OnClickListener() {
+                .setPositiveButton("Install Update", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
-                        Toast.makeText(MainActivity.this, "Downloading & staging OTA from GitHub...", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(MainActivity.this, "Downloading update...", Toast.LENGTH_SHORT).show();
                         new Thread(new Runnable() {
                             @Override public void run() {
                                 final JSONObject res = GitHubUpdater.downloadAndInstall(
@@ -952,9 +1011,9 @@ public class MainActivity extends Activity {
                                     @Override public void run() {
                                         if (res != null && res.optBoolean("ok")) {
                                             new AlertDialog.Builder(MainActivity.this)
-                                                    .setTitle("OTA Staged")
-                                                    .setMessage(res.optString("method", "Update ready.") + "\n\nReboot headunit now to activate?")
-                                                    .setPositiveButton("Reboot Now", new DialogInterface.OnClickListener() {
+                                                    .setTitle("Update Ready")
+                                                    .setMessage(res.optString("method", "Update ready to install.") + "\n\nRestart the headunit now to finish updating?")
+                                                    .setPositiveButton("Restart Now", new DialogInterface.OnClickListener() {
                                                         @Override public void onClick(DialogInterface d2, int w2) {
                                                             GitHubUpdater.rebootHeadunitDelayed();
                                                         }
@@ -963,7 +1022,7 @@ public class MainActivity extends Activity {
                                                     .show();
                                         } else {
                                             Toast.makeText(MainActivity.this,
-                                                    "OTA failed: " + (res != null ? res.optString("error") : "error"),
+                                                    "Update failed: " + (res != null ? res.optString("error") : "error"),
                                                     Toast.LENGTH_LONG).show();
                                         }
                                         refreshLogs();
@@ -973,12 +1032,12 @@ public class MainActivity extends Activity {
                         }).start();
                     }
                 })
-                .setNeutralButton("Reboot HU Now", new DialogInterface.OnClickListener() {
+                .setNeutralButton("Restart Unit", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
                         if (service != null && service.getTripDb() != null) {
-                            service.getTripDb().logEvent("WARN", "SYS", "Manual headunit reboot requested");
+                            service.getTripDb().logEvent("WARN", "SYS", "Manual headunit restart requested");
                         }
-                        Toast.makeText(MainActivity.this, "Rebooting headunit...", Toast.LENGTH_LONG).show();
+                        Toast.makeText(MainActivity.this, "Restarting headunit...", Toast.LENGTH_LONG).show();
                         GitHubUpdater.rebootHeadunitDelayed();
                     }
                 })
@@ -995,16 +1054,15 @@ public class MainActivity extends Activity {
                             boolean avail = chk.optBoolean("updateAvailable", false);
                             boolean staged = chk.optBoolean("stagedPendingReboot", false);
                             String rVer = chk.optString("remoteVersion", chk.optString("releaseTag", "--"));
-                            int rCode = chk.optInt("remoteCode", 0);
                             String statusLine = staged
-                                    ? ("v" + rVer + " ALREADY STAGED — reboot headunit to activate!")
-                                    : (avail ? ("NEW UPDATE AVAILABLE: v" + rVer + "!") : "Up to date (can still force re-stage/reboot).");
+                                    ? ("v" + rVer + " downloaded — restart headunit to apply")
+                                    : (avail ? ("New version v" + rVer + " available") : "Your software is up to date");
                             tv.setText(buildInfo
-                                    + "\nGitHub Latest: v" + rVer + " (code " + rCode + " · "
+                                    + "\nLatest Release: v" + rVer + " ("
                                     + (chk.optLong("size", 0L) / 1024L) + " KB)"
                                     + "\nStatus: " + statusLine);
                         } else {
-                            tv.setText(buildInfo + "\nGitHub Check: " + (chk != null ? chk.optString("error") : "Offline"));
+                            tv.setText(buildInfo + "\nUpdate check: " + (chk != null ? chk.optString("error") : "Offline"));
                         }
                     }
                 });
@@ -1029,7 +1087,7 @@ public class MainActivity extends Activity {
         final TextView tvScan = new TextView(this);
         tvScan.setTextColor(UiKit.ACCENT_CYAN);
         tvScan.setTextSize(12);
-        tvScan.setText("Scanning directly for OBDBLE / BLE adapters (no Classic BT PIN pairing needed)...");
+        tvScan.setText("Searching for Bluetooth OBD2 adapters nearby...");
         box.addView(tvScan);
 
         final ListView lv = new ListView(this);
@@ -1064,7 +1122,7 @@ public class MainActivity extends Activity {
                             macs.add(addr);
                             names.add(nm);
                             isBles.add(ble);
-                            labels.add((ble ? "[BLE · Phone-Safe] " : "[Paired Classic] ") + nm + " (" + addr + ")");
+                            labels.add((ble ? "[Direct BLE] " : "[Paired] ") + nm + " (" + addr + ")");
                         }
                         adapter.notifyDataSetChanged();
                     }
@@ -1108,9 +1166,9 @@ public class MainActivity extends Activity {
                         macs.add(pos, addr);
                         names.add(pos, fName);
                         isBles.add(pos, true);
-                        labels.add(pos, (looksObd ? "★ [OBDBLE Direct] " : "[BLE] ") + fName + " (" + addr + ", " + rssi + " dBm)");
+                        labels.add(pos, (looksObd ? "★ [OBD2 BLE] " : "[BLE] ") + fName + " (" + addr + ", " + rssi + " dBm)");
                         adapter.notifyDataSetChanged();
-                        tvScan.setText("Found " + macs.size() + " devices — tap OBDBLE to connect directly!");
+                        tvScan.setText("Found " + macs.size() + " devices — tap your OBD2 adapter to connect.");
                     }
                 });
             }
@@ -1132,10 +1190,10 @@ public class MainActivity extends Activity {
         }
 
         final AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("Direct BLE / OBD2 Scanner")
+                .setTitle("OBD2 Adapter Connection")
                 .setView(box)
                 .setNegativeButton("Close", null)
-                .setNeutralButton("Stop OBD2", new DialogInterface.OnClickListener() {
+                .setNeutralButton("Disconnect OBD2", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
                         if (service != null && service.getObdMonitor() != null) {
                             ObdMonitor.saveConfig(MainActivity.this, ObdMonitor.getSavedMac(MainActivity.this), "", false, false);
@@ -1187,94 +1245,95 @@ public class MainActivity extends Activity {
                 ? service.getTripDb().getSummary(t) : null;
         float dpfT = t.effectiveDpfTempC();
         String dtcStr = !TextUtils.isEmpty(t.obdDtcStored) ? t.obdDtcStored
-                : (!TextUtils.isEmpty(t.obdDtcPending) ? ("PND:" + t.obdDtcPending) : "None");
+                : (!TextUtils.isEmpty(t.obdDtcPending) ? ("Pending: " + t.obdDtcPending) : "No Faults");
+
+        String gearLabel = g > 0 ? ("Gear D" + g) : (TextUtils.isEmpty(hint) ? "Parked" : hint);
+        String instFuel = t.effectiveInstantFuelL100() > 0f ? String.format(Locale.US, "%.1f L/100", t.effectiveInstantFuelL100()) : "-- L/100";
+        String tankStr = t.calibratedTankLiters() > 0 ? String.format(Locale.US, "%.1f L", t.calibratedTankLiters()) : "-- L";
+        tvCockpitDsg.setText(String.format(Locale.US, "%.0f km/h  ·  %s  ·  %s  ·  Tank %s",
+                t.effectiveSpeedKmh(), gearLabel, instFuel, tankStr));
+
         tvCockpitLive.setText(String.format(Locale.US,
-                "Speed: %.0f km/h    |    RPM: %s    |    Flow: %.2f L/h\n"
-                + "Coolant: %s °C  |  Oil: %s °C (%s)  |  Volt: %s V (%s)\n"
-                + "TDI Coach: %s  |  Turbo: %s  |  Dyno: %.0f HP / %.0f Nm\n"
-                + "Fuel Inst: %s L/100  |  Rail: %s bar  |  MAF: %s g/s\n"
-                + "DPF: %s (Temp: %s °C · ΔP: %s kPa · %s)\n"
-                + "Dragy Best: 0-100 %s · 80-120 %s · 1/4mi %s · Brake %s  |  Tank: %s L\n"
-                + "Readiness: %s  |  Injectors: %s (%s)\n"
-                + "DSG DQ250: %s  |  Battery BEM: %s\n"
-                + "UDS Soot: %s · Ash: %s  |  Glow/Crank: %s\n"
-                + "TPMS: %s  |  Coast/Brakes: %s\n"
-                + "EGR/Swirl: %s  |  Driver: %s  |  CurbCam: %s\n"
-                + "VNT Curve: %s  |  Valet: %s  |  Tires: %s (%.0f km)%s%s\n"
-                + "DTC (%s): %s  |  CAN: %s\n"
-                + "Odo (%s): %s km   |   OBD2: %s",
-                t.effectiveSpeedKmh(),
+                "RPM: %s   ·   Fuel Flow: %.2f L/h   ·   Coach: %s\n"
+                + "Coolant: %s °C   ·   Oil: %s °C (%s)   ·   Battery: %s V (%s)\n"
+                + "Output: %.0f HP / %.0f Nm   ·   Turbo: %s   ·   Rail: %s bar\n"
+                + "DPF Filter: %s   ·   Exhaust Temp: %s °C   ·   Soot: %s · Ash: %s\n"
+                + "Best Performance: 0-100 %s · 80-120 %s · Brake %s\n"
+                + "Odometer: %s km   ·   OBD2: %s   ·   Faults: %s",
                 t.effectiveRpm() >= 0 ? String.valueOf(t.effectiveRpm()) : "--",
                 t.computeInstantLitersPerHour(),
+                t.tdiCoachStatus,
                 t.effectiveCoolantC() > -100f ? String.format(Locale.US, "%.0f", t.effectiveCoolantC()) : "--",
                 t.obdOilTempC > -100f ? String.format(Locale.US, "%.0f", t.obdOilTempC) : "--",
                 t.oilWarmupState,
                 t.effectiveVoltage() > 0f ? String.format(Locale.US, "%.1f", t.effectiveVoltage()) : "--",
                 t.altStatus,
-                t.tdiCoachStatus,
-                t.turboHealth,
-                t.estHp, t.estNm,
-                t.effectiveInstantFuelL100() > 0f ? String.format(Locale.US, "%.1f", t.effectiveInstantFuelL100()) : "--",
+                t.estHp, t.estNm, t.turboHealth,
                 t.obdRailBar > 0f ? String.format(Locale.US, "%.0f", t.obdRailBar) : "--",
-                t.obdMafGs > 0f ? String.format(Locale.US, "%.1f", t.obdMafGs) : "--",
-                t.dpfRegenActive ? "REGEN ACTIVE!" : ("Idle (" + t.dpfRegenCount + " logged)"),
+                t.dpfRegenActive ? "Cleaning Active" : ("Normal (" + t.dpfRegenCount + " logged)"),
                 dpfT > -40f ? String.format(Locale.US, "%.0f", dpfT) : "--",
-                t.obdDpfDiffPressKpa > -900f ? String.format(Locale.US, "%.1f", t.obdDpfDiffPressKpa) : "--",
-                t.dpfPassiveHint.isEmpty() ? (t.dpfAdvisorHint.isEmpty() ? t.dpfThermalZone() : t.dpfAdvisorHint) : t.dpfPassiveHint,
-                t.best0100Sec > 0 ? String.format(Locale.US, "%.2fs", t.best0100Sec) : "--",
-                t.best80120Sec > 0 ? String.format(Locale.US, "%.2fs", t.best80120Sec) : "--",
-                t.bestQtrSec > 0 ? String.format(Locale.US, "%.2fs", t.bestQtrSec) : "--",
-                t.bestBrakeDistM > 0 ? String.format(Locale.US, "%.1fm", t.bestBrakeDistM) : "--",
-                t.calibratedTankLiters() > 0 ? String.format(Locale.US, "%.1f", t.calibratedTankLiters()) : "--",
-                t.obdReadinessSummary,
-                t.injectorStatus,
-                !TextUtils.isEmpty(t.injDevCsv) ? t.injDevCsv : t.injBalanceStatus,
-                t.dsgHealthSummary,
-                t.bemSohSummary,
                 t.dpfSootMassG >= 0f ? String.format(Locale.US, "%.1fg", t.dpfSootMassG) : "--",
                 t.dpfOilAshL >= 0f ? String.format(Locale.US, "%.3fL", t.dpfOilAshL) : "--",
-                t.glowHealthSummary,
-                t.tpmsStatus,
-                t.brakeDragStatus,
-                t.egrSwirlStatus,
-                t.activeDriverName,
-                t.curbCamEnabled ? "ON" : "OFF",
-                t.vntStatus,
-                t.valetActive ? ("ARMED (" + t.valetAlerts + " alerts)") : "Off",
-                t.activeTireSet, t.activeTireKm,
-                !TextUtils.isEmpty(t.hazardAlert) ? ("\n" + t.hazardAlert) : "",
-                !TextUtils.isEmpty(t.borderVignetteAlert) ? ("\n" + t.borderVignetteAlert) : "",
-                t.obdMilOn ? "MIL ON" : "OK",
-                dtcStr,
-                t.buildCanWarningsSummary(),
-                s != null ? s.odoSource : "Est",
+                t.best0100Sec > 0 ? String.format(Locale.US, "%.2fs", t.best0100Sec) : "--",
+                t.best80120Sec > 0 ? String.format(Locale.US, "%.2fs", t.best80120Sec) : "--",
+                t.bestBrakeDistM > 0 ? String.format(Locale.US, "%.1fm", t.bestBrakeDistM) : "--",
                 (s != null && s.bestOdoKm > 0) ? String.format(Locale.US, "%.0f", s.bestOdoKm)
                         : (t.canTotalMileageKm > 0 ? String.valueOf(t.canTotalMileageKm) : "--"),
-                t.obdStatus));
+                t.obdStatus,
+                dtcStr));
+
+        if (tvCockpitSys != null) {
+            String alerts = "";
+            if (!TextUtils.isEmpty(t.hazardAlert)) alerts += "\n" + t.hazardAlert;
+            if (!TextUtils.isEmpty(t.borderVignetteAlert)) alerts += "\n" + t.borderVignetteAlert;
+            tvCockpitSys.setText(String.format(Locale.US,
+                    "Systems & Health\n"
+                    + "Transmission: %s   ·   Injectors: %s\n"
+                    + "Battery Monitor: %s   ·   Glow/Crank: %s\n"
+                    + "Intake & Swirl: %s   ·   Tires (%s): %.0f km\n"
+                    + "Driver: %s   ·   TPMS: %s   ·   CAN Warnings: %s%s",
+                    t.dsgHealthSummary, t.injectorStatus,
+                    t.bemSohSummary, t.glowHealthSummary,
+                    t.egrSwirlStatus, t.activeTireSet, t.activeTireKm,
+                    t.activeDriverName, t.tpmsStatus, t.buildCanWarningsSummary(), alerts));
+        }
 
         if (s != null) {
             tvCockpitTrip.setText(String.format(Locale.US,
-                    "Current Trip (#%d %s) · Score %d/100\n"
-                    + "Odo: %.0f -> %.0f km  (Trip: %.2f km)\n"
-                    + "Drive: %dm (%.2f L)  |  Idle: %dm (%.2f L)  |  Total: %.2f L\n"
-                    + "Today: %.1f km · %.2f L (%dm drv / %dm idle)\n"
-                    + "All-Time: %.0f km · %.1f L (%d trips · %.1f L idle)",
-                    s.tripId, s.active ? "ACTIVE" : "IDLE", s.drivingScore,
-                    s.startOdoKm, s.endOdoKm, s.distanceKm,
+                    "Trip #%d (%s)   ·   Eco Score %d/100\n"
+                    + "Trip Distance: %.2f km   (Odo %.0f -> %.0f km)\n"
+                    + "Drive: %d min (%.2f L)   ·   Idle: %d min (%.2f L)   ·   Used: %.2f L\n"
+                    + "Today: %.1f km · %.2f L   (%d min drive / %d min idle)\n"
+                    + "Lifetime Total: %.0f km · %.1f L (%d trips)",
+                    s.tripId, s.active ? "Recording" : "Standby", s.drivingScore,
+                    s.distanceKm, s.startOdoKm, s.endOdoKm,
                     s.driveSec / 60L, s.driveFuelLiters, s.idleSec / 60L, s.idleFuelLiters, s.fuelUsedLiters,
                     s.todayKm, s.todayFuelLiters, s.todayDriveSec / 60L, s.todayIdleSec / 60L,
-                    s.totalKm, s.totalFuelLiters, s.totalTrips, s.totalIdleFuelLiters));
+                    s.totalKm, s.totalFuelLiters, s.totalTrips));
         }
-        String[] ips = AssistantHttpServer.resolveIps();
+
         String fbInfo = FirebaseCloudClient.isSignedIn(this)
                 ? (FirebaseCloudClient.getEmail(this) + " (" + FirebaseCloudClient.sLastCloudStatus + ")")
-                : "Not signed in (tap '☁️ Cloud Login' below)";
+                : "Not signed in (open Settings -> Cloud Backup)";
+        String relayConfigured = !TextUtils.isEmpty(t.remoteKey) ? "Paired" : "Not Set";
         tvCockpitDiag.setText(
-                "GPS: " + HeadunitMasterService.sLastGpsStatus + "\n"
-                + "Firebase Cloud: " + fbInfo + "\n"
-                + "4G Cloud Relay: " + t.remoteRelayStatus + " (Key: " + t.remoteKey + ")\n"
-                + "HTTP API: http://" + ips[0] + ":48112  "
-                + (TextUtils.isEmpty(ips[1]) ? "" : "| Tailscale: " + ips[1]));
+                "GPS Signal: " + HeadunitMasterService.sLastGpsStatus + "\n"
+                + "Cloud Backup: " + fbInfo + "\n"
+                + "4G Remote Access: " + t.remoteRelayStatus + " (" + relayConfigured + ")\n"
+                + "Emission Readiness: " + t.obdReadinessSummary);
+
+        if (btnCockpitValet != null) {
+            btnCockpitValet.setText(t.valetActive ? ("Valet Mode: ON (" + t.valetAlerts + ")") : "Valet Mode: OFF");
+        }
+        if (btnCockpitHud != null) {
+            btnCockpitHud.setText(t.hudEnabled ? "Floating HUD: ON" : "Floating HUD: OFF");
+        }
+        if (btnCockpitTts != null) {
+            btnCockpitTts.setText(t.ttsEnabled ? "Voice Alerts: ON" : "Voice Alerts: OFF");
+        }
+        if (btnCockpitCurb != null) {
+            btnCockpitCurb.setText(t.curbCamEnabled ? "Curb Cam: ON" : "Curb Cam: OFF");
+        }
     }
 
     private void refreshTrips() {
@@ -1372,6 +1431,22 @@ public class MainActivity extends Activity {
     }
 
     private void refreshLogs() {
+        if (tvSettingsSummary != null) {
+            CarTelemetry t = HeadunitMasterService.TELEMETRY;
+            String[] ips = AssistantHttpServer.resolveIps();
+            String fb = FirebaseCloudClient.isSignedIn(this)
+                    ? ("Signed in (" + FirebaseCloudClient.getEmail(this) + " · " + FirebaseCloudClient.sLastCloudStatus + ")")
+                    : "Not signed in";
+            String obdMac = ObdMonitor.getSavedMac(this);
+            String obdStr = TextUtils.isEmpty(obdMac) ? "Not paired" : (t.obdStatus + " (" + obdMac + ")");
+            tvSettingsSummary.setText(
+                    "Software Version: v" + GitHubUpdater.getInstalledVersionName(this)
+                    + "  ·  Cloud Backup: " + fb + "\n"
+                    + "OBD2 Adapter: " + obdStr
+                    + "  ·  4G Relay: " + t.remoteRelayStatus + (!TextUtils.isEmpty(t.remoteKey) ? " (Paired)" : " (Not Set)") + "\n"
+                    + "GPS: " + HeadunitMasterService.sLastGpsStatus
+                    + "  ·  Headunit Network: " + ips[0] + (TextUtils.isEmpty(ips[1]) ? "" : " / " + ips[1]));
+        }
         if (service == null || service.getTripDb() == null) return;
         JSONArray arr = service.getTripDb().listEventLogsJson(250, 0L);
         StringBuilder sb = new StringBuilder();
@@ -1438,15 +1513,13 @@ public class MainActivity extends Activity {
         if (service != null) {
             boolean connOk = service.isHfpConnected();
             String dev = service.getDeviceName();
-            tvBtPill.setText(connOk ? (TextUtils.isEmpty(dev) ? "HFP CONNECTED" : dev) : "HFP WAITING");
-            tvBtPill.setBackground(UiKit.roundRect(this, connOk ? UiKit.ACCENT_GREEN : UiKit.ACCENT_AMBER, 10f, 0, 0));
+            tvBtPill.setText(connOk ? (TextUtils.isEmpty(dev) ? "Phone Connected" : dev) : "BT Waiting");
+            tvBtPill.setBackground(UiKit.roundRect(this, connOk ? UiKit.ACCENT_GREEN : UiKit.ACCENT_AMBER, 12f, 0, 0));
             tvStatusSub.setText(service.getStore().getContacts().size() + " contacts · "
-                    + service.getStore().getFavorites().size() + " fav · Offline Logger & Bubbles ACTIVE (:48112)");
-            btnSuppressStock.setText("Suppress Stock Small Popup: " + (service.getStore().isSuppressStockPopup() ? "ON" : "OFF"));
-            tvVoipDiag.setText("Factory BT Phone replaced (com.nwd.android.phone).\n"
-                    + "Unified persistent service handles HFP Dialer, VoIP Modal, Notification Bubbles,\n"
-                    + "BT SPP RPC Tunnel, GPS Trips, CANbus/OBD2 & HTTP :48112.\n\n"
-                    + "Listener: " + service.getLastVoipDebug());
+                    + service.getStore().getFavorites().size() + " favorites · Vehicle tracking active");
+            btnSuppressStock.setText("Hide Factory Popup: " + (service.getStore().isSuppressStockPopup() ? "ON" : "OFF"));
+            tvVoipDiag.setText("Phone calls, caller popups, and notification banners are active.\n"
+                    + "Notification access: " + service.getLastVoipDebug());
         }
         etSearch.setVisibility(currentPhoneTab == TAB_CONTACTS ? View.VISIBLE : View.GONE);
         listView.setVisibility(currentPhoneTab == TAB_VOIP ? View.GONE : View.VISIBLE);

@@ -676,7 +676,7 @@ public final class DrivingCalendarView extends LinearLayout {
         dayDetailsContainer.removeAllViews();
         if (selectedDayKey == null) {
             TextView hint = new TextView(getContext());
-            hint.setText("Tap a day to plot routes (1A/1B) on map & filter KPIs · Showing whole period.");
+            hint.setText("Tap any date to filter stats and inspect routes on the map.");
             hint.setTextColor(0xFF94A3B8);
             hint.setTextSize(11);
             dayDetailsContainer.addView(hint);

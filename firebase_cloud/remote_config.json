@@ -2,7 +2,7 @@
   "conditions": [],
   "parameters": {
     "latest_release_tag": {
-      "defaultValue": { "value": "v3.4.3" },
+      "defaultValue": { "value": "v3.5.0" },
       "description": "GitHub release tag used for OTA updates"
     },
     "fuel_price_bam_default": {
