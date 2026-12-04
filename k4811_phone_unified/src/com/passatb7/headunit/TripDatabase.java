@@ -456,12 +456,15 @@ public final class TripDatabase extends SQLiteOpenHelper {
 
     private void finalizeOrphanTrips() {
         try {
-            ContentValues cv = new ContentValues();
-            cv.put("active", 0);
-            getWritableDatabase().update("trips", cv, "active=1", null);
-            ContentValues dcv = new ContentValues();
-            dcv.put("status", "INTERRUPTED");
-            getWritableDatabase().update("dpf_regens", dcv, "status='ACTIVE'", null);
+            long now = System.currentTimeMillis();
+            SQLiteDatabase db = getWritableDatabase();
+            db.execSQL("UPDATE trips SET active=0, "
+                    + "updated_ms=CASE WHEN ? > COALESCE(updated_ms,0) THEN ? "
+                    + "ELSE MAX(COALESCE(updated_ms,0), COALESCE(NULLIF(end_ms,0), NULLIF(start_ms,0), 1)) END "
+                    + "WHERE active=1", new Object[]{now, now});
+            db.execSQL("UPDATE dpf_regens SET status='INTERRUPTED', "
+                    + "updated_ms=MAX(COALESCE(updated_ms,0), COALESCE(NULLIF(end_ts,0), NULLIF(start_ts,0), ?)) "
+                    + "WHERE status='ACTIVE'", new Object[]{now});
         } catch (Throwable ignored) {}
     }
 
@@ -565,6 +568,27 @@ public final class TripDatabase extends SQLiteOpenHelper {
             repairLegacyGpsJumps(db);
             repairLegacyOutliersAndClock(db);
             repairDedupeV13(db);
+            repairUnsyncedTripsV14(db);
+        } catch (Throwable ignored) {}
+    }
+
+    /** v3.4.2 one-time repair: ensures trips finalized as orphans (updated_ms=0) or blocked by v3.4.0 rules/cursor upload cleanly. */
+    private void repairUnsyncedTripsV14(SQLiteDatabase db) {
+        try {
+            if ("done".equals(getKv("migration_v14_trip_resync", ""))) return;
+            long now = System.currentTimeMillis();
+            long bumpTs = Math.max(now, 1796370000000L);
+            db.execSQL("UPDATE trips SET updated_ms=? "
+                    + "WHERE active=0 AND COALESCE(odo_source,'') != 'Import' AND id < 20000000 "
+                    + "AND (COALESCE(updated_ms,0)=0 OR (COALESCE(cloud_doc_id,'')='' AND start_ms >= 1796242500000)) "
+                    + "AND (distance_km >= 0.05 OR drive_sec >= 15 OR end_odo_km > start_odo_km + 0.05)",
+                    new Object[]{bumpTs});
+            ctx.getSharedPreferences("passatb7_headunit_firebase", Context.MODE_PRIVATE).edit()
+                    .putLong("last_push_trip_ms", Math.min(
+                            ctx.getSharedPreferences("passatb7_headunit_firebase", Context.MODE_PRIVATE).getLong("last_push_trip_ms", 0L),
+                            1796242500000L))
+                    .apply();
+            putKv("migration_v14_trip_resync", "done");
         } catch (Throwable ignored) {}
     }
 
@@ -1434,6 +1458,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
         cv.put("end_odo_km", activeEndOdoKm);
         cv.put("odo_source", activeOdoSource);
         cv.put("active", stillActive ? 1 : 0);
+        if (!stillActive) cv.put("updated_ms", now);
         getWritableDatabase().update("trips", cv, "id=?", new String[]{String.valueOf(activeTripId)});
     }
 
@@ -3378,8 +3403,8 @@ public final class TripDatabase extends SQLiteOpenHelper {
     }
 
     public synchronized JSONArray listTripsUpdatedSinceJson(long sinceMs, int limit) {
-        return queryTripsJson("active=0 AND COALESCE(updated_ms, end_ms, start_ms) > ? AND odo_source != 'Import' AND (distance_km >= 0.05 OR drive_sec >= 15 OR end_odo_km > start_odo_km + 0.05)",
-                new String[]{String.valueOf(sinceMs), String.valueOf(limit)}, "COALESCE(updated_ms, end_ms, start_ms) ASC, id ASC");
+        return queryTripsJson("active=0 AND COALESCE(NULLIF(updated_ms,0), end_ms, start_ms) > ? AND odo_source != 'Import' AND (distance_km >= 0.05 OR drive_sec >= 15 OR end_odo_km > start_odo_km + 0.05)",
+                new String[]{String.valueOf(sinceMs), String.valueOf(limit)}, "COALESCE(NULLIF(updated_ms,0), end_ms, start_ms) ASC, id ASC");
     }
 
     private JSONArray queryTripsJson(String whereClause, String[] args, String orderClause) {
@@ -3389,35 +3414,43 @@ public final class TripDatabase extends SQLiteOpenHelper {
                         + "max_rpm,max_coolant,min_volt,max_volt,avg_fuel,drive_fuel_l,idle_fuel_l,fuel_l,"
                         + "driving_score,hard_brakes,hard_accels,max_boost_kpa,tag,elev_gain,start_lat,start_lon,end_lat,end_lon,"
                         + "start_odo_km,end_odo_km,odo_source,active,COALESCE(peak_hp,0),COALESCE(peak_nm,0),COALESCE(cold_boosts,0),"
-                        + "COALESCE(updated_ms,end_ms,start_ms),COALESCE(cloud_doc_id,'') "
+                        + "COALESCE(NULLIF(updated_ms,0),end_ms,start_ms),COALESCE(cloud_doc_id,'') "
                         + "FROM trips WHERE " + whereClause + " ORDER BY " + orderClause + " LIMIT ?",
                 args)) {
             while (c.moveToNext()) {
                 JSONObject o = new JSONObject();
-                o.put("id", c.getLong(0)); o.put("startMs", c.getLong(1)); o.put("endMs", c.getLong(2));
+                o.put("id", c.getLong(0)); o.put("startMs", Math.max(0L, c.getLong(1))); o.put("endMs", Math.max(0L, c.getLong(2)));
                 o.put("distanceKm", Math.max(0.0, c.getDouble(3)));
-                o.put("maxSpeed", Math.max(0f, c.getFloat(4))); o.put("avgSpeed", Math.max(0f, c.getFloat(5)));
+                o.put("maxSpeed", Math.max(0f, Math.min(500f, c.getFloat(4))));
+                o.put("avgSpeed", Math.max(0f, Math.min(500f, c.getFloat(5))));
                 o.put("durationSec", Math.max(0L, c.getLong(6))); o.put("driveSec", Math.max(0L, c.getLong(7)));
                 o.put("idleSec", Math.max(0L, c.getLong(8)));
-                o.put("maxRpm", c.getInt(9)); o.put("maxCoolant", c.getFloat(10));
-                o.put("minVolt", c.getFloat(11)); o.put("maxVolt", c.getFloat(12));
-                o.put("avgFuel", Math.max(0f, c.getFloat(13)));
+                o.put("maxRpm", Math.max(0, Math.min(20000, c.getInt(9))));
+                float maxCool = c.getFloat(10);
+                if (maxCool >= -100f && maxCool <= 300f) o.put("maxCoolant", maxCool);
+                o.put("minVolt", Math.max(0f, Math.min(100f, c.getFloat(11))));
+                o.put("maxVolt", Math.max(0f, Math.min(100f, c.getFloat(12))));
+                o.put("avgFuel", Math.max(0f, Math.min(999f, c.getFloat(13))));
                 o.put("driveFuelL", Math.max(0.0, c.getDouble(14)));
                 o.put("idleFuelL", Math.max(0.0, c.getDouble(15)));
                 o.put("fuelLiters", Math.max(0.0, c.getDouble(16)));
-                o.put("drivingScore", c.getInt(17) > 0 ? c.getInt(17) : 100);
-                o.put("hardBrakes", c.getInt(18)); o.put("hardAccels", c.getInt(19));
-                o.put("maxBoostKpa", c.getFloat(20));
-                o.put("tag", c.getString(21) == null ? "" : c.getString(21));
-                o.put("elevGainM", c.getDouble(22));
-                o.put("startLat", c.getDouble(23)); o.put("startLon", c.getDouble(24));
-                o.put("endLat", c.getDouble(25)); o.put("endLon", c.getDouble(26));
-                o.put("startOdoKm", c.getDouble(27)); o.put("endOdoKm", c.getDouble(28));
-                o.put("odoSource", c.getString(29) == null ? "Est" : c.getString(29));
+                o.put("drivingScore", c.getInt(17) > 0 ? Math.min(100, c.getInt(17)) : 100);
+                o.put("hardBrakes", Math.max(0, c.getInt(18))); o.put("hardAccels", Math.max(0, c.getInt(19)));
+                o.put("maxBoostKpa", Math.max(-100f, Math.min(1000f, c.getFloat(20))));
+                String tagStr = c.getString(21) == null ? "" : c.getString(21);
+                o.put("tag", tagStr.length() > 64 ? tagStr.substring(0, 64) : tagStr);
+                o.put("elevGainM", Math.max(-10000.0, Math.min(1000000.0, c.getDouble(22))));
+                double sLat = c.getDouble(23), sLon = c.getDouble(24), eLat = c.getDouble(25), eLon = c.getDouble(26);
+                if (Math.abs(sLat) <= 90.0 && Math.abs(sLon) <= 180.0) { o.put("startLat", sLat); o.put("startLon", sLon); }
+                if (Math.abs(eLat) <= 90.0 && Math.abs(eLon) <= 180.0) { o.put("endLat", eLat); o.put("endLon", eLon); }
+                o.put("startOdoKm", Math.max(0.0, c.getDouble(27))); o.put("endOdoKm", Math.max(0.0, c.getDouble(28)));
+                String odoSrc = c.getString(29) == null ? "Est" : c.getString(29);
+                o.put("odoSource", odoSrc.length() > 32 ? odoSrc.substring(0, 32) : odoSrc);
                 o.put("active", false);
-                o.put("peakHp", c.getFloat(31)); o.put("peakNm", c.getFloat(32));
-                o.put("coldBoosts", c.getInt(33));
-                o.put("updatedMs", c.getLong(34));
+                o.put("peakHp", Math.max(0f, Math.min(9999f, c.getFloat(31))));
+                o.put("peakNm", Math.max(0f, Math.min(9999f, c.getFloat(32))));
+                o.put("coldBoosts", Math.max(0, c.getInt(33)));
+                o.put("updatedMs", Math.max(0L, c.getLong(34)));
                 String cd = c.getString(35);
                 if (!TextUtils.isEmpty(cd)) o.put("_docId", cd);
                 arr.put(o);
@@ -3473,7 +3506,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
     }
 
     public synchronized JSONArray listRefuelsUpdatedSinceJson(long sinceMs, int limit) {
-        return queryRefuelsJson("COALESCE(updated_ms, ts) > ?", new String[]{String.valueOf(sinceMs), String.valueOf(limit)}, "COALESCE(updated_ms, ts) ASC, id ASC");
+        return queryRefuelsJson("COALESCE(NULLIF(updated_ms,0), ts) > ?", new String[]{String.valueOf(sinceMs), String.valueOf(limit)}, "COALESCE(NULLIF(updated_ms,0), ts) ASC, id ASC");
     }
 
     private JSONArray queryRefuelsJson(String whereClause, String[] args, String orderClause) {
@@ -3493,7 +3526,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
             }
         } catch (Throwable ignored) {}
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT id,ts,odometer_km,liters,price_per_liter,total_cost,full_tank,fuel_type,station,notes,COALESCE(cloud_doc_id,''),COALESCE(updated_ms,ts) FROM refuels WHERE " + whereClause + " ORDER BY " + orderClause + " LIMIT ?",
+                "SELECT id,ts,odometer_km,liters,price_per_liter,total_cost,full_tank,fuel_type,station,notes,COALESCE(cloud_doc_id,''),COALESCE(NULLIF(updated_ms,0),ts) FROM refuels WHERE " + whereClause + " ORDER BY " + orderClause + " LIMIT ?",
                 args)) {
             while (c.moveToNext()) {
                 JSONObject r = new JSONObject();
@@ -3523,13 +3556,13 @@ public final class TripDatabase extends SQLiteOpenHelper {
     }
 
     public synchronized JSONArray listExpensesUpdatedSinceJson(long sinceMs, int limit) {
-        return queryExpensesJson("COALESCE(updated_ms, ts) > ?", new String[]{String.valueOf(sinceMs), String.valueOf(limit)}, "COALESCE(updated_ms, ts) ASC, id ASC");
+        return queryExpensesJson("COALESCE(NULLIF(updated_ms,0), ts) > ?", new String[]{String.valueOf(sinceMs), String.valueOf(limit)}, "COALESCE(NULLIF(updated_ms,0), ts) ASC, id ASC");
     }
 
     private JSONArray queryExpensesJson(String whereClause, String[] args, String orderClause) {
         JSONArray arr = new JSONArray();
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT id,ts,category,title,odometer_km,cost,next_due_km,notes,photo_path,COALESCE(cloud_doc_id,''),COALESCE(updated_ms,ts) FROM expenses WHERE " + whereClause + " ORDER BY " + orderClause + " LIMIT ?",
+                "SELECT id,ts,category,title,odometer_km,cost,next_due_km,notes,photo_path,COALESCE(cloud_doc_id,''),COALESCE(NULLIF(updated_ms,0),ts) FROM expenses WHERE " + whereClause + " ORDER BY " + orderClause + " LIMIT ?",
                 args)) {
             while (c.moveToNext()) {
                 JSONObject e = new JSONObject();
@@ -3578,13 +3611,13 @@ public final class TripDatabase extends SQLiteOpenHelper {
     }
 
     public synchronized JSONArray listDpfUpdatedSinceJson(long sinceMs, int limit) {
-        return queryDpfJson("COALESCE(updated_ms, end_ts, start_ts) > ?", new String[]{String.valueOf(sinceMs), String.valueOf(limit)}, "COALESCE(updated_ms, end_ts, start_ts) ASC, id ASC");
+        return queryDpfJson("COALESCE(NULLIF(updated_ms,0), end_ts, start_ts) > ?", new String[]{String.valueOf(sinceMs), String.valueOf(limit)}, "COALESCE(NULLIF(updated_ms,0), end_ts, start_ts) ASC, id ASC");
     }
 
     private JSONArray queryDpfJson(String whereClause, String[] args, String orderClause) {
         JSONArray arr = new JSONArray();
         try (Cursor c = getReadableDatabase().rawQuery(
-                "SELECT id,start_ts,end_ts,start_odo_km,end_odo_km,distance_km,duration_sec,peak_temp_c,status,trigger_reason,COALESCE(updated_ms,end_ts,start_ts) FROM dpf_regens WHERE " + whereClause + " ORDER BY " + orderClause + " LIMIT ?",
+                "SELECT id,start_ts,end_ts,start_odo_km,end_odo_km,distance_km,duration_sec,peak_temp_c,status,trigger_reason,COALESCE(NULLIF(updated_ms,0),end_ts,start_ts) FROM dpf_regens WHERE " + whereClause + " ORDER BY " + orderClause + " LIMIT ?",
                 args)) {
             while (c.moveToNext()) {
                 JSONObject o = new JSONObject();
@@ -3977,14 +4010,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
             persistRunningOdo();
             persistTireTotalsNow();
             if (activeTripId >= 0) {
-                flushActiveRow(t, false);
-                if (t != null && (t.lat != 0.0 || t.lon != 0.0)) {
-                    t.parkedValid = true;
-                    t.parkedLat = t.lat;
-                    t.parkedLon = t.lon;
-                    t.parkedTimeMs = System.currentTimeMillis();
-                    persistParked(t.lat, t.lon, t.parkedTimeMs);
-                }
+                finishActiveTrip(t);
             }
             logEvent("INFO", "SYS", "MCU ACC OFF / Sleep flush complete");
         } catch (Throwable ignored) {}

@@ -229,7 +229,7 @@ service cloud.firestore {
     }
 
     // ========================================================================
-    // Helper Functions
+    // Helper Functions (Flat 1-hop CEL helpers to stay well under 1,000 AST ops)
     // ========================================================================
     function isAuthenticated() {
       return request.auth != null;
@@ -249,36 +249,20 @@ service cloud.firestore {
         (url.matches('^https://.*') || url.matches('^http://.*'));
     }
 
-    function isValidEpochMs(val) {
-      return val is int && val >= 0 && val <= 9999999999999;
+    function okEpoch(v) {
+      return v is int && v >= 0 && v <= 9999999999999;
     }
 
-    function isValidOptionalEpochMs(data, field) {
-      return !(field in data) || data[field] == null || isValidEpochMs(data[field]);
+    function okNum(v, lo, hi) {
+      return v is number && v >= lo && v <= hi;
     }
 
-    function isValidNumberRange(val, minVal, maxVal) {
-      return val is number && val >= minVal && val <= maxVal;
+    function okStr(v, lo, hi) {
+      return v is string && v.size() >= lo && v.size() <= hi;
     }
 
-    function isValidOptionalNumber(data, field, minVal, maxVal) {
-      return !(field in data) ||
-        data[field] == null ||
-        isValidNumberRange(data[field], minVal, maxVal);
-    }
-
-    function isValidStringRange(val, minLen, maxLen) {
-      return val is string && val.size() >= minLen && val.size() <= maxLen;
-    }
-
-    function isValidOptionalString(data, field, minLen, maxLen) {
-      return !(field in data) ||
-        data[field] == null ||
-        isValidStringRange(data[field], minLen, maxLen);
-    }
-
-    function isValidOptionalBool(data, field) {
-      return !(field in data) || data[field] == null || data[field] is bool;
+    function okStrMax(v, hi) {
+      return v is string && v.size() <= hi;
     }
 
     // ========================================================================
@@ -288,20 +272,20 @@ service cloud.firestore {
       return data is map &&
         data.keys().size() <= 20 &&
         !data.keys().hasAny(['role', 'roles', 'isAdmin', 'admin', 'permissions']) &&
-        (!('uid' in data) || data.uid == null || data.uid == request.auth.uid) &&
-        isValidOptionalString(data, 'email', 0, 254) &&
-        isValidOptionalString(data, 'displayName', 0, 120) &&
-        isValidOptionalString(data, 'name', 0, 120) &&
-        isValidOptionalString(data, 'deviceName', 0, 120) &&
-        isValidOptionalString(data, 'deviceModel', 0, 120) &&
-        isValidOptionalString(data, 'appVersion', 0, 64) &&
-        isValidOptionalString(data, 'theme', 0, 64) &&
-        isValidOptionalString(data, 'units', 0, 32) &&
-        isValidOptionalString(data, 'language', 0, 32) &&
-        isValidOptionalString(data, 'currency', 0, 16) &&
-        isValidOptionalNumber(data, 'fuelPrice', 0, 10000) &&
-        isValidOptionalEpochMs(data, 'createdMs') &&
-        isValidOptionalEpochMs(data, 'updatedMs');
+        (!('uid' in data) || data.uid == request.auth.uid) &&
+        okStrMax(data.get('email', ''), 254) &&
+        okStrMax(data.get('displayName', ''), 120) &&
+        okStrMax(data.get('name', ''), 120) &&
+        okStrMax(data.get('deviceName', ''), 120) &&
+        okStrMax(data.get('deviceModel', ''), 120) &&
+        okStrMax(data.get('appVersion', ''), 64) &&
+        okStrMax(data.get('theme', ''), 64) &&
+        okStrMax(data.get('units', ''), 32) &&
+        okStrMax(data.get('language', ''), 32) &&
+        okStrMax(data.get('currency', ''), 16) &&
+        okNum(data.get('fuelPrice', 0), 0, 10000) &&
+        okEpoch(data.get('createdMs', 0)) &&
+        okEpoch(data.get('updatedMs', 0));
     }
 
     function isValidTelemetryDoc(data) {
@@ -309,329 +293,319 @@ service cloud.firestore {
         data.keys().size() >= 1 &&
         data.keys().size() <= 75 &&
         hasRequiredFields(data, ['updatedMs']) &&
-        isValidEpochMs(data.updatedMs) &&
-        isValidOptionalNumber(data, 'lat', -90, 90) &&
-        isValidOptionalNumber(data, 'latitude', -90, 90) &&
-        isValidOptionalNumber(data, 'lon', -180, 180) &&
-        isValidOptionalNumber(data, 'lng', -180, 180) &&
-        isValidOptionalNumber(data, 'longitude', -180, 180) &&
-        isValidOptionalNumber(data, 'speed', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'speedKmh', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'maxSpeed', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'rpm', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'coolant', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'coolantC', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'coolantTemp', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'oilTemp', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'volt', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'voltage', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'batteryVolt', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'batteryV', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'dpfSoot', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'dpfAsh', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'dpfLoad', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'dpfTemp', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'dpfSootMassG', 0, 500) &&
-        isValidOptionalNumber(data, 'dpfSootMeasuredG', 0, 500) &&
-        isValidOptionalNumber(data, 'dpfOilAshL', 0, 10) &&
-        isValidOptionalNumber(data, 'dsgOilTempC', -100, 300) &&
-        isValidOptionalNumber(data, 'dsgK1Bar', -5, 100) &&
-        isValidOptionalNumber(data, 'dsgK2Bar', -5, 100) &&
-        isValidOptionalNumber(data, 'bemSohPct', 0, 100) &&
-        isValidOptionalNumber(data, 'tpmsDiffPct', 0, 100) &&
-        isValidOptionalNumber(data, 'glowPreHeatMinV', 0, 30) &&
-        isValidOptionalNumber(data, 'crankDurationMs', 0, 60000) &&
-        isValidOptionalNumber(data, 'valetAlerts', 0, 100000) &&
-        isValidOptionalNumber(data, 'fuelLevel', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'fuelLiters', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'tankCapacityL', 1, 200) &&
-        isValidOptionalNumber(data, 'tankLitersRemaining', 0, 200) &&
-        isValidOptionalNumber(data, 'obdFuelLevelPct', 0, 100) &&
-        isValidOptionalNumber(data, 'odometerKm', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'totalDistanceKm', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'totalFuelLiters', -1000, 100000000) &&
-        isValidOptionalBool(data, 'dpfRegen') &&
-        isValidOptionalBool(data, 'engineRunning') &&
-        isValidOptionalBool(data, 'ignition') &&
-        isValidOptionalBool(data, 'online') &&
-        isValidOptionalBool(data, 'connected') &&
-        isValidOptionalBool(data, 'valetActive') &&
-        isValidOptionalBool(data, 'curbCamEnabled') &&
-        isValidOptionalString(data, 'device', 0, 256) &&
-        isValidOptionalString(data, 'source', 0, 256) &&
-        isValidOptionalString(data, 'status', 0, 256) &&
-        isValidOptionalString(data, 'gear', 0, 64) &&
-        isValidOptionalString(data, 'glowHealthSummary', 0, 200) &&
-        isValidOptionalString(data, 'vntStatus', 0, 200) &&
-        isValidOptionalString(data, 'dsgHealthSummary', 0, 200) &&
-        isValidOptionalString(data, 'injDevCsv', 0, 200) &&
-        isValidOptionalString(data, 'injBalanceStatus', 0, 200) &&
-        isValidOptionalString(data, 'bemSohSummary', 0, 200) &&
-        isValidOptionalString(data, 'hazardAlert', 0, 200) &&
-        isValidOptionalString(data, 'tpmsStatus', 0, 200) &&
-        isValidOptionalString(data, 'brakeDragStatus', 0, 200) &&
-        isValidOptionalString(data, 'egrSwirlStatus', 0, 200) &&
-        isValidOptionalString(data, 'activeDriverName', 0, 120) &&
-        isValidOptionalString(data, 'currentCountry', 0, 16) &&
-        isValidOptionalString(data, 'borderVignetteAlert', 0, 200) &&
-        isValidOptionalString(data, 'error', 0, 512);
+        okEpoch(data.updatedMs) &&
+        okNum(data.get('lat', 0), -90, 90) &&
+        okNum(data.get('lon', 0), -180, 180) &&
+        okNum(data.get('parkedLat', 0), -90, 90) &&
+        okNum(data.get('parkedLon', 0), -180, 180) &&
+        data.get('speed', 0) is number &&
+        data.get('rpm', 0) is number &&
+        data.get('coolantC', 0) is number &&
+        data.get('obdOilTempC', 0) is number &&
+        data.get('volt', 0) is number &&
+        data.get('bestOdoKm', 0) is number &&
+        data.get('doorMask', 0) is number &&
+        data.get('canHandbrake', 0) is number &&
+        data.get('bearing', 0) is number &&
+        data.get('dpfTempC', 0) is number &&
+        data.get('boostBar', 0) is number &&
+        data.get('fuelRateLh', 0) is number &&
+        okNum(data.get('dpfSootMassG', 0), 0, 500) &&
+        okNum(data.get('dpfSootMeasuredG', 0), -50, 500) &&
+        okNum(data.get('dpfOilAshL', 0), 0, 10) &&
+        okNum(data.get('tankCapacityL', 70), 1, 200) &&
+        okNum(data.get('tankLitersRemaining', 0), 0, 200) &&
+        okNum(data.get('obdFuelLevelPct', 0), 0, 100) &&
+        okNum(data.get('glowPreHeatMinV', 0), 0, 30) &&
+        okNum(data.get('crankDurationMs', 0), 0, 60000) &&
+        okNum(data.get('valetAlerts', 0), 0, 100000) &&
+        okNum(data.get('dsgOilTempC', 0), -100, 300) &&
+        okNum(data.get('dsgK1Bar', 0), -5, 100) &&
+        okNum(data.get('dsgK2Bar', 0), -5, 100) &&
+        okNum(data.get('bemSohPct', 0), 0, 100) &&
+        okNum(data.get('tpmsDiffPct', 0), 0, 100) &&
+        data.get('tripKm', 0) is number &&
+        data.get('totalDistanceKm', 0) is number &&
+        data.get('totalDriveSec', 0) is number &&
+        data.get('totalIdleSec', 0) is number &&
+        data.get('totalFuelLiters', 0) is number &&
+        data.get('totalTrips', 0) is number &&
+        data.get('parkedValid', false) is bool &&
+        data.get('dpfRegenActive', false) is bool &&
+        data.get('valetActive', false) is bool &&
+        data.get('curbCamEnabled', false) is bool &&
+        okStrMax(data.get('shiftHint', ''), 64) &&
+        okStrMax(data.get('glowHealthSummary', ''), 200) &&
+        okStrMax(data.get('vntStatus', ''), 200) &&
+        okStrMax(data.get('dsgHealthSummary', ''), 200) &&
+        okStrMax(data.get('injDevCsv', ''), 200) &&
+        okStrMax(data.get('injBalanceStatus', ''), 200) &&
+        okStrMax(data.get('bemSohSummary', ''), 200) &&
+        okStrMax(data.get('hazardAlert', ''), 200) &&
+        okStrMax(data.get('tpmsStatus', ''), 200) &&
+        okStrMax(data.get('brakeDragStatus', ''), 200) &&
+        okStrMax(data.get('egrSwirlStatus', ''), 200) &&
+        okStrMax(data.get('activeDriverName', ''), 120) &&
+        okStrMax(data.get('currentCountry', ''), 16) &&
+        okStrMax(data.get('borderVignetteAlert', ''), 200) &&
+        okStrMax(data.get('error', ''), 512);
     }
 
     function isValidProfileDoc(data) {
       return data is map &&
         data.keys().size() <= 60 &&
-        isValidOptionalString(data, 'makeModel', 0, 120) &&
-        (!('year' in data) || data.year == null ||
+        okStrMax(data.get('makeModel', ''), 120) &&
+        (!('year' in data) ||
           (data.year is int && data.year >= 1900 && data.year <= 2100) ||
-          (data.year is string && data.year.size() <= 16)) &&
-        isValidOptionalString(data, 'plate', 0, 32) &&
-        isValidOptionalString(data, 'vin', 0, 32) &&
-        isValidOptionalString(data, 'engineCode', 0, 32) &&
-        (!('purchaseDate' in data) || data.purchaseDate == null ||
-          (data.purchaseDate is string && data.purchaseDate.size() <= 64) ||
-          isValidEpochMs(data.purchaseDate) ||
+          okStrMax(data.year, 16)) &&
+        okStrMax(data.get('plate', ''), 32) &&
+        okStrMax(data.get('vin', ''), 32) &&
+        okStrMax(data.get('engineCode', ''), 32) &&
+        (!('purchaseDate' in data) ||
+          okStrMax(data.purchaseDate, 64) ||
+          okEpoch(data.purchaseDate) ||
           data.purchaseDate is timestamp) &&
-        isValidOptionalNumber(data, 'purchasePrice', 0, 100000000) &&
-        isValidOptionalNumber(data, 'purchaseOdoKm', 0, 10000000) &&
-        isValidOptionalString(data, 'purchasePlace', 0, 200) &&
-        isValidOptionalString(data, 'notes', 0, 5000) &&
-        isValidOptionalString(data, 'activeSet', 0, 32) &&
-        isValidOptionalNumber(data, 'summerKm', 0, 10000000) &&
-        isValidOptionalNumber(data, 'winterKm', 0, 10000000) &&
-        isValidOptionalNumber(data, 'summerTreadMm', 0, 100) &&
-        isValidOptionalNumber(data, 'winterTreadMm', 0, 100) &&
-        isValidOptionalEpochMs(data, 'lastSwapMs') &&
-        isValidOptionalNumber(data, 'swapOdoKm', 0, 10000000) &&
-        (isValidOptionalString(data, 'regExpiry', 0, 64) || isValidOptionalEpochMs(data, 'regExpiry')) &&
-        (isValidOptionalString(data, 'greenCardExpiry', 0, 64) || isValidOptionalEpochMs(data, 'greenCardExpiry')) &&
-        (isValidOptionalString(data, 'vignetteExpiry', 0, 64) || isValidOptionalEpochMs(data, 'vignetteExpiry')) &&
-        isValidOptionalString(data, 'vignetteCountry', 0, 64) &&
-        isValidOptionalString(data, 'serviceBookNotes', 0, 10000) &&
-        isValidOptionalEpochMs(data, 'updatedMs');
+        okNum(data.get('purchasePrice', 0), 0, 100000000) &&
+        okNum(data.get('purchaseOdoKm', 0), 0, 10000000) &&
+        okStrMax(data.get('purchasePlace', ''), 200) &&
+        okStrMax(data.get('notes', ''), 5000) &&
+        okStrMax(data.get('activeSet', ''), 32) &&
+        okNum(data.get('summerKm', 0), 0, 10000000) &&
+        okNum(data.get('winterKm', 0), 0, 10000000) &&
+        okNum(data.get('summerTreadMm', 0), 0, 100) &&
+        okNum(data.get('winterTreadMm', 0), 0, 100) &&
+        okEpoch(data.get('lastSwapMs', 0)) &&
+        okNum(data.get('swapOdoKm', 0), 0, 10000000) &&
+        (!('regExpiry' in data) || okStrMax(data.regExpiry, 64) || okEpoch(data.regExpiry)) &&
+        (!('greenCardExpiry' in data) || okStrMax(data.greenCardExpiry, 64) || okEpoch(data.greenCardExpiry)) &&
+        (!('vignetteExpiry' in data) || okStrMax(data.vignetteExpiry, 64) || okEpoch(data.vignetteExpiry)) &&
+        okStrMax(data.get('vignetteCountry', ''), 64) &&
+        okStrMax(data.get('serviceBookNotes', ''), 10000) &&
+        okEpoch(data.get('updatedMs', 0));
     }
 
     function isValidTripDoc(data) {
       return data is map &&
         data.keys().size() <= 60 &&
         hasRequiredFields(data, ['startMs', 'distanceKm', 'fuelLiters', 'maxSpeed']) &&
-        isValidEpochMs(data.startMs) &&
-        isValidNumberRange(data.distanceKm, 0, 1000000) &&
-        isValidNumberRange(data.fuelLiters, 0, 100000) &&
-        isValidNumberRange(data.maxSpeed, 0, 500) &&
-        (!('ownerUid' in data) || data.ownerUid == null || (data.ownerUid is string && data.ownerUid == request.auth.uid)) &&
-        isValidOptionalNumber(data, 'id', 0, 1000000000000) &&
-        isValidOptionalEpochMs(data, 'createdMs') &&
-        isValidOptionalEpochMs(data, 'endMs') &&
-        isValidOptionalEpochMs(data, 'updatedMs') &&
-        isValidOptionalNumber(data, 'durationMs', 0, 315360000000) &&
-        isValidOptionalNumber(data, 'durationSec', 0, 315360000) &&
-        isValidOptionalNumber(data, 'driveSec', 0, 315360000) &&
-        isValidOptionalNumber(data, 'idleSec', 0, 315360000) &&
-        isValidOptionalNumber(data, 'avgSpeed', 0, 500) &&
-        isValidOptionalNumber(data, 'avgSpeedKmh', 0, 500) &&
-        isValidOptionalNumber(data, 'avgFuel', 0, 1000) &&
-        isValidOptionalNumber(data, 'avgFuelL100', 0, 1000) &&
-        isValidOptionalNumber(data, 'driveFuelL', 0, 100000) &&
-        isValidOptionalNumber(data, 'idleFuelL', 0, 100000) &&
-        isValidOptionalNumber(data, 'maxRpm', -100, 20000) &&
-        isValidOptionalNumber(data, 'maxCoolant', -100, 300) &&
-        isValidOptionalNumber(data, 'minVolt', -10, 100) &&
-        isValidOptionalNumber(data, 'maxVolt', -10, 100) &&
-        isValidOptionalNumber(data, 'drivingScore', 0, 100) &&
-        isValidOptionalNumber(data, 'hardBrakes', 0, 1000000) &&
-        isValidOptionalNumber(data, 'hardAccels', 0, 1000000) &&
-        isValidOptionalNumber(data, 'maxBoostKpa', -100, 1000) &&
-        isValidOptionalNumber(data, 'elevGainM', -10000, 1000000) &&
-        isValidOptionalNumber(data, 'startLat', -90, 90) &&
-        isValidOptionalNumber(data, 'startLon', -180, 180) &&
-        isValidOptionalNumber(data, 'endLat', -90, 90) &&
-        isValidOptionalNumber(data, 'endLon', -180, 180) &&
-        isValidOptionalNumber(data, 'startOdoKm', -1, 10000000) &&
-        isValidOptionalNumber(data, 'endOdoKm', -1, 10000000) &&
-        isValidOptionalNumber(data, 'peakHp', -1, 10000) &&
-        isValidOptionalNumber(data, 'peakNm', -1, 10000) &&
-        isValidOptionalNumber(data, 'coldBoosts', 0, 1000000) &&
-        isValidOptionalBool(data, 'active') &&
-        isValidOptionalString(data, 'title', 0, 200) &&
-        isValidOptionalString(data, 'notes', 0, 2000) &&
-        isValidOptionalString(data, 'startPlace', 0, 200) &&
-        isValidOptionalString(data, 'endPlace', 0, 200) &&
-        isValidOptionalString(data, 'device', 0, 200) &&
-        isValidOptionalString(data, 'tag', 0, 64) &&
-        isValidOptionalString(data, 'odoSource', 0, 32);
+        okEpoch(data.startMs) &&
+        okNum(data.distanceKm, 0, 1000000) &&
+        okNum(data.fuelLiters, 0, 100000) &&
+        okNum(data.maxSpeed, 0, 500) &&
+        (!('ownerUid' in data) || data.ownerUid == request.auth.uid) &&
+        okEpoch(data.get('createdMs', 0)) &&
+        okEpoch(data.get('endMs', 0)) &&
+        okEpoch(data.get('updatedMs', 0)) &&
+        okNum(data.get('durationMs', 0), 0, 315360000000) &&
+        okNum(data.get('durationSec', 0), 0, 315360000) &&
+        okNum(data.get('driveSec', 0), 0, 315360000) &&
+        okNum(data.get('idleSec', 0), 0, 315360000) &&
+        okNum(data.get('avgSpeed', 0), 0, 500) &&
+        okNum(data.get('avgSpeedKmh', 0), 0, 500) &&
+        okNum(data.get('avgFuel', 0), 0, 1000) &&
+        okNum(data.get('avgFuelL100', 0), 0, 1000) &&
+        okNum(data.get('driveFuelL', 0), 0, 100000) &&
+        okNum(data.get('idleFuelL', 0), 0, 100000) &&
+        okNum(data.get('maxCoolant', 0), -1000, 300) &&
+        okNum(data.get('drivingScore', 0), 0, 100) &&
+        okNum(data.get('startLat', 0), -90, 90) &&
+        okNum(data.get('startLon', 0), -180, 180) &&
+        okNum(data.get('endLat', 0), -90, 90) &&
+        okNum(data.get('endLon', 0), -180, 180) &&
+        data.get('id', 0) is number &&
+        data.get('maxRpm', 0) is number &&
+        data.get('minVolt', 0) is number &&
+        data.get('maxVolt', 0) is number &&
+        data.get('hardBrakes', 0) is number &&
+        data.get('hardAccels', 0) is number &&
+        data.get('maxBoostKpa', 0) is number &&
+        data.get('elevGainM', 0) is number &&
+        data.get('startOdoKm', 0) is number &&
+        data.get('endOdoKm', 0) is number &&
+        data.get('peakHp', 0) is number &&
+        data.get('peakNm', 0) is number &&
+        data.get('coldBoosts', 0) is number &&
+        data.get('active', false) is bool &&
+        okStrMax(data.get('title', ''), 200) &&
+        okStrMax(data.get('notes', ''), 2000) &&
+        okStrMax(data.get('startPlace', ''), 200) &&
+        okStrMax(data.get('endPlace', ''), 200) &&
+        okStrMax(data.get('device', ''), 200) &&
+        okStrMax(data.get('tag', ''), 64) &&
+        okStrMax(data.get('odoSource', ''), 32);
     }
 
     function isValidRefuelDoc(data) {
       return data is map &&
         data.keys().size() <= 60 &&
         hasRequiredFields(data, ['ts', 'odometerKm', 'liters', 'totalCost']) &&
-        isValidEpochMs(data.ts) &&
-        isValidNumberRange(data.odometerKm, 0, 10000000) &&
-        isValidNumberRange(data.liters, 0, 10000) &&
-        isValidNumberRange(data.totalCost, 0, 1000000) &&
-        isValidOptionalNumber(data, 'id', 0, 1000000000000) &&
-        isValidOptionalNumber(data, 'pricePerL', 0, 10000) &&
-        isValidOptionalNumber(data, 'pricePerLiter', 0, 10000) &&
-        isValidOptionalNumber(data, 'calcL100', 0, 500) &&
-        isValidOptionalBool(data, 'fullTank') &&
-        isValidOptionalString(data, 'station', 0, 200) &&
-        isValidOptionalString(data, 'fuelType', 0, 64) &&
-        isValidOptionalString(data, 'notes', 0, 2000) &&
-        isValidOptionalEpochMs(data, 'updatedMs');
+        okEpoch(data.ts) &&
+        okNum(data.odometerKm, 0, 10000000) &&
+        okNum(data.liters, 0, 10000) &&
+        okNum(data.totalCost, 0, 1000000) &&
+        okNum(data.get('id', 0), 0, 1000000000000) &&
+        okNum(data.get('pricePerL', 0), 0, 10000) &&
+        okNum(data.get('pricePerLiter', 0), 0, 10000) &&
+        okNum(data.get('calcL100', 0), 0, 500) &&
+        data.get('fullTank', false) is bool &&
+        okStrMax(data.get('station', ''), 200) &&
+        okStrMax(data.get('fuelType', ''), 64) &&
+        okStrMax(data.get('notes', ''), 2000) &&
+        okEpoch(data.get('updatedMs', 0));
     }
 
     function isValidExpenseDoc(data) {
       return data is map &&
         data.keys().size() <= 60 &&
         hasRequiredFields(data, ['ts', 'category', 'title', 'cost', 'odometerKm']) &&
-        isValidEpochMs(data.ts) &&
-        data.category is string && data.category.size() >= 1 && data.category.size() <= 64 &&
-        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
-        isValidNumberRange(data.cost, 0, 100000000) &&
-        isValidNumberRange(data.odometerKm, 0, 10000000) &&
-        isValidOptionalNumber(data, 'id', 0, 1000000000000) &&
-        isValidOptionalNumber(data, 'nextDueKm', 0, 10000000) &&
-        isValidOptionalString(data, 'photoPath', 0, 500) &&
-        isValidOptionalString(data, 'notes', 0, 2000) &&
-        isValidOptionalString(data, 'place', 0, 200) &&
-        isValidOptionalString(data, 'vendor', 0, 200) &&
-        isValidOptionalEpochMs(data, 'updatedMs');
+        okEpoch(data.ts) &&
+        okStr(data.category, 1, 64) &&
+        okStr(data.title, 1, 200) &&
+        okNum(data.cost, 0, 100000000) &&
+        okNum(data.odometerKm, 0, 10000000) &&
+        okNum(data.get('id', 0), 0, 1000000000000) &&
+        okNum(data.get('nextDueKm', 0), 0, 10000000) &&
+        okStrMax(data.get('photoPath', ''), 500) &&
+        okStrMax(data.get('notes', ''), 2000) &&
+        okStrMax(data.get('place', ''), 200) &&
+        okStrMax(data.get('vendor', ''), 200) &&
+        okEpoch(data.get('updatedMs', 0));
     }
 
     function isValidMediaIndexDoc(data) {
       return data is map &&
         data.keys().size() <= 60 &&
         hasRequiredFields(data, ['name', 'slot', 'downloadUrl', 'size', 'updatedMs']) &&
-        data.name is string && data.name.size() >= 1 && data.name.size() <= 256 &&
-        data.slot is string && data.slot.size() >= 1 && data.slot.size() <= 64 &&
+        okStr(data.name, 1, 256) &&
+        okStr(data.slot, 1, 64) &&
         isValidUrl(data.downloadUrl) &&
         data.size is int && data.size >= 0 && data.size <= 25 * 1024 * 1024 &&
-        isValidEpochMs(data.updatedMs) &&
-        isValidOptionalString(data, 'contentType', 0, 128) &&
-        isValidOptionalString(data, 'mimeType', 0, 128) &&
-        isValidOptionalString(data, 'storagePath', 0, 512) &&
-        isValidOptionalString(data, 'folder', 0, 128) &&
-        isValidOptionalString(data, 'notes', 0, 1000);
+        okEpoch(data.updatedMs) &&
+        okStrMax(data.get('contentType', ''), 128) &&
+        okStrMax(data.get('mimeType', ''), 128) &&
+        okStrMax(data.get('storagePath', ''), 512) &&
+        okStrMax(data.get('folder', ''), 128) &&
+        okStrMax(data.get('notes', ''), 1000);
     }
 
     function isValidCrashLogDoc(data) {
       return data is map &&
         data.keys().size() <= 60 &&
         hasRequiredFields(data, ['ts', 'device', 'message', 'stackTrace']) &&
-        isValidEpochMs(data.ts) &&
-        data.device is string && data.device.size() <= 200 &&
-        data.message is string && data.message.size() <= 4000 &&
-        data.stackTrace is string && data.stackTrace.size() <= 65536 &&
-        isValidOptionalString(data, 'appVersion', 0, 64) &&
-        isValidOptionalString(data, 'osVersion', 0, 64) &&
-        isValidOptionalString(data, 'tag', 0, 128) &&
-        isValidOptionalString(data, 'level', 0, 32);
+        okEpoch(data.ts) &&
+        okStrMax(data.device, 200) &&
+        okStrMax(data.message, 4000) &&
+        okStrMax(data.stackTrace, 65536) &&
+        okStrMax(data.get('appVersion', ''), 64) &&
+        okStrMax(data.get('osVersion', ''), 64) &&
+        okStrMax(data.get('tag', ''), 128) &&
+        okStrMax(data.get('level', ''), 32);
     }
 
     function isValidCommandDoc(data) {
       return data is map &&
         data.keys().size() <= 60 &&
         hasRequiredFields(data, ['action', 'status', 'createdMs']) &&
-        data.action is string && data.action.size() >= 1 && data.action.size() <= 100 &&
-        data.status is string && data.status.size() >= 1 && data.status.size() <= 50 &&
-        isValidEpochMs(data.createdMs) &&
-        isValidOptionalEpochMs(data, 'updatedMs') &&
-        isValidOptionalEpochMs(data, 'executedMs') &&
-        isValidOptionalString(data, 'result', 0, 2000) &&
-        isValidOptionalString(data, 'error', 0, 2000) &&
-        isValidOptionalString(data, 'source', 0, 128) &&
-        isValidOptionalString(data, 'targetDevice', 0, 128) &&
-        isValidOptionalNumber(data, 'lat', -90, 90) &&
-        isValidOptionalNumber(data, 'lon', -180, 180) &&
-        isValidOptionalString(data, 'label', 0, 256) &&
-        isValidOptionalString(data, 'params', 0, 2000);
+        okStr(data.action, 1, 100) &&
+        okStr(data.status, 1, 50) &&
+        okEpoch(data.createdMs) &&
+        okEpoch(data.get('updatedMs', 0)) &&
+        okEpoch(data.get('executedMs', 0)) &&
+        okStrMax(data.get('result', ''), 2000) &&
+        okStrMax(data.get('error', ''), 2000) &&
+        okStrMax(data.get('source', ''), 128) &&
+        okStrMax(data.get('targetDevice', ''), 128) &&
+        okNum(data.get('lat', 0), -90, 90) &&
+        okNum(data.get('lon', 0), -180, 180) &&
+        okStrMax(data.get('label', ''), 256) &&
+        okStrMax(data.get('params', ''), 2000);
     }
 
     function isValidSettingsDoc(data) {
       return data is map &&
         data.keys().size() <= 40 &&
         hasRequiredFields(data, ['updatedMs']) &&
-        isValidEpochMs(data.updatedMs) &&
-        isValidOptionalString(data, 'currencyCode', 0, 16) &&
-        isValidOptionalString(data, 'currencySymbol', 0, 16) &&
-        isValidOptionalNumber(data, 'fuelPrice', 0, 10000) &&
-        isValidOptionalNumber(data, 'tankCapacityL', 1, 200) &&
-        isValidOptionalNumber(data, 'tankCalOffsetPct', -50, 50) &&
-        isValidOptionalNumber(data, 'fuelCalFactor', 0.1, 5.0) &&
-        isValidOptionalBool(data, 'galaEnabled') &&
-        isValidOptionalNumber(data, 'speedLimitWarnKmh', 0, 400) &&
-        isValidOptionalNumber(data, 'engineDisplacementL', 0.1, 15.0) &&
-        isValidOptionalBool(data, 'isDiesel') &&
-        isValidOptionalString(data, 'obdMac', 0, 40) &&
-        isValidOptionalBool(data, 'ttsEnabled') &&
-        isValidOptionalBool(data, 'hudEnabled') &&
-        isValidOptionalNumber(data, 'runningOdoKm', 0, 10000000) &&
-        isValidOptionalString(data, 'theme', 0, 64) &&
-        isValidOptionalString(data, 'units', 0, 32) &&
-        isValidOptionalString(data, 'language', 0, 32) &&
-        isValidOptionalString(data, 'currency', 0, 16) &&
-        isValidOptionalString(data, 'device', 0, 200) &&
-        isValidOptionalString(data, 'deviceName', 0, 120) &&
-        isValidOptionalString(data, 'appVersion', 0, 64) &&
-        isValidOptionalEpochMs(data, 'createdMs');
+        okEpoch(data.updatedMs) &&
+        okStrMax(data.get('currencyCode', ''), 16) &&
+        okStrMax(data.get('currencySymbol', ''), 16) &&
+        okNum(data.get('fuelPrice', 0), 0, 10000) &&
+        okNum(data.get('tankCapacityL', 70), 1, 200) &&
+        okNum(data.get('tankCalOffsetPct', 0), -50, 50) &&
+        okNum(data.get('fuelCalFactor', 1), 0.1, 5.0) &&
+        data.get('galaEnabled', false) is bool &&
+        okNum(data.get('speedLimitWarnKmh', 0), 0, 400) &&
+        okNum(data.get('engineDisplacementL', 2), 0.1, 15.0) &&
+        data.get('isDiesel', true) is bool &&
+        okStrMax(data.get('obdMac', ''), 40) &&
+        data.get('ttsEnabled', false) is bool &&
+        data.get('hudEnabled', false) is bool &&
+        okNum(data.get('runningOdoKm', 0), 0, 10000000) &&
+        okStrMax(data.get('theme', ''), 64) &&
+        okStrMax(data.get('units', ''), 32) &&
+        okStrMax(data.get('language', ''), 32) &&
+        okStrMax(data.get('currency', ''), 16) &&
+        okStrMax(data.get('device', ''), 200) &&
+        okStrMax(data.get('deviceName', ''), 120) &&
+        okStrMax(data.get('appVersion', ''), 64) &&
+        okEpoch(data.get('createdMs', 0));
     }
 
     function isValidSummaryDoc(data) {
       return data is map &&
         data.keys().size() <= 55 &&
         hasRequiredFields(data, ['updatedMs']) &&
-        isValidEpochMs(data.updatedMs) &&
-        isValidOptionalNumber(data, 'trackDistanceKm', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'trackFuelLiters', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'trackDriveFuelL', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'trackIdleFuelL', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'trackDriveSec', -1000, 10000000000) &&
-        isValidOptionalNumber(data, 'trackIdleSec', -1000, 10000000000) &&
-        isValidOptionalNumber(data, 'trackTrips', 0, 10000000) &&
-        isValidOptionalEpochMs(data, 'trackFirstTs') &&
-        isValidOptionalNumber(data, 'trackAvgL100', 0, 1000000) &&
-        isValidOptionalNumber(data, 'trackKmPerL', 0, 1000000) &&
-        isValidOptionalNumber(data, 'totalFuelCost', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'totalServiceCost', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'refuelCount', 0, 10000000) &&
-        isValidOptionalNumber(data, 'expenseCount', 0, 10000000) &&
-        isValidOptionalNumber(data, 'totalLiters', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'latestOdometerKm', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'runningOdoKm', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'avgL100', -1000, 1000000) &&
-        isValidOptionalNumber(data, 'fuelCostPer100', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'totalCostPerKm', -1000, 100000000) &&
-        isValidOptionalString(data, 'nextServiceTitle', 0, 200) &&
-        isValidOptionalNumber(data, 'nextServiceKmLeft', -1000000, 10000000) &&
-        isValidOptionalNumber(data, 'dpfRegenCount', 0, 1000000) &&
-        isValidOptionalEpochMs(data, 'dpfLastRegenMs') &&
-        isValidOptionalNumber(data, 'dpfLastRegenOdoKm', 0, 10000000) &&
-        isValidOptionalNumber(data, 'lastCrankMinVolt', -1, 100) &&
-        isValidOptionalBool(data, 'obdMilOn') &&
-        isValidOptionalString(data, 'vntStatus', 0, 200) &&
-        isValidOptionalNumber(data, 'bemSohPct', -1, 100) &&
-        isValidOptionalString(data, 'bemHistoryJson', 0, 32768) &&
-        isValidOptionalNumber(data, 'best060', -1, 100000) &&
-        isValidOptionalNumber(data, 'best0100', -1, 100000) &&
-        isValidOptionalNumber(data, 'best80120', -1, 100000) &&
-        isValidOptionalNumber(data, 'bestQtr', -1, 100000) &&
-        isValidOptionalNumber(data, 'bestBrakeDistM', -1, 100000) &&
-        isValidOptionalString(data, 'stationStatsJson', 0, 32768) &&
-        isValidOptionalString(data, 'tagTotalsJson', 0, 5000) &&
-        isValidOptionalNumber(data, 'totalDistanceKm', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'totalFuelLiters', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'totalTrips', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'totalDriveSec', -1000, 10000000000) &&
-        isValidOptionalNumber(data, 'totalIdleSec', -1000, 10000000000) &&
-        isValidOptionalNumber(data, 'bestOdoKm', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'avgFuelL100', -1000, 1000000) &&
-        isValidOptionalNumber(data, 'avgSpeedKmh', -1000, 1000000) &&
-        isValidOptionalNumber(data, 'totalRefuelCost', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'totalExpenseCost', -1000, 100000000) &&
-        isValidOptionalEpochMs(data, 'lastTripMs') &&
-        isValidOptionalEpochMs(data, 'createdMs') &&
-        isValidOptionalString(data, 'device', 0, 200) &&
-        isValidOptionalString(data, 'source', 0, 200);
+        okEpoch(data.updatedMs) &&
+        data.get('trackDistanceKm', 0) is number &&
+        data.get('trackFuelLiters', 0) is number &&
+        data.get('trackDriveFuelL', 0) is number &&
+        data.get('trackIdleFuelL', 0) is number &&
+        data.get('trackDriveSec', 0) is number &&
+        data.get('trackIdleSec', 0) is number &&
+        okNum(data.get('trackTrips', 0), 0, 10000000) &&
+        okEpoch(data.get('trackFirstTs', 0)) &&
+        okNum(data.get('trackAvgL100', 0), 0, 1000000) &&
+        okNum(data.get('trackKmPerL', 0), 0, 1000000) &&
+        data.get('totalFuelCost', 0) is number &&
+        data.get('totalServiceCost', 0) is number &&
+        okNum(data.get('refuelCount', 0), 0, 10000000) &&
+        okNum(data.get('expenseCount', 0), 0, 10000000) &&
+        data.get('totalLiters', 0) is number &&
+        data.get('latestOdometerKm', 0) is number &&
+        data.get('runningOdoKm', 0) is number &&
+        data.get('avgL100', 0) is number &&
+        data.get('fuelCostPer100', 0) is number &&
+        data.get('totalCostPerKm', 0) is number &&
+        okStrMax(data.get('nextServiceTitle', ''), 200) &&
+        okNum(data.get('nextServiceKmLeft', 0), -1000000, 10000000) &&
+        okNum(data.get('dpfRegenCount', 0), 0, 1000000) &&
+        okEpoch(data.get('dpfLastRegenMs', 0)) &&
+        okNum(data.get('dpfLastRegenOdoKm', 0), 0, 10000000) &&
+        okNum(data.get('lastCrankMinVolt', 0), -1, 100) &&
+        data.get('obdMilOn', false) is bool &&
+        okStrMax(data.get('vntStatus', ''), 200) &&
+        okNum(data.get('bemSohPct', 0), -1, 100) &&
+        okStrMax(data.get('bemHistoryJson', ''), 32768) &&
+        okNum(data.get('best060', 0), -1, 100000) &&
+        okNum(data.get('best0100', 0), -1, 100000) &&
+        okNum(data.get('best80120', 0), -1, 100000) &&
+        okNum(data.get('bestQtr', 0), -1, 100000) &&
+        okNum(data.get('bestBrakeDistM', 0), -1, 100000) &&
+        okStrMax(data.get('stationStatsJson', ''), 32768) &&
+        okStrMax(data.get('tagTotalsJson', ''), 5000) &&
+        data.get('totalDistanceKm', 0) is number &&
+        data.get('totalFuelLiters', 0) is number &&
+        data.get('totalTrips', 0) is number &&
+        data.get('totalDriveSec', 0) is number &&
+        data.get('totalIdleSec', 0) is number &&
+        data.get('bestOdoKm', 0) is number &&
+        data.get('avgFuelL100', 0) is number &&
+        data.get('avgSpeedKmh', 0) is number &&
+        data.get('totalRefuelCost', 0) is number &&
+        data.get('totalExpenseCost', 0) is number &&
+        okEpoch(data.get('lastTripMs', 0)) &&
+        okEpoch(data.get('createdMs', 0)) &&
+        okStrMax(data.get('device', ''), 200) &&
+        okStrMax(data.get('source', ''), 200);
     }
 
     function isValidTripRouteDoc(data) {
@@ -640,209 +614,217 @@ service cloud.firestore {
         hasRequiredFields(data, ['tripId', 'count', 'pointsJson', 'updatedMs']) &&
         data.tripId is int && data.tripId >= 0 &&
         data.count is int && data.count >= 0 &&
-        isValidStringRange(data.pointsJson, 0, 700000) &&
-        isValidEpochMs(data.updatedMs) &&
-        isValidOptionalEpochMs(data, 'startMs') &&
-        isValidOptionalEpochMs(data, 'endMs') &&
-        isValidOptionalNumber(data, 'distanceKm', 0, 1000000) &&
-        isValidOptionalString(data, 'device', 0, 200) &&
-        isValidOptionalString(data, 'source', 0, 200);
+        okStrMax(data.pointsJson, 700000) &&
+        okEpoch(data.updatedMs) &&
+        okEpoch(data.get('startMs', 0)) &&
+        okEpoch(data.get('endMs', 0)) &&
+        okNum(data.get('distanceKm', 0), 0, 1000000) &&
+        okStrMax(data.get('device', ''), 200) &&
+        okStrMax(data.get('source', ''), 200);
     }
 
     function isValidDtcHistoryDoc(data) {
       return data is map &&
         data.keys().size() <= 20 &&
         hasRequiredFields(data, ['ts', 'code', 'status']) &&
-        isValidEpochMs(data.ts) &&
-        isValidStringRange(data.code, 1, 64) &&
-        isValidStringRange(data.status, 1, 32) &&
-        isValidOptionalNumber(data, 'coolantC', -1000, 100000) &&
-        isValidOptionalNumber(data, 'rpm', -1000, 100000) &&
-        isValidOptionalNumber(data, 'speed', -1000, 100000) &&
-        isValidOptionalNumber(data, 'speedKmh', -1000, 100000) &&
-        isValidOptionalNumber(data, 'volt', -1000, 100000) &&
-        isValidOptionalNumber(data, 'odometerKm', -1000, 10000000) &&
-        isValidOptionalEpochMs(data, 'updatedMs') &&
-        isValidOptionalEpochMs(data, 'clearedMs') &&
-        isValidOptionalString(data, 'description', 0, 1000) &&
-        isValidOptionalString(data, 'desc', 0, 1000) &&
-        isValidOptionalString(data, 'module', 0, 128) &&
-        isValidOptionalString(data, 'system', 0, 128) &&
-        isValidOptionalString(data, 'notes', 0, 2000) &&
-        isValidOptionalBool(data, 'mil') &&
-        isValidOptionalBool(data, 'active');
+        okEpoch(data.ts) &&
+        okStr(data.code, 1, 64) &&
+        okStr(data.status, 1, 32) &&
+        data.get('id', 0) is number &&
+        data.get('coolantC', 0) is number &&
+        data.get('rpm', 0) is number &&
+        data.get('speed', 0) is number &&
+        data.get('speedKmh', 0) is number &&
+        data.get('volt', 0) is number &&
+        okNum(data.get('odometerKm', 0), -1000, 10000000) &&
+        okEpoch(data.get('updatedMs', 0)) &&
+        okEpoch(data.get('clearedMs', 0)) &&
+        okStrMax(data.get('description', ''), 1000) &&
+        okStrMax(data.get('desc', ''), 1000) &&
+        okStrMax(data.get('module', ''), 128) &&
+        okStrMax(data.get('system', ''), 128) &&
+        okStrMax(data.get('notes', ''), 2000) &&
+        okStrMax(data.get('note', ''), 2000) &&
+        okStrMax(data.get('freezeFrame', ''), 4000) &&
+        data.get('mil', false) is bool &&
+        data.get('milOn', false) is bool &&
+        data.get('active', false) is bool;
     }
 
     function isValidDpfRegenDoc(data) {
       return data is map &&
         data.keys().size() <= 20 &&
         hasRequiredFields(data, ['startMs', 'endMs', 'status']) &&
-        isValidEpochMs(data.startMs) &&
-        isValidEpochMs(data.endMs) &&
-        isValidStringRange(data.status, 1, 32) &&
-        isValidOptionalNumber(data, 'peakTempC', -1000, 2000) &&
-        isValidOptionalNumber(data, 'sootBefore', -1000, 10000) &&
-        isValidOptionalNumber(data, 'sootAfter', -1000, 10000) &&
-        isValidOptionalNumber(data, 'sootStart', -1000, 10000) &&
-        isValidOptionalNumber(data, 'sootEnd', -1000, 10000) &&
-        isValidOptionalNumber(data, 'distanceKm', -1000, 1000000) &&
-        isValidOptionalNumber(data, 'odometerKm', -1000, 10000000) &&
-        isValidOptionalNumber(data, 'durationMs', 0, 315360000000) &&
-        isValidOptionalNumber(data, 'durationSec', 0, 315360000) &&
-        isValidOptionalEpochMs(data, 'updatedMs') &&
-        isValidOptionalString(data, 'trigger', 0, 64) &&
-        isValidOptionalString(data, 'notes', 0, 2000);
+        okEpoch(data.startMs) &&
+        okEpoch(data.endMs) &&
+        okStr(data.status, 1, 32) &&
+        data.get('id', 0) is number &&
+        okNum(data.get('peakTempC', 0), -1000, 2000) &&
+        data.get('sootBefore', 0) is number &&
+        data.get('sootAfter', 0) is number &&
+        data.get('sootStart', 0) is number &&
+        data.get('sootEnd', 0) is number &&
+        data.get('startOdoKm', 0) is number &&
+        data.get('endOdoKm', 0) is number &&
+        data.get('distanceKm', 0) is number &&
+        okNum(data.get('odometerKm', 0), -1000, 10000000) &&
+        okNum(data.get('durationMs', 0), 0, 315360000000) &&
+        okNum(data.get('durationSec', 0), 0, 315360000) &&
+        okEpoch(data.get('updatedMs', 0)) &&
+        okStrMax(data.get('trigger', ''), 64) &&
+        okStrMax(data.get('reason', ''), 200) &&
+        okStrMax(data.get('notes', ''), 2000);
     }
 
     function isValidServiceItemDoc(data) {
       return data is map &&
         data.keys().size() <= 15 &&
         hasRequiredFields(data, ['title', 'intervalKm', 'lastOdoKm', 'nextDueKm']) &&
-        isValidStringRange(data.title, 1, 200) &&
-        isValidNumberRange(data.intervalKm, 0, 10000000) &&
-        isValidNumberRange(data.lastOdoKm, 0, 10000000) &&
-        isValidNumberRange(data.nextDueKm, 0, 10000000) &&
-        isValidOptionalNumber(data, 'intervalDays', 0, 100000) &&
-        isValidOptionalEpochMs(data, 'lastTs') &&
-        isValidOptionalEpochMs(data, 'lastDateMs') &&
-        isValidOptionalEpochMs(data, 'nextDueMs') &&
-        isValidOptionalEpochMs(data, 'updatedMs') &&
-        isValidOptionalString(data, 'category', 0, 64) &&
-        isValidOptionalString(data, 'notes', 0, 2000) &&
-        isValidOptionalBool(data, 'enabled');
+        okStr(data.title, 1, 200) &&
+        okNum(data.intervalKm, 0, 10000000) &&
+        okNum(data.lastOdoKm, 0, 10000000) &&
+        okNum(data.nextDueKm, 0, 10000000) &&
+        okNum(data.get('intervalDays', 0), 0, 100000) &&
+        okEpoch(data.get('lastTs', 0)) &&
+        okEpoch(data.get('lastDateMs', 0)) &&
+        okEpoch(data.get('nextDueMs', 0)) &&
+        okEpoch(data.get('updatedMs', 0)) &&
+        okStrMax(data.get('category', ''), 64) &&
+        okStrMax(data.get('notes', ''), 2000) &&
+        data.get('enabled', true) is bool;
     }
 
     function isValidPerfRunDoc(data) {
       return data is map &&
         data.keys().size() <= 18 &&
         hasRequiredFields(data, ['ts', 'timeSec']) &&
-        (('type' in data && isValidStringRange(data.type, 1, 32)) ||
-          ('runType' in data && isValidStringRange(data.runType, 1, 32))) &&
-        isValidOptionalString(data, 'type', 1, 32) &&
-        isValidOptionalString(data, 'runType', 1, 32) &&
-        isValidEpochMs(data.ts) &&
-        isValidNumberRange(data.timeSec, 0, 1000000) &&
-        isValidOptionalNumber(data, 'id', 0, 1000000000000) &&
-        isValidOptionalNumber(data, 'peakSpd', 0, 500) &&
-        isValidOptionalNumber(data, 'peakRpm', 0, 20000) &&
-        isValidOptionalNumber(data, 'peakBoostBar', -5, 20) &&
-        isValidOptionalNumber(data, 'launchRpm', 0, 20000) &&
-        isValidOptionalNumber(data, 'lat', -90, 90) &&
-        isValidOptionalNumber(data, 'lon', -180, 180) &&
-        isValidOptionalString(data, 'meta', 0, 1000) &&
-        isValidOptionalNumber(data, 'startSpeed', 0, 500) &&
-        isValidOptionalNumber(data, 'endSpeed', 0, 500) &&
-        isValidOptionalNumber(data, 'maxSpeed', 0, 500) &&
-        isValidOptionalNumber(data, 'distanceM', 0, 1000000) &&
-        isValidOptionalNumber(data, 'tempC', -1000, 200) &&
-        isValidOptionalEpochMs(data, 'updatedMs') &&
-        isValidOptionalString(data, 'notes', 0, 1000) &&
-        isValidOptionalString(data, 'surface', 0, 64) &&
-        isValidOptionalString(data, 'device', 0, 200);
+        (('type' in data && okStr(data.type, 1, 32)) ||
+          ('runType' in data && okStr(data.runType, 1, 32))) &&
+        okStr(data.get('type', 'x'), 1, 32) &&
+        okStr(data.get('runType', 'x'), 1, 32) &&
+        okEpoch(data.ts) &&
+        okNum(data.timeSec, 0, 1000000) &&
+        okNum(data.get('id', 0), 0, 1000000000000) &&
+        okNum(data.get('peakSpd', 0), 0, 500) &&
+        okNum(data.get('peakRpm', 0), 0, 20000) &&
+        okNum(data.get('peakBoostBar', 0), -5, 20) &&
+        okNum(data.get('launchRpm', 0), 0, 20000) &&
+        okNum(data.get('lat', 0), -90, 90) &&
+        okNum(data.get('lon', 0), -180, 180) &&
+        okStrMax(data.get('meta', ''), 1000) &&
+        okNum(data.get('startSpeed', 0), 0, 500) &&
+        okNum(data.get('endSpeed', 0), 0, 500) &&
+        okNum(data.get('maxSpeed', 0), 0, 500) &&
+        okNum(data.get('distanceM', 0), 0, 1000000) &&
+        okNum(data.get('tempC', 0), -1000, 200) &&
+        okEpoch(data.get('updatedMs', 0)) &&
+        okStrMax(data.get('notes', ''), 1000) &&
+        okStrMax(data.get('surface', ''), 64) &&
+        okStrMax(data.get('device', ''), 200);
     }
 
     function isValidGeofenceDoc(data) {
       return data is map &&
         data.keys().size() <= 12 &&
         hasRequiredFields(data, ['name', 'lat', 'lon', 'radiusM']) &&
-        isValidStringRange(data.name, 1, 120) &&
-        isValidNumberRange(data.lat, -90, 90) &&
-        isValidNumberRange(data.lon, -180, 180) &&
-        isValidNumberRange(data.radiusM, 1, 100000) &&
-        isValidOptionalNumber(data, 'id', 0, 1000000000000) &&
-        isValidOptionalBool(data, 'enabled') &&
-        isValidOptionalBool(data, 'active') &&
-        isValidOptionalBool(data, 'enterAlert') &&
-        isValidOptionalBool(data, 'exitAlert') &&
-        isValidOptionalBool(data, 'notifyEnter') &&
-        isValidOptionalBool(data, 'notifyExit') &&
-        isValidOptionalEpochMs(data, 'createdTs') &&
-        isValidOptionalEpochMs(data, 'createdMs') &&
-        isValidOptionalEpochMs(data, 'updatedMs') &&
-        isValidOptionalString(data, 'type', 0, 64) &&
-        isValidOptionalString(data, 'notes', 0, 1000);
+        okStr(data.name, 1, 120) &&
+        okNum(data.lat, -90, 90) &&
+        okNum(data.lon, -180, 180) &&
+        okNum(data.radiusM, 1, 100000) &&
+        okNum(data.get('id', 0), 0, 1000000000000) &&
+        data.get('enabled', false) is bool &&
+        data.get('active', false) is bool &&
+        data.get('enterAlert', false) is bool &&
+        data.get('exitAlert', false) is bool &&
+        data.get('notifyEnter', false) is bool &&
+        data.get('notifyExit', false) is bool &&
+        okEpoch(data.get('createdTs', 0)) &&
+        okEpoch(data.get('createdMs', 0)) &&
+        okEpoch(data.get('updatedMs', 0)) &&
+        okStrMax(data.get('type', ''), 64) &&
+        okStrMax(data.get('notes', ''), 1000);
     }
 
     function isValidHazardDoc(data) {
       return data is map &&
         data.keys().size() <= 12 &&
         hasRequiredFields(data, ['name', 'lat', 'lon', 'limitKmh']) &&
-        isValidStringRange(data.name, 1, 120) &&
-        isValidNumberRange(data.lat, -90, 90) &&
-        isValidNumberRange(data.lon, -180, 180) &&
-        isValidNumberRange(data.limitKmh, 0, 300) &&
-        isValidOptionalEpochMs(data, 'ts') &&
-        isValidOptionalEpochMs(data, 'createdTs') &&
-        isValidOptionalEpochMs(data, 'updatedMs') &&
-        isValidOptionalNumber(data, 'id', 0, 1000000000000);
+        okStr(data.name, 1, 120) &&
+        okNum(data.lat, -90, 90) &&
+        okNum(data.lon, -180, 180) &&
+        okNum(data.limitKmh, 0, 300) &&
+        okEpoch(data.get('ts', 0)) &&
+        okEpoch(data.get('createdTs', 0)) &&
+        okEpoch(data.get('updatedMs', 0)) &&
+        okNum(data.get('id', 0), 0, 1000000000000);
     }
 
     function isValidDriverDoc(data) {
       return data is map &&
         data.keys().size() <= 12 &&
         hasRequiredFields(data, ['mac', 'name']) &&
-        isValidStringRange(data.mac, 1, 40) &&
-        isValidStringRange(data.name, 1, 80) &&
-        isValidOptionalString(data, 'defaultTag', 0, 64) &&
-        isValidOptionalNumber(data, 'speedLimitWarnKmh', 0, 400) &&
-        isValidOptionalBool(data, 'ttsEnabled') &&
-        isValidOptionalEpochMs(data, 'updatedMs') &&
-        isValidOptionalNumber(data, 'id', 0, 1000000000000);
+        okStr(data.mac, 1, 40) &&
+        okStr(data.name, 1, 80) &&
+        okStrMax(data.get('defaultTag', ''), 64) &&
+        okNum(data.get('speedLimitWarnKmh', 0), 0, 400) &&
+        data.get('ttsEnabled', false) is bool &&
+        okEpoch(data.get('updatedMs', 0)) &&
+        okNum(data.get('id', 0), 0, 1000000000000);
     }
 
     function isValidEventLogDoc(data) {
       return data is map &&
         data.keys().size() <= 10 &&
         hasRequiredFields(data, ['ts', 'level', 'tag', 'msg']) &&
-        isValidEpochMs(data.ts) &&
-        isValidStringRange(data.level, 1, 16) &&
-        isValidStringRange(data.tag, 1, 64) &&
-        isValidStringRange(data.msg, 0, 2000) &&
-        isValidOptionalString(data, 'device', 0, 200) &&
-        isValidOptionalString(data, 'source', 0, 128) &&
-        isValidOptionalString(data, 'extra', 0, 2000) &&
-        isValidOptionalString(data, 'details', 0, 2000) &&
-        isValidOptionalEpochMs(data, 'updatedMs');
+        okEpoch(data.ts) &&
+        okStr(data.level, 1, 16) &&
+        okStr(data.tag, 1, 64) &&
+        okStrMax(data.msg, 2000) &&
+        okStrMax(data.get('device', ''), 200) &&
+        okStrMax(data.get('source', ''), 128) &&
+        okStrMax(data.get('extra', ''), 2000) &&
+        okStrMax(data.get('details', ''), 2000) &&
+        okEpoch(data.get('updatedMs', 0));
     }
 
     function isValidShareDoc(data) {
       return data is map &&
         data.keys().size() <= 60 &&
         hasRequiredFields(data, ['ownerUid', 'active', 'expiresMs']) &&
-        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        okStr(data.ownerUid, 1, 128) &&
         data.active is bool &&
-        isValidEpochMs(data.expiresMs) &&
-        isValidOptionalEpochMs(data, 'createdMs') &&
-        isValidOptionalEpochMs(data, 'updatedMs') &&
-        isValidOptionalString(data, 'label', 0, 200) &&
-        isValidOptionalString(data, 'title', 0, 200) &&
-        isValidOptionalString(data, 'name', 0, 200) &&
-        isValidOptionalString(data, 'vehicle', 0, 200) &&
-        isValidOptionalString(data, 'makeModel', 0, 200) &&
-        isValidOptionalNumber(data, 'lat', -90, 90) &&
-        isValidOptionalNumber(data, 'latitude', -90, 90) &&
-        isValidOptionalNumber(data, 'lon', -180, 180) &&
-        isValidOptionalNumber(data, 'lng', -180, 180) &&
-        isValidOptionalNumber(data, 'longitude', -180, 180) &&
-        isValidOptionalNumber(data, 'speed', 0, 400) &&
-        isValidOptionalNumber(data, 'speedKmh', 0, 400) &&
-        isValidOptionalNumber(data, 'rpm', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'coolant', -1000, 100000000) &&
-        isValidOptionalNumber(data, 'volt', -1000, 100000000) &&
-        isValidOptionalString(data, 'type', 0, 32) &&
-        isValidOptionalNumber(data, 'year', 1900, 2100) &&
-        isValidOptionalString(data, 'plate', 0, 32) &&
-        isValidOptionalString(data, 'engineCode', 0, 32) &&
-        isValidOptionalNumber(data, 'latestOdometerKm', 0, 10000000) &&
-        isValidOptionalNumber(data, 'trackDistanceKm', 0, 10000000) &&
-        isValidOptionalNumber(data, 'avgL100', 0, 250) &&
-        isValidOptionalNumber(data, 'dpfRegenCount', 0, 100000) &&
-        isValidOptionalNumber(data, 'expensesCount', 0, 100000) &&
-        isValidOptionalBool(data, 'milOn') &&
-        isValidOptionalString(data, 'vntStatus', 0, 200) &&
-        isValidOptionalString(data, 'glowHealthSummary', 0, 200) &&
-        isValidOptionalString(data, 'serviceItemsJson', 0, 20000) &&
-        isValidOptionalString(data, 'tiresJson', 0, 5000);
+        okEpoch(data.expiresMs) &&
+        okEpoch(data.get('createdMs', 0)) &&
+        okEpoch(data.get('updatedMs', 0)) &&
+        okStrMax(data.get('label', ''), 200) &&
+        okStrMax(data.get('title', ''), 200) &&
+        okStrMax(data.get('name', ''), 200) &&
+        okStrMax(data.get('vehicle', ''), 200) &&
+        okStrMax(data.get('makeModel', ''), 200) &&
+        okNum(data.get('lat', 0), -90, 90) &&
+        okNum(data.get('latitude', 0), -90, 90) &&
+        okNum(data.get('lon', 0), -180, 180) &&
+        okNum(data.get('lng', 0), -180, 180) &&
+        okNum(data.get('longitude', 0), -180, 180) &&
+        okNum(data.get('speed', 0), 0, 400) &&
+        okNum(data.get('speedKmh', 0), 0, 400) &&
+        data.get('rpm', 0) is number &&
+        data.get('coolant', 0) is number &&
+        data.get('volt', 0) is number &&
+        okStrMax(data.get('type', ''), 32) &&
+        okNum(data.get('year', 2000), 1900, 2100) &&
+        okStrMax(data.get('plate', ''), 32) &&
+        okStrMax(data.get('engineCode', ''), 32) &&
+        okNum(data.get('latestOdometerKm', 0), 0, 10000000) &&
+        okNum(data.get('trackDistanceKm', 0), 0, 10000000) &&
+        okNum(data.get('avgL100', 0), 0, 250) &&
+        okNum(data.get('dpfRegenCount', 0), 0, 100000) &&
+        okNum(data.get('expensesCount', 0), 0, 100000) &&
+        data.get('milOn', false) is bool &&
+        okStrMax(data.get('vntStatus', ''), 200) &&
+        okStrMax(data.get('glowHealthSummary', ''), 200) &&
+        okStrMax(data.get('serviceItemsJson', ''), 20000) &&
+        okStrMax(data.get('tiresJson', ''), 5000);
     }
 
     // ========================================================================
