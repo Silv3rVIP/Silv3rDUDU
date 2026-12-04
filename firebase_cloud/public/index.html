@@ -266,9 +266,10 @@
 
     <div class="card">
       <div class="row" style="justify-content:space-between;margin-bottom:8px">
-        <h2 style="margin:0">Interactive 3D Passat B7 Web Viewer (Three.js + Cloud .GLB) &amp; Gallery</h2>
+        <h2 style="margin:0">Interactive 3D Passat B7 Web Viewer (Three.js + .GLB) &amp; Gallery</h2>
         <div class="row">
-          <button type="button" class="sec" id="btn3dFinish">Studio: Gloss</button>
+          <button type="button" class="sec" id="btn3dFinish">Paint: Deep Black</button>
+          <button type="button" class="sec" id="btn3dDoors">Doors: Closed</button>
           <button type="button" class="sec" id="btn3dSpin">Spin: ON</button>
           <button type="button" class="sec" id="btn3dCam34">3/4</button>
           <button type="button" class="sec" id="btn3dCamFront">Front</button>
@@ -1786,10 +1787,11 @@
 
     // 3D Showroom with geometry/material disposal on swap
     let threeInit = false, scene = null, carGroup = null, activeGltf = null, gltfLoaderCtor = null;
+    let webDoorsOpen = false, webDoorCur = 0, webDoorTarget = 0;
     const finishPresets = [
-      { label: 'Studio: Gloss', color: 0xffffff, metal: 0.14, rough: 0.36 },
-      { label: 'Studio: Metallic', color: 0xf1f5f9, metal: 0.45, rough: 0.24 },
-      { label: 'Studio: Night', color: 0xdbeafe, metal: 0.25, rough: 0.30 },
+      { label: 'Paint: Deep Black', color: 0x0f131a, metal: 0.78, rough: 0.20 },
+      { label: 'Paint: Reflex Silver', color: 0xbec6d0, metal: 0.85, rough: 0.22 },
+      { label: 'Paint: Midnight Blue', color: 0x12284a, metal: 0.80, rough: 0.22 },
     ];
     let finishIdx = 0;
 
@@ -1810,11 +1812,15 @@
       if (!activeGltf) return;
       const f = finishPresets[finishIdx];
       activeGltf.traverse((obj) => {
-        if (obj.isMesh && obj.material) {
-          obj.material.color.setHex(f.color);
-          obj.material.metalness = f.metal;
-          obj.material.roughness = f.rough;
-          obj.material.needsUpdate = true;
+        if (!obj.isMesh || !obj.material) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m.name === 'carpaint') {
+            m.color.setHex(f.color);
+            m.metalness = f.metal;
+            m.roughness = f.rough;
+            m.needsUpdate = true;
+          }
         }
       });
     }
@@ -1878,6 +1884,11 @@
           $('btn3dFinish').textContent = finishPresets[finishIdx].label;
           applyFinishPreset();
         };
+        $('btn3dDoors').onclick = () => {
+          webDoorsOpen = !webDoorsOpen;
+          webDoorTarget = webDoorsOpen ? 0.92 : 0;
+          $('btn3dDoors').textContent = webDoorsOpen ? 'Doors: Open' : 'Doors: Closed';
+        };
         $('btn3dSpin').onclick = () => { ctrl.autoRotate = !ctrl.autoRotate; $('btn3dSpin').textContent = ctrl.autoRotate ? 'Spin: ON' : 'Spin: OFF'; };
         const setCamPreset = (x, y, z) => { ctrl.autoRotate = false; $('btn3dSpin').textContent = 'Spin: OFF'; cam.position.set(x, y, z); ctrl.target.set(0, 0.62, 0); ctrl.update(); };
         $('btn3dCam34').onclick = () => setCamPreset(4.1, 1.65, 3.9);
@@ -1885,7 +1896,22 @@
         $('btn3dCamSide').onclick = () => setCamPreset(0.01, 1.1, 5.4);
         $('btn3dCamRear').onclick = () => setCamPreset(-5.2, 1.2, 0.01);
         $('btn3dCamTop').onclick = () => setCamPreset(0.01, 6.2, 0.01);
-        (function anim() { requestAnimationFrame(anim); ctrl.update(); ren.render(scene, cam); })();
+        (function anim() {
+          requestAnimationFrame(anim);
+          if (Math.abs(webDoorCur - webDoorTarget) > 0.002) {
+            webDoorCur += (webDoorTarget - webDoorCur) * 0.14;
+            if (activeGltf) {
+              activeGltf.traverse((nd) => {
+                if (nd.name === 'Door_FL') nd.rotation.y = -webDoorCur;
+                else if (nd.name === 'Door_FR') nd.rotation.y = webDoorCur;
+                else if (nd.name === 'Door_RL') nd.rotation.y = -webDoorCur * 0.92;
+                else if (nd.name === 'Door_RR') nd.rotation.y = webDoorCur * 0.92;
+              });
+            }
+          }
+          ctrl.update();
+          ren.render(scene, cam);
+        })();
       } catch (err) {
         el.textContent = '3D viewer unavailable in this browser.';
         console.warn('3D viewer init skipped:', err);
@@ -1893,7 +1919,7 @@
     }
     initThreeShowroom();
     const sel = $('modelSelect');
-    sel.innerHTML = '<option value="car/passat_b7.glb">VW Passat B7 STL (.GLB)</option>';
+    sel.innerHTML = '<option value="car/passat_b7.glb">VW Passat B7 3D (.GLB)</option>';
     sel.onchange = () => { if (sel.value) loadGlbIntoScene(sel.value); };
 
     unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'commands'), orderBy('createdMs', 'desc'), limit(8)), (qs) => {
