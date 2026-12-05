@@ -70,6 +70,8 @@ public class HeadunitMasterService extends Service implements LocationListener {
     private final IBinder localBinder = new LocalBinder();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService contactIoExec = Executors.newSingleThreadExecutor();
+    private final ExecutorService telemetryExec = Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.atomic.AtomicBoolean telemetryBusy = new java.util.concurrent.atomic.AtomicBoolean(false);
     private PowerManager.WakeLock wakeLock;
 
     // Phone & Overlay subsystems
@@ -351,6 +353,7 @@ public class HeadunitMasterService extends Service implements LocationListener {
         }
         handler.removeCallbacksAndMessages(null);
         contactIoExec.shutdownNow();
+        telemetryExec.shutdownNow();
         if (locationManager != null) {
             try { locationManager.removeUpdates(this); } catch (Throwable ignored) {}
         }
@@ -473,27 +476,6 @@ public class HeadunitMasterService extends Service implements LocationListener {
     private void sampleAndLog() {
         try {
             updateNetworkTelemetry();
-            if (TELEMETRY.canConnected != prevCanConnected) {
-                prevCanConnected = TELEMETRY.canConnected;
-                if (tripDb != null) {
-                    tripDb.logEvent("INFO", "CAN", prevCanConnected ? "CANbus connected" : "CANbus disconnected");
-                }
-            }
-            if (TELEMETRY.obdConnected != prevObdConnected) {
-                prevObdConnected = TELEMETRY.obdConnected;
-                if (tripDb != null) {
-                    tripDb.logEvent("INFO", "OBD", prevObdConnected
-                            ? ("OBD2 connected: " + TELEMETRY.obdDeviceName)
-                            : ("OBD2 disconnected: " + TELEMETRY.obdStatus));
-                }
-            }
-            if (tripDb != null) {
-                tripDb.onTelemetrySample(TELEMETRY, gpsSeenThisTick);
-                tripDb.checkDiagnosticsChange(TELEMETRY);
-                if (!TextUtils.isEmpty(TELEMETRY.obdVin)) {
-                    tripDb.syncObdVinIfEmpty(TELEMETRY.obdVin);
-                }
-            }
             if (hudOverlay != null) hudOverlay.update(TELEMETRY);
             if (curbOverlay != null) curbOverlay.update(TELEMETRY);
             if (ttsAnnouncer != null) ttsAnnouncer.checkTelemetryAlerts(TELEMETRY);
@@ -506,11 +488,44 @@ public class HeadunitMasterService extends Service implements LocationListener {
                 boolean driving = spdNow >= 15f;
                 sensorGuard.updateState(parked, remoteRelay != null && remoteRelay.isSentryLoopActive(), driving);
             }
-            if (remoteRelay != null) {
-                remoteRelay.onTelemetryTick(TELEMETRY);
-            }
-            FirebaseCloudClient.onTelemetryTick(this, TELEMETRY, tripDb, this);
+            final boolean gpsFixNow = gpsSeenThisTick;
             gpsSeenThisTick = false;
+            if (telemetryBusy.compareAndSet(false, true)) {
+                telemetryExec.execute(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            if (TELEMETRY.canConnected != prevCanConnected) {
+                                prevCanConnected = TELEMETRY.canConnected;
+                                if (tripDb != null) {
+                                    tripDb.logEvent("INFO", "CAN", prevCanConnected ? "CANbus connected" : "CANbus disconnected");
+                                }
+                            }
+                            if (TELEMETRY.obdConnected != prevObdConnected) {
+                                prevObdConnected = TELEMETRY.obdConnected;
+                                if (tripDb != null) {
+                                    tripDb.logEvent("INFO", "OBD", prevObdConnected
+                                            ? ("OBD2 connected: " + TELEMETRY.obdDeviceName)
+                                            : ("OBD2 disconnected: " + TELEMETRY.obdStatus));
+                                }
+                            }
+                            if (tripDb != null) {
+                                tripDb.onTelemetrySample(TELEMETRY, gpsFixNow);
+                                tripDb.checkDiagnosticsChange(TELEMETRY);
+                                if (!TextUtils.isEmpty(TELEMETRY.obdVin)) {
+                                    tripDb.syncObdVinIfEmpty(TELEMETRY.obdVin);
+                                }
+                            }
+                            if (remoteRelay != null) {
+                                remoteRelay.onTelemetryTick(TELEMETRY);
+                            }
+                            FirebaseCloudClient.onTelemetryTick(HeadunitMasterService.this, TELEMETRY, tripDb, HeadunitMasterService.this);
+                        } catch (Throwable ignored) {
+                        } finally {
+                            telemetryBusy.set(false);
+                        }
+                    }
+                });
+            }
         } catch (Throwable ignored) {}
     }
 
@@ -1120,6 +1135,10 @@ public class HeadunitMasterService extends Service implements LocationListener {
     public TripDatabase getTripDb() { return tripDb; }
     public ObdMonitor getObdMonitor() { return obdMonitor; }
     public RemoteRelayClient getRemoteRelay() { return remoteRelay; }
+    public NotificationBubbleController getNotifBubbles() { return notifBubbles; }
+    public HudOverlayController getHudOverlay() { return hudOverlay; }
+    public CurbCamOverlayController getCurbOverlay() { return curbOverlay; }
+    public TtsAnnouncer getTtsAnnouncer() { return ttsAnnouncer; }
     public boolean isHfpConnected() { return hfpConnected; }
     public String getDeviceName() { return deviceName; }
     public int getCallState() { return callState; }

@@ -61,7 +61,7 @@ public final class CarTelemetry {
 
     // OBD2 (ELM327 BLE/SPP)
     public volatile boolean obdConnected = false;
-    public volatile String obdStatus = "Idle (tap to enable)";
+    public volatile String obdStatus = "Auto-scanning paired OBD2...";
     public volatile String obdDeviceName = "";
     public volatile String obdVin = "";
     public volatile String obdSupportedPids = "";
@@ -152,9 +152,9 @@ public final class CarTelemetry {
     public volatile byte canRadarFl = -1, canRadarFml = -1, canRadarFmr = -1, canRadarFr = -1;
     public volatile byte canRadarBl = -1, canRadarBml = -1, canRadarBmr = -1, canRadarBr = -1;
 
-    // Performance Timer (Dragy Mode)
+    // Performance Timer (Passive Auto-Logger)
     public volatile boolean perfArmed = false;
-    public volatile String perfStatus = "Standstill to Auto-Arm";
+    public volatile String perfStatus = "Auto-ready at standstill";
     public volatile float best060Sec = -1f;
     public volatile float last060Sec = -1f;
     public volatile float best0100Sec = -1f;

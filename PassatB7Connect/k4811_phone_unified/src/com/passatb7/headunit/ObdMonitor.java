@@ -34,6 +34,7 @@ public final class ObdMonitor {
     private static final String KEY_OBD_NAME = "obd_name";
     private static final String KEY_OBD_BLE = "obd_force_ble";
     private static final String KEY_OBD_ENABLED = "obd_enabled";
+    private static final String KEY_OBD_USER_DISABLED = "obd_user_disabled";
 
     private final Context ctx;
     private final CarTelemetry telemetry;
@@ -69,6 +70,7 @@ public final class ObdMonitor {
                 .putString(KEY_OBD_NAME, name == null ? "" : name)
                 .putBoolean(KEY_OBD_BLE, forceBle)
                 .putBoolean(KEY_OBD_ENABLED, enabled)
+                .putBoolean(KEY_OBD_USER_DISABLED, !enabled)
                 .apply();
     }
 
@@ -88,10 +90,19 @@ public final class ObdMonitor {
         return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_OBD_ENABLED, false);
     }
 
+    public static boolean isUserDisabled(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_OBD_USER_DISABLED, false);
+    }
+
     public synchronized void startIfEnabled() {
-        if (!isEnabled(ctx)) {
+        if (isUserDisabled(ctx)) {
             telemetry.obdConnected = false;
-            telemetry.obdStatus = "Disabled (enable in UI)";
+            telemetry.obdStatus = "Paused in Settings";
+            return;
+        }
+        if (!isEnabled(ctx) && TextUtils.isEmpty(getSavedMac(ctx)) && findTargetDevice() == null) {
+            telemetry.obdConnected = false;
+            telemetry.obdStatus = "No paired OBD2 adapter";
             return;
         }
         start();

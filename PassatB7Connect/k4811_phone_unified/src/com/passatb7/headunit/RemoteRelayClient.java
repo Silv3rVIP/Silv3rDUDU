@@ -436,22 +436,26 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
         return liveShareToken;
     }
 
-    private void publishLiveSharePin(String tok) {
-        MqttLightClient c = mqtt;
+    private void publishLiveSharePin(final String tok) {
+        final MqttLightClient c = mqtt;
         if (c == null || !c.isConnected() || TextUtils.isEmpty(tok)) return;
-        try {
-            JSONObject pin = new JSONObject();
-            pin.put("ts", System.currentTimeMillis());
-            pin.put("lat", telemetry.lat);
-            pin.put("lon", telemetry.lon);
-            pin.put("spd", telemetry.effectiveSpeedKmh());
-            pin.put("heading", telemetry.bearing);
-            pin.put("zone", telemetry.activeGeofence);
-            byte[] enc = RemoteCrypto.encrypt(tok, pin.toString().getBytes(StandardCharsets.UTF_8));
-            // Share public topic matches browser Follow-My-Drive WSS subscriber: pb7/share/<tokenHash>
-            String shareTopic = RemoteCrypto.topicPrefix("share:" + tok) + "/live";
-            c.publish(shareTopic, enc);
-        } catch (Throwable ignored) {}
+        beatExec.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    JSONObject pin = new JSONObject();
+                    pin.put("ts", System.currentTimeMillis());
+                    pin.put("lat", telemetry.lat);
+                    pin.put("lon", telemetry.lon);
+                    pin.put("spd", telemetry.effectiveSpeedKmh());
+                    pin.put("heading", telemetry.bearing);
+                    pin.put("zone", telemetry.activeGeofence);
+                    byte[] enc = RemoteCrypto.encrypt(tok, pin.toString().getBytes(StandardCharsets.UTF_8));
+                    // Share public topic matches browser Follow-My-Drive WSS subscriber: pb7/share/<tokenHash>
+                    String shareTopic = RemoteCrypto.topicPrefix("share:" + tok) + "/live";
+                    c.publish(shareTopic, enc);
+                } catch (Throwable ignored) {}
+            }
+        });
     }
 
     public void sendExternalAlert(String kind, String msg) {
@@ -630,19 +634,23 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
         return "";
     }
 
-    private void sendSentryAlert(String kind, String msg) {
-        try {
-            JSONObject o = new JSONObject();
-            o.put("type", "sentry_alert");
-            o.put("kind", kind);
-            o.put("msg", msg);
-            o.put("ts", System.currentTimeMillis());
-            o.put("lat", telemetry.lat);
-            o.put("lon", telemetry.lon);
-            o.put("volt", telemetry.effectiveVoltage());
-            publishEncrypted(o.toString().getBytes(StandardCharsets.UTF_8));
-            if (tripDb != null) tripDb.logEvent("WARN", "SENTRY", msg);
-        } catch (Throwable ignored) {}
+    private void sendSentryAlert(final String kind, final String msg) {
+        beatExec.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("type", "sentry_alert");
+                    o.put("kind", kind);
+                    o.put("msg", msg);
+                    o.put("ts", System.currentTimeMillis());
+                    o.put("lat", telemetry.lat);
+                    o.put("lon", telemetry.lon);
+                    o.put("volt", telemetry.effectiveVoltage());
+                    publishEncrypted(o.toString().getBytes(StandardCharsets.UTF_8));
+                    if (tripDb != null) tripDb.logEvent("WARN", "SENTRY", msg);
+                } catch (Throwable ignored) {}
+            }
+        });
     }
 
     private void publishHeartbeat(final boolean immediate) {

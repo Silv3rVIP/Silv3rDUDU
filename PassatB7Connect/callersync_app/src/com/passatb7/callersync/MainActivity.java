@@ -100,8 +100,8 @@ public class MainActivity extends Activity {
     private double curFuelCal = 1.00;
     private boolean curGalaOn = true;
     private int curSpeedLimKmh = 0;
-    private boolean lastObdState = false, lastHudState = false, lastTtsState = true;
-    private Button btnObdToggle, btnHudToggle, btnTtsToggle, btnCamToggle, btnCamSentry;
+    private boolean lastHudState = false, lastTtsState = true;
+    private Button btnHudToggle, btnTtsToggle, btnCamToggle, btnCamSentry;
     private TextView tvFuelCalBanner;
     private double lastSuggestedFuelCal = 1.0;
 
@@ -540,24 +540,10 @@ public class MainActivity extends Activity {
         tvPerfCard.setTextSize(13);
         tvPerfCard.setPadding(0, dp(6), 0, dp(8));
         perfCard.addView(tvPerfCard);
-        LinearLayout pBtns = row2();
-        pBtns.addView(actionBtn("Arm Launch", 0xFF9D174D, new View.OnClickListener() {
-            @Override public void onClick(View v) { sendSimpleCmd("/api/perf/arm", "Launch timer armed!"); }
-        }), btnLp(0));
-        pBtns.addView(actionBtn("Runs History", 0xFF1E293B, new View.OnClickListener() {
+        perfCard.addView(actionBtn("Performance Runs History (Auto-Logged)", 0xFF1E293B, new View.OnClickListener() {
             @Override public void onClick(View v) { showPerfHistoryDialog(); }
-        }), btnLp(dp(8)));
-        perfCard.addView(pBtns);
+        }));
         col.addView(perfCard, cardLp(dp(10)));
-
-        LinearLayout tripBtns = row2();
-        tripBtns.addView(actionBtn("New / Split Trip", ACCENT_BLUE, new View.OnClickListener() {
-            @Override public void onClick(View v) { sendSimpleCmd("/api/trip/new", "New trip started"); }
-        }), btnLp(0));
-        tripBtns.addView(actionBtn("Finish & Save Park", 0xFF1E293B, new View.OnClickListener() {
-            @Override public void onClick(View v) { sendSimpleCmd("/api/trip/finish", "Trip saved"); }
-        }), btnLp(dp(8)));
-        col.addView(tripBtns, cardLp(dp(10)));
 
         // Vehicle Vitals
         LinearLayout v1 = row2();
@@ -597,14 +583,9 @@ public class MainActivity extends Activity {
         tvDpfDetails.setPadding(0, dp(6), 0, dp(10));
         dpfCard.addView(tvDpfDetails);
 
-        LinearLayout dpfBtns = row2();
-        dpfBtns.addView(actionBtn("+ Log Regen", 0xFF047857, new View.OnClickListener() {
-            @Override public void onClick(View v) { sendSimpleCmd("/api/dpf/mark?action=log", "Logged DPF regeneration!"); }
-        }), btnLp(0));
-        dpfBtns.addView(actionBtn("DPF History", 0xFF1E293B, new View.OnClickListener() {
+        dpfCard.addView(actionBtn("DPF History (Auto-Logged)", 0xFF1E293B, new View.OnClickListener() {
             @Override public void onClick(View v) { showDpfHistoryDialog(); }
-        }), btnLp(dp(8)));
-        dpfCard.addView(dpfBtns);
+        }));
         col.addView(dpfCard, cardLp(dp(10)));
 
         // Engine Faults & Warnings Card
@@ -625,16 +606,13 @@ public class MainActivity extends Activity {
         dtcCard.addView(tvDtcDetails);
 
         LinearLayout dtcBtns = row2();
-        dtcBtns.addView(actionBtn("Check Faults", ACCENT_BLUE, new View.OnClickListener() {
-            @Override public void onClick(View v) { sendSimpleCmd("/api/dtc/scan", "Checking vehicle fault codes..."); }
-        }), btnLp(0));
         dtcBtns.addView(actionBtn("Fault History", 0xFF1E293B, new View.OnClickListener() {
             @Override public void onClick(View v) { showDtcHistoryDialog(); }
+        }), btnLp(0));
+        dtcBtns.addView(actionBtn("Clear Fault Codes", 0xFF991B1B, new View.OnClickListener() {
+            @Override public void onClick(View v) { confirmClearDtcs(); }
         }), btnLp(dp(8)));
         dtcCard.addView(dtcBtns);
-        dtcCard.addView(actionBtn("Clear Fault Codes", 0xFF991B1B, new View.OnClickListener() {
-            @Override public void onClick(View v) { confirmClearDtcs(); }
-        }), cardLp(dp(8)));
         col.addView(dtcCard, cardLp(dp(10)));
 
         // Live Engine Adapter & Car Display Card
@@ -647,24 +625,15 @@ public class MainActivity extends Activity {
         obdCard.addView(obdHdr);
 
         tvObdDetails = new TextView(this);
-        tvObdDetails.setText("Engine adapter ready");
+        tvObdDetails.setText("Engine adapter auto-connect active");
         tvObdDetails.setTextColor(0xFFE2E8F0);
         tvObdDetails.setTextSize(13);
         tvObdDetails.setPadding(0, dp(6), 0, dp(10));
         obdCard.addView(tvObdDetails);
 
-        LinearLayout obdBtns1 = row2();
-        btnObdToggle = actionBtn("Start Engine Adapter", 0xFF059669, new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                sendSimpleCmd(lastObdState ? "/api/obd/stop" : "/api/obd/start",
-                        lastObdState ? "Engine adapter paused" : "Engine adapter active");
-            }
-        });
-        obdBtns1.addView(btnObdToggle, btnLp(0));
-        obdBtns1.addView(actionBtn("Live Sensor Scope", 0xFF0284C7, new View.OnClickListener() {
+        obdCard.addView(actionBtn("Live Sensor Scope", 0xFF0284C7, new View.OnClickListener() {
             @Override public void onClick(View v) { showOscilloscopeDialog(); }
-        }), btnLp(dp(8)));
-        obdCard.addView(obdBtns1);
+        }));
 
         LinearLayout obdBtns2 = row2();
         btnHudToggle = actionBtn("Headunit HUD: OFF", 0xFF0F766E, new View.OnClickListener() {
@@ -2041,11 +2010,7 @@ public class MainActivity extends Activity {
         }
 
         boolean obdOn = d.optBoolean("obdConnected", false);
-        lastObdState = obdOn;
-        if (btnObdToggle != null) {
-            btnObdToggle.setText(obdOn ? "Pause Engine Adapter" : "Start Engine Adapter");
-        }
-        String obdSt = d.optString("obdStatus", "Idle");
+        String obdSt = d.optString("obdStatus", "Auto-scanning");
         if (obdOn) {
             double boost = d.optDouble("obdBoostBar", 0.0);
             tvObdDetails.setText(String.format(Locale.US,

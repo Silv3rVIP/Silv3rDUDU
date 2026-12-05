@@ -1768,7 +1768,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
         return out;
     }
 
-    // ---- Performance Timer (Dragy Mode: 0-100, 80-120, 1/4 Mile) ----
+    // ---- Performance Timer (Passive Auto-Logger: 0-100, 80-120, 1/4 Mile, 100-0) ----
     public synchronized void armPerfTimer(CarTelemetry t) {
         launchReady = t != null && t.effectiveSpeedKmh() < 2.5f;
         launchStartMs = 0L;
@@ -1777,7 +1777,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
         hitQtrInRun = false;
         if (t != null) {
             t.perfArmed = launchReady;
-            t.perfStatus = launchReady ? "ARMED! Floor it from 0 km/h" : "Stop car (<2 km/h) to Arm 0-100";
+            t.perfStatus = launchReady ? "Auto-ready · Launch to record 0-100 & 1/4mi" : "Auto-ready at standstill";
         }
     }
 
@@ -1798,7 +1798,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
             runPeakBoostBar = 0f;
             runPeakRpm = 0;
             t.perfArmed = true;
-            t.perfStatus = "ARMED · Launch to record 0-100 & 1/4mi";
+            t.perfStatus = "Auto-ready · Launch to record 0-100 & 1/4mi";
         } else if (launchReady && launchStartMs == 0L && spd >= 2.8f) {
             launchStartMs = now - Math.min(400L, dt / 2L);
             launchStartSpeed = spd;
@@ -1806,7 +1806,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
             launchLat = t.lat;
             launchLon = t.lon;
             launchDistM = (spd / 3.6) * (dt / 1000.0) * 0.5;
-            t.perfStatus = "TIMING LAUNCH...";
+            t.perfStatus = "Recording launch...";
         } else if (launchStartMs > 0L) {
             if (boostBar > runPeakBoostBar) runPeakBoostBar = boostBar;
             if (rpm > runPeakRpm) runPeakRpm = rpm;
@@ -1829,7 +1829,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 launchReady = false;
                 launchStartMs = 0L;
                 t.perfArmed = false;
-                t.perfStatus = t.last0100Sec > 0 ? String.format("Last 0-100: %.2fs", t.last0100Sec) : "Standstill to Re-Arm";
+                t.perfStatus = t.last0100Sec > 0 ? String.format("Last 0-100: %.2fs", t.last0100Sec) : "Standstill resets timer";
             }
         }
 
