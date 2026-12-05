@@ -100,7 +100,7 @@ public class PassatWidgetProvider extends AppWidgetProvider {
         rv.setOnClickPendingIntent(R.id.widget_root, PendingIntent.getActivity(ctx, 1, openMain, flags));
 
         Intent openCam = new Intent(ctx, MainActivity.class);
-        openCam.putExtra("extra_tab", 2);
+        openCam.putExtra("extra_tab", 4);
         openCam.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         rv.setOnClickPendingIntent(R.id.w_btn_cam, PendingIntent.getActivity(ctx, 2, openCam, flags));
 
@@ -109,7 +109,7 @@ public class PassatWidgetProvider extends AppWidgetProvider {
             findCar = new Intent(Intent.ACTION_VIEW, Uri.parse(String.format(Locale.US, "geo:%f,%f?q=%f,%f(VW+Passat+B7)", pLat, pLon, pLat, pLon)));
         } else {
             findCar = new Intent(ctx, MainActivity.class);
-            findCar.putExtra("extra_tab", 1);
+            findCar.putExtra("extra_tab", 3);
         }
         rv.setOnClickPendingIntent(R.id.w_btn_find, PendingIntent.getActivity(ctx, 3, findCar, flags));
 

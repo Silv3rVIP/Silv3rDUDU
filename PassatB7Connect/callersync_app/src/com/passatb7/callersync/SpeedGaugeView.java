@@ -33,7 +33,7 @@ public final class SpeedGaugeView extends View {
         super(context);
         trackPaint.setStyle(Paint.Style.STROKE);
         trackPaint.setStrokeCap(Paint.Cap.ROUND);
-        trackPaint.setColor(0xFF1E293B);
+        trackPaint.setColor(0xFF162235);
 
         speedArcPaint.setStyle(Paint.Style.STROKE);
         speedArcPaint.setStrokeCap(Paint.Cap.ROUND);
@@ -47,6 +47,7 @@ public final class SpeedGaugeView extends View {
 
         unitTextPaint.setColor(0xFF94A3B8);
         unitTextPaint.setTextAlign(Paint.Align.CENTER);
+        unitTextPaint.setTypeface(Typeface.DEFAULT_BOLD);
 
         subTextPaint.setColor(0xFF38BDF8);
         subTextPaint.setTextAlign(Paint.Align.CENTER);
@@ -68,7 +69,7 @@ public final class SpeedGaugeView extends View {
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         int w = MeasureSpec.getSize(widthMeasureSpec);
-        int h = Math.round(236 * getResources().getDisplayMetrics().density);
+        int h = Math.round(248 * getResources().getDisplayMetrics().density);
         setMeasuredDimension(w, h);
     }
 
@@ -78,11 +79,11 @@ public final class SpeedGaugeView extends View {
         float w = getWidth();
         float h = getHeight();
         float cx = w * 0.5f;
-        float cy = h * 0.53f;
-        float rOuter = Math.min(w * 0.38f, h * 0.44f);
-        float strokeOuter = rOuter * 0.14f;
-        float rInner = rOuter - strokeOuter * 1.45f;
-        float strokeInner = strokeOuter * 0.52f;
+        float cy = h * 0.52f;
+        float rOuter = Math.min(w * 0.40f, h * 0.44f);
+        float strokeOuter = rOuter * 0.145f;
+        float rInner = rOuter - strokeOuter * 1.42f;
+        float strokeInner = strokeOuter * 0.55f;
 
         outerRect.set(cx - rOuter, cy - rOuter, cx + rOuter, cy + rOuter);
         innerRect.set(cx - rInner, cy - rInner, cx + rInner, cy + rInner);
@@ -101,32 +102,38 @@ public final class SpeedGaugeView extends View {
         // TDI Diesel RPM Arc (redline at 5000 RPM)
         trackPaint.setStrokeWidth(strokeInner);
         canvas.drawArc(innerRect, 135f, 270f, false, trackPaint);
+        int rpmColor = 0xFF38BDF8;
         if (rpm > 0) {
             float rpmFrac = Math.min(1f, rpm / 5200f);
+            rpmColor = rpm > 4000 ? 0xFFEF4444
+                    : (rpm > 2300 ? 0xFFF59E0B
+                    : (rpm >= 1400 ? 0xFF10B981 : 0xFF38BDF8));
             rpmArcPaint.setStrokeWidth(strokeInner);
-            rpmArcPaint.setColor(rpm > 4000 ? 0xFFEF4444 : (rpm >= 1400 && rpm <= 2300 ? 0xFF10B981 : 0xFF38BDF8));
+            rpmArcPaint.setColor(rpmColor);
             canvas.drawArc(innerRect, 135f, 270f * rpmFrac, false, rpmArcPaint);
         }
 
-        speedTextPaint.setTextSize(rOuter * 0.60f);
-        speedTextPaint.setColor(online ? Color.WHITE : 0xFF64748B);
+        speedTextPaint.setTextSize(rOuter * 0.66f);
+        speedTextPaint.setColor(online ? 0xFFF8FAFC : 0xFF64748B);
         canvas.drawText(String.format(Locale.US, "%.0f", speedKmh), cx, cy + rOuter * 0.14f, speedTextPaint);
 
-        unitTextPaint.setTextSize(rOuter * 0.15f);
+        unitTextPaint.setTextSize(rOuter * 0.155f);
+        unitTextPaint.setColor(0xFF94A3B8);
         canvas.drawText("km/h", cx, cy + rOuter * 0.34f, unitTextPaint);
 
-        subTextPaint.setTextSize(rOuter * 0.145f);
-        String rpmStr = (rpm >= 0) ? (rpm + " RPM") : ("MAX " + String.format(Locale.US, "%.0f km/h", maxSpeedKmh));
+        subTextPaint.setTextSize(rOuter * 0.165f);
+        subTextPaint.setColor(rpm >= 0 ? rpmColor : 0xFF94A3B8);
+        String rpmStr = (rpm >= 0) ? String.format(Locale.US, "%,d RPM", rpm) : ("MAX " + String.format(Locale.US, "%.0f km/h", maxSpeedKmh));
         canvas.drawText(rpmStr, cx, cy - rOuter * 0.25f, subTextPaint);
 
-        float bw = rOuter * 1.18f;
-        float bh = rOuter * 0.30f;
+        float bw = rOuter * 1.32f;
+        float bh = rOuter * 0.32f;
         RectF pill = new RectF(cx - bw * 0.5f, cy + rOuter * 0.54f, cx + bw * 0.5f, cy + rOuter * 0.54f + bh);
-        badgePaint.setColor(online ? 0xFF1E3A8A : 0xFF1E293B);
+        badgePaint.setColor(online ? 0xFF172554 : 0xFF131C2B);
         canvas.drawRoundRect(pill, bh * 0.5f, bh * 0.5f, badgePaint);
-        unitTextPaint.setColor(Color.WHITE);
-        unitTextPaint.setTextSize(bh * 0.46f);
-        canvas.drawText(gearText + "  ·  " + extraBadge, cx, pill.centerY() + bh * 0.17f, unitTextPaint);
+        unitTextPaint.setColor(online ? 0xFFF8FAFC : 0xFF94A3B8);
+        unitTextPaint.setTextSize(bh * 0.45f);
+        canvas.drawText(gearText + "  ·  " + extraBadge, cx, pill.centerY() + bh * 0.16f, unitTextPaint);
         unitTextPaint.setColor(0xFF94A3B8);
     }
 }
