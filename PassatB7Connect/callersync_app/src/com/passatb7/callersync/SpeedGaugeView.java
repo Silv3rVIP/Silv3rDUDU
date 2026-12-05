@@ -69,7 +69,7 @@ public final class SpeedGaugeView extends View {
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         int w = MeasureSpec.getSize(widthMeasureSpec);
-        int h = Math.round(248 * getResources().getDisplayMetrics().density);
+        int h = Math.round(228 * getResources().getDisplayMetrics().density);
         setMeasuredDimension(w, h);
     }
 

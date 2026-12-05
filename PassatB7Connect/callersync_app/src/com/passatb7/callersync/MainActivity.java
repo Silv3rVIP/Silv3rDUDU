@@ -105,10 +105,11 @@ public class MainActivity extends Activity {
     private OscilloscopeView diagScopeView;
     private TextView tvDtcDetails, tvDpfDetails, tvObdDetails;
     private TextView tvUdsBoostCard, tvUdsRailCard, tvUdsEgtBankCard, tvUdsDsgCard;
-    private TextView tvOilRailCard, tvDpfSummary, tvDriveIdleCard, tvTdiCoachCard, tvPerfCard;
+    private TextView tvOilRailCard, tvTurboInjCard, tvDpfSummary, tvDriveIdleCard, tvTdiCoachCard, tvPerfCard;
 
     // Screen 3: Service & Expense Logs (Inline Forms + Garage)
     private Button btnFormFuelTab, btnFormServiceTab;
+    private int activeServiceForm = 1; // 0=collapsed, 1=fuel, 2=service/notes
     private LinearLayout inlineFuelFormBox, inlineServiceFormBox;
     private EditText etInlineFuelOdo, etInlineFuelLit, etInlineFuelPrice, etInlineFuelStation;
     private CheckBox cbInlineFuelFull;
@@ -382,13 +383,15 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG_PAGE);
 
-        // Top Bar (Compact Header + Quick Secondary Access + Connection Status)
+        // Top Bar Row 1: Brand/Title (never crushed) + Volt/Connection Pills + Menu
+        LinearLayout topWrap = new LinearLayout(this);
+        topWrap.setOrientation(LinearLayout.VERTICAL);
+        topWrap.setBackgroundColor(0xFF0A101B);
+
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setBackgroundColor(0xFF0A101B);
-        int p = dp(12);
-        top.setPadding(p, dp(12), p, dp(10));
+        top.setPadding(dp(14), dp(12), dp(14), dp(8));
 
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
@@ -396,65 +399,61 @@ public class MainActivity extends Activity {
         tvBrand.setText("VW PASSAT B7 · 2.0 TDI DSG");
         tvBrand.setTextColor(ACCENT_CYAN);
         tvBrand.setTextSize(10);
+        tvBrand.setSingleLine(true);
+        tvBrand.setEllipsize(TextUtils.TruncateAt.END);
         tvBrand.setTypeface(Typeface.DEFAULT_BOLD);
         titleCol.addView(tvBrand);
 
         TextView tvTitle = new TextView(this);
         tvTitle.setText("Drive Assistant");
         tvTitle.setTextColor(0xFFF8FAFC);
-        tvTitle.setTextSize(17);
+        tvTitle.setTextSize(18);
+        tvTitle.setSingleLine(true);
+        tvTitle.setEllipsize(TextUtils.TruncateAt.END);
         tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
         titleCol.addView(tvTitle);
         top.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        String[] secLabels = {"Map", "360°", "Sync"};
-        final int[] secTabs = {TAB_MAP, TAB_CAM, TAB_SYNC};
-        for (int i = 0; i < 3; i++) {
-            final int targetTab = secTabs[i];
-            Button sb = new Button(this);
-            sb.setText(secLabels[i]);
-            sb.setAllCaps(false);
-            sb.setMinWidth(0);
-            sb.setMinimumWidth(0);
-            sb.setMinHeight(0);
-            sb.setMinimumHeight(0);
-            sb.setTextSize(11);
-            sb.setTypeface(Typeface.DEFAULT_BOLD);
-            sb.setPadding(dp(9), 0, dp(9), 0);
-            sb.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { switchTab(targetTab); }
-            });
-            topNavBtns[i] = sb;
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-2, dp(32));
-            slp.rightMargin = dp(5);
-            top.addView(sb, slp);
-        }
-
         tvHeaderVolt = pill("-- V", 0xFF151E2E, 0xFFE2E8F0);
+        tvHeaderVolt.setSingleLine(true);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-2, -2);
-        vlp.rightMargin = dp(5);
+        vlp.rightMargin = dp(6);
         top.addView(tvHeaderVolt, vlp);
 
         tvHeaderConn = pill("OFFLINE", 0xFF151E2E, 0xFF94A3B8);
+        tvHeaderConn.setSingleLine(true);
+        tvHeaderConn.setMaxWidth(dp(120));
+        tvHeaderConn.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
-        clp.rightMargin = dp(5);
+        clp.rightMargin = dp(6);
         top.addView(tvHeaderConn, clp);
 
-        Button btnHeaderMenu = new Button(this);
-        btnHeaderMenu.setText("⋮");
-        btnHeaderMenu.setTextColor(Color.WHITE);
-        btnHeaderMenu.setTextSize(17);
-        btnHeaderMenu.setTypeface(Typeface.DEFAULT_BOLD);
-        btnHeaderMenu.setPadding(dp(8), 0, dp(8), 0);
-        GradientDrawable mbg = new GradientDrawable();
-        mbg.setColor(0xFF151E2E);
-        mbg.setCornerRadius(dp(10));
-        btnHeaderMenu.setBackground(mbg);
-        btnHeaderMenu.setOnClickListener(new View.OnClickListener() {
+        Button btnHeaderMenu = chipBtn("⋮", 0xFF151E2E, new View.OnClickListener() {
             @Override public void onClick(View v) { showHeaderMenu(v); }
         });
-        top.addView(btnHeaderMenu, new LinearLayout.LayoutParams(dp(34), dp(32)));
-        root.addView(top);
+        btnHeaderMenu.setTextSize(17);
+        top.addView(btnHeaderMenu, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        topWrap.addView(top);
+
+        // Top Bar Row 2: Clean Secondary Quick Access Strip (Map & Trips, 360 Cam, Sync & Settings)
+        LinearLayout secRow = new LinearLayout(this);
+        secRow.setOrientation(LinearLayout.HORIZONTAL);
+        secRow.setPadding(dp(12), 0, dp(12), dp(10));
+        String[] secLabels = {"Map & Trips", "360° Cam", "Sync & Settings"};
+        final int[] secTabs = {TAB_MAP, TAB_CAM, TAB_SYNC};
+        for (int i = 0; i < 3; i++) {
+            final int targetTab = secTabs[i];
+            Button sb = chipBtn(secLabels[i], 0xFF151E2E, new View.OnClickListener() {
+                @Override public void onClick(View v) { switchTab(targetTab); }
+            });
+            sb.setTextSize(12);
+            topNavBtns[i] = sb;
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, dp(34), 1f);
+            if (i > 0) slp.leftMargin = dp(6);
+            secRow.addView(sb, slp);
+        }
+        topWrap.addView(secRow);
+        root.addView(topWrap);
 
         FrameLayout contentFrame = new FrameLayout(this);
         tabPages[TAB_DRIVE] = buildDriveTab();
@@ -625,7 +624,7 @@ public class MainActivity extends Activity {
         udsHdr.setTextSize(12);
         udsHdr.setTypeface(Typeface.DEFAULT_BOLD);
         udsTop.addView(udsHdr, new LinearLayout.LayoutParams(0, -2, 1f));
-        udsTop.addView(actionBtn("Full Scope", 0xFF0284C7, new View.OnClickListener() {
+        udsTop.addView(chipBtn("Full Scope", 0xFF0284C7, new View.OnClickListener() {
             @Override public void onClick(View v) { showOscilloscopeDialog(); }
         }), new LinearLayout.LayoutParams(-2, dp(34)));
         udsCard.addView(udsTop);
@@ -655,6 +654,7 @@ public class MainActivity extends Activity {
 
         LinearLayout u3 = row2();
         tvOilRailCard = addStatCard(u3, "OIL WARMUP & FLOW", "--", ACCENT_CYAN);
+        tvTurboInjCard = addStatCard(u3, "TURBO · INJECTORS", "--", ACCENT_GREEN);
         udsCard.addView(u3, cardLp(dp(8)));
         col.addView(udsCard, cardLp(dp(10)));
 
@@ -803,12 +803,12 @@ public class MainActivity extends Activity {
         rTop.setOrientation(LinearLayout.HORIZONTAL);
         rTop.setGravity(Gravity.CENTER_VERTICAL);
 
-        btnPlayPause = actionBtn("▶ Play", ACCENT_GREEN, new View.OnClickListener() {
+        btnPlayPause = chipBtn("▶ Play", ACCENT_GREEN, new View.OnClickListener() {
             @Override public void onClick(View v) { MapWebHelper.togglePlay(mapWeb); }
         });
         rTop.addView(btnPlayPause, new LinearLayout.LayoutParams(-2, dp(34)));
 
-        btnPlaySpeed = actionBtn("2x", 0xFF1E293B, new View.OnClickListener() {
+        btnPlaySpeed = chipBtn("2x", 0xFF1E293B, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 replayMult = (replayMult == 1) ? 2 : (replayMult == 2 ? 5 : (replayMult == 5 ? 10 : 1));
                 btnPlaySpeed.setText(replayMult + "x");
@@ -1016,12 +1016,12 @@ public class MainActivity extends Activity {
         dvrTitle.setTextSize(12);
         dvrTitle.setTypeface(Typeface.DEFAULT_BOLD);
         dvrTop.addView(dvrTitle, new LinearLayout.LayoutParams(0, -2, 1f));
-        dvrTop.addView(actionBtn("5-Angle Burst", 0xFF0F766E, new View.OnClickListener() {
+        dvrTop.addView(chipBtn("5-Angle Burst", 0xFF0F766E, new View.OnClickListener() {
             @Override public void onClick(View v) { triggerWalkaroundBurst(); }
         }), new LinearLayout.LayoutParams(-2, dp(36)));
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-2, dp(36));
         dlp.leftMargin = dp(6);
-        dvrTop.addView(actionBtn("Load Clips", 0xFF1E293B, new View.OnClickListener() {
+        dvrTop.addView(chipBtn("Load Clips", 0xFF1E293B, new View.OnClickListener() {
             @Override public void onClick(View v) { refreshDvrListAsync(); }
         }), dlp);
         dvrCard.addView(dvrTop);
@@ -1041,7 +1041,7 @@ public class MainActivity extends Activity {
         pkTitle.setTextSize(11);
         pkTitle.setTypeface(Typeface.DEFAULT_BOLD);
         parkTop.addView(pkTitle, new LinearLayout.LayoutParams(0, -2, 1f));
-        parkTop.addView(actionBtn("Fetch from Car", 0xFF1E293B, new View.OnClickListener() {
+        parkTop.addView(chipBtn("Fetch from Car", 0xFF1E293B, new View.OnClickListener() {
             @Override public void onClick(View v) { fetchParkSnapAsync(); }
         }), new LinearLayout.LayoutParams(-2, dp(34)));
         parkCard.addView(parkTop);
@@ -1072,58 +1072,75 @@ public class MainActivity extends Activity {
 
         // Structured Form Mode Switcher (Fuel Fill-Up vs Oil/Filter Service & Notes)
         LinearLayout modeRow = row2();
-        btnFormFuelTab = actionBtn("Log Fuel Fill-Up", ACCENT_GREEN, new View.OnClickListener() {
-            @Override public void onClick(View v) { setServiceFormMode(true); }
+        btnFormFuelTab = actionBtn("Fuel Fill-Up", ACCENT_GREEN, new View.OnClickListener() {
+            @Override public void onClick(View v) { setServiceFormMode(activeServiceForm == 1 ? 0 : 1); }
         });
         modeRow.addView(btnFormFuelTab, btnLp(0));
         btnFormServiceTab = actionBtn("Oil / Service & Notes", 0xFF151E2E, new View.OnClickListener() {
-            @Override public void onClick(View v) { setServiceFormMode(false); }
+            @Override public void onClick(View v) { setServiceFormMode(activeServiceForm == 2 ? 0 : 2); }
         });
         modeRow.addView(btnFormServiceTab, btnLp(dp(8)));
         col.addView(modeRow, cardLp(0));
 
         // Structured Form A: Fuel Fill-Up
         inlineFuelFormBox = cardLayout();
+        inlineFuelFormBox.setPadding(dp(14), dp(12), dp(14), dp(14));
+        LinearLayout fHdrRow = row2();
+        fHdrRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView fHdr = new TextView(this);
         fHdr.setText("NEW FUEL FILL-UP (DIESEL)");
         fHdr.setTextColor(ACCENT_GREEN);
         fHdr.setTextSize(12);
         fHdr.setTypeface(Typeface.DEFAULT_BOLD);
-        inlineFuelFormBox.addView(fHdr);
+        fHdrRow.addView(fHdr, new LinearLayout.LayoutParams(0, -2, 1f));
+        fHdrRow.addView(chipBtn("Hide", 0xFF151E2E, new View.OnClickListener() {
+            @Override public void onClick(View v) { setServiceFormMode(0); }
+        }), new LinearLayout.LayoutParams(-2, dp(28)));
+        inlineFuelFormBox.addView(fHdrRow);
 
         LinearLayout fRow1 = row2();
         etInlineFuelOdo = inlineField(fRow1, "Odometer (km)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, "", 0);
-        etInlineFuelLit = inlineField(fRow1, "Liters (e.g. 52.4)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, "", dp(8));
-        inlineFuelFormBox.addView(fRow1, cardLp(dp(6)));
+        etInlineFuelLit = inlineField(fRow1, "Liters", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, "", dp(8));
+        inlineFuelFormBox.addView(fRow1, cardLp(dp(8)));
 
         LinearLayout fRow2 = row2();
         etInlineFuelPrice = inlineField(fRow2, "Price / Liter (" + curSym + ")", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL,
                 String.format(Locale.US, "%.2f", curFuelPrice), 0);
         etInlineFuelStation = inlineField(fRow2, "Station", InputType.TYPE_CLASS_TEXT, "", dp(8));
-        inlineFuelFormBox.addView(fRow2, cardLp(dp(6)));
+        inlineFuelFormBox.addView(fRow2, cardLp(dp(8)));
 
         cbInlineFuelFull = new CheckBox(this);
         cbInlineFuelFull.setText("Full Tank Fill-Up (calculates L/100km)");
-        cbInlineFuelFull.setTextColor(0xFFE2E8F0);
+        cbInlineFuelFull.setTextColor(0xFFF8FAFC);
         cbInlineFuelFull.setTextSize(13);
         cbInlineFuelFull.setChecked(true);
-        cbInlineFuelFull.setPadding(0, dp(6), 0, dp(6));
+        if (Build.VERSION.SDK_INT >= 21) {
+            cbInlineFuelFull.setButtonTintList(android.content.res.ColorStateList.valueOf(ACCENT_GREEN));
+        }
+        cbInlineFuelFull.setPadding(dp(4), dp(10), 0, dp(10));
         inlineFuelFormBox.addView(cbInlineFuelFull);
 
         inlineFuelFormBox.addView(actionBtn("Save Fuel Fill-Up", ACCENT_GREEN, new View.OnClickListener() {
             @Override public void onClick(View v) { submitInlineFuelForm(); }
-        }), cardLp(dp(4)));
-        col.addView(inlineFuelFormBox, cardLp(dp(8)));
+        }), new LinearLayout.LayoutParams(-1, dp(48)));
+        col.addView(inlineFuelFormBox, cardLp(dp(10)));
 
         // Structured Form B: Oil / Filter Service & Maintenance Notes
         inlineServiceFormBox = cardLayout();
+        inlineServiceFormBox.setPadding(dp(14), dp(12), dp(14), dp(14));
         inlineServiceFormBox.setVisibility(View.GONE);
+        LinearLayout sHdrRow = row2();
+        sHdrRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView sHdr = new TextView(this);
-        sHdr.setText("LOG OIL / FILTER SERVICE & MAINTENANCE NOTES");
+        sHdr.setText("OIL / FILTER SERVICE & MAINTENANCE NOTES");
         sHdr.setTextColor(ACCENT_CYAN);
         sHdr.setTextSize(12);
         sHdr.setTypeface(Typeface.DEFAULT_BOLD);
-        inlineServiceFormBox.addView(sHdr);
+        sHdrRow.addView(sHdr, new LinearLayout.LayoutParams(0, -2, 1f));
+        sHdrRow.addView(chipBtn("Hide", 0xFF151E2E, new View.OnClickListener() {
+            @Override public void onClick(View v) { setServiceFormMode(0); }
+        }), new LinearLayout.LayoutParams(-2, dp(28)));
+        inlineServiceFormBox.addView(sHdrRow);
 
         // Quick-fill preset chips for common VW 2.0 TDI DSG services
         HorizontalScrollView presetScroll = new HorizontalScrollView(this);
@@ -1138,13 +1155,13 @@ public class MainActivity extends Activity {
         };
         for (int i = 0; i < presets.length; i++) {
             final String[] pr = presets[i];
-            Button pb = actionBtn(pr[0], 0xFF151E2E, new View.OnClickListener() {
+            Button pb = chipBtn(pr[0], 0xFF151E2E, new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     try { spInlineSvcCat.setSelection(Integer.parseInt(pr[1])); } catch (Throwable ignored) {}
                     etInlineSvcTitle.setText(pr[2]);
                 }
             });
-            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, dp(36));
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-2, dp(34));
             if (i > 0) plp.leftMargin = dp(6);
             presetRow.addView(pb, plp);
         }
@@ -1167,28 +1184,28 @@ public class MainActivity extends Activity {
         spBg.setCornerRadius(dp(10));
         spBg.setStroke(1, STROKE_CARD);
         spInlineSvcCat.setBackground(spBg);
-        inlineServiceFormBox.addView(spInlineSvcCat, new LinearLayout.LayoutParams(-1, dp(42)));
+        inlineServiceFormBox.addView(spInlineSvcCat, new LinearLayout.LayoutParams(-1, dp(44)));
 
         final String todayIso = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
         LinearLayout sRow1 = row2();
         etInlineSvcDate = inlineField(sRow1, "Date (YYYY-MM-DD)", InputType.TYPE_CLASS_TEXT, todayIso, 0);
         etInlineSvcCost = inlineField(sRow1, "Total Cost (" + curSym + ")", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, "", dp(8));
-        inlineServiceFormBox.addView(sRow1, cardLp(dp(6)));
+        inlineServiceFormBox.addView(sRow1, cardLp(dp(8)));
 
         LinearLayout sRowTitle = new LinearLayout(this);
         sRowTitle.setOrientation(LinearLayout.HORIZONTAL);
         etInlineSvcTitle = inlineField(sRowTitle, "Service Title (e.g. Castrol 5W-30 + Mann Filter)", InputType.TYPE_CLASS_TEXT, "", 0);
-        inlineServiceFormBox.addView(sRowTitle, cardLp(dp(6)));
+        inlineServiceFormBox.addView(sRowTitle, cardLp(dp(8)));
 
         LinearLayout sRow2 = row2();
         etInlineSvcOdo = inlineField(sRow2, "Odometer (km)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, "", 0);
         etInlineSvcDue = inlineField(sRow2, "Next Due (km, opt.)", InputType.TYPE_CLASS_NUMBER, "", dp(8));
-        inlineServiceFormBox.addView(sRow2, cardLp(dp(6)));
+        inlineServiceFormBox.addView(sRow2, cardLp(dp(8)));
 
         LinearLayout sRowNotes = new LinearLayout(this);
         sRowNotes.setOrientation(LinearLayout.HORIZONTAL);
         etInlineSvcNotes = inlineField(sRowNotes, "Maintenance Notes (parts, mechanic, viscosity...)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE, "", 0);
-        inlineServiceFormBox.addView(sRowNotes, cardLp(dp(6)));
+        inlineServiceFormBox.addView(sRowNotes, cardLp(dp(8)));
 
         LinearLayout recRow = row2();
         recRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1197,7 +1214,7 @@ public class MainActivity extends Activity {
         tvInlineReceiptLbl.setTextColor(TEXT_MUTED);
         tvInlineReceiptLbl.setTextSize(12);
         recRow.addView(tvInlineReceiptLbl, new LinearLayout.LayoutParams(0, -2, 1f));
-        recRow.addView(actionBtn("Attach Receipt", 0xFF334155, new View.OnClickListener() {
+        recRow.addView(chipBtn("Attach Receipt", 0xFF334155, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 receiptPickerForInline = true;
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -1205,13 +1222,15 @@ public class MainActivity extends Activity {
                 i.setType("image/*");
                 try { startActivityForResult(i, REQ_RECEIPT_PHOTO); } catch (Throwable ignored) {}
             }
-        }), new LinearLayout.LayoutParams(-2, dp(38)));
-        inlineServiceFormBox.addView(recRow, cardLp(dp(8)));
+        }), new LinearLayout.LayoutParams(-2, dp(36)));
+        inlineServiceFormBox.addView(recRow, cardLp(dp(10)));
 
+        LinearLayout.LayoutParams saveSvcLp = new LinearLayout.LayoutParams(-1, dp(48));
+        saveSvcLp.topMargin = dp(10);
         inlineServiceFormBox.addView(actionBtn("Save Service / Note", ACCENT_BLUE, new View.OnClickListener() {
             @Override public void onClick(View v) { submitInlineServiceForm(); }
-        }), cardLp(dp(10)));
-        col.addView(inlineServiceFormBox, cardLp(dp(8)));
+        }), saveSvcLp);
+        col.addView(inlineServiceFormBox, cardLp(dp(10)));
 
         LinearLayout garTools = row2();
         garTools.addView(actionBtn("Settings & GALA+", 0xFF151E2E, new View.OnClickListener() {
@@ -1268,7 +1287,7 @@ public class MainActivity extends Activity {
         hTxt.setTextSize(11);
         hTxt.setTypeface(Typeface.DEFAULT_BOLD);
         hdr.addView(hTxt, new LinearLayout.LayoutParams(0, -2, 1f));
-        hdr.addView(actionBtn("+ All", 0xFF1E293B, new View.OnClickListener() {
+        hdr.addView(chipBtn("+ All", 0xFF1E293B, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (lastGarageObj != null) {
                     expandedGroups.addAll(LogGroupHelper.collectAllGroupKeys(combineGarageItems(lastGarageObj), "G:", "ts"));
@@ -1276,7 +1295,7 @@ public class MainActivity extends Activity {
                 }
             }
         }), new LinearLayout.LayoutParams(-2, dp(32)));
-        Button bFoldGar = actionBtn("- Fold", 0xFF1E293B, new View.OnClickListener() {
+        Button bFoldGar = chipBtn("- Fold", 0xFF1E293B, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 removeKeysWithPrefix("G:");
                 if (lastGarageObj != null) renderGarage(lastGarageObj);
@@ -1285,7 +1304,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams fglp = new LinearLayout.LayoutParams(-2, dp(32));
         fglp.leftMargin = dp(5);
         hdr.addView(bFoldGar, fglp);
-        Button bRefGar = actionBtn("Refresh", ACCENT_BLUE, new View.OnClickListener() {
+        Button bRefGar = chipBtn("Refresh", ACCENT_BLUE, new View.OnClickListener() {
             @Override public void onClick(View v) { refreshGarageAsync(); }
         });
         LinearLayout.LayoutParams rglp = new LinearLayout.LayoutParams(-2, dp(32));
@@ -1326,7 +1345,7 @@ public class MainActivity extends Activity {
         vpTitle.setTextSize(11);
         vpTitle.setTypeface(Typeface.DEFAULT_BOLD);
         vpTop.addView(vpTitle, new LinearLayout.LayoutParams(0, -2, 1f));
-        vpTop.addView(actionBtn("Edit / Purchase", ACCENT_BLUE, new View.OnClickListener() {
+        vpTop.addView(chipBtn("Edit / Purchase", ACCENT_BLUE, new View.OnClickListener() {
             @Override public void onClick(View v) { showVehicleProfileDialog(); }
         }), new LinearLayout.LayoutParams(-2, dp(32)));
         vpCard.addView(vpTop);
@@ -1405,7 +1424,7 @@ public class MainActivity extends Activity {
         stTitle.setTextSize(11);
         stTitle.setTypeface(Typeface.DEFAULT_BOLD);
         stTop.addView(stTitle, new LinearLayout.LayoutParams(0, -2, 1f));
-        stTop.addView(actionBtn("Fullscreen", 0xFF1E293B, new View.OnClickListener() {
+        stTop.addView(chipBtn("Fullscreen", 0xFF1E293B, new View.OnClickListener() {
             @Override public void onClick(View v) { openFullscreen3DStudio(); }
         }), new LinearLayout.LayoutParams(-2, dp(30)));
         studioCard.addView(stTop);
@@ -1441,22 +1460,23 @@ public class MainActivity extends Activity {
         return sv;
     }
 
-    private void setServiceFormMode(boolean fuelMode) {
-        if (inlineFuelFormBox != null) inlineFuelFormBox.setVisibility(fuelMode ? View.VISIBLE : View.GONE);
-        if (inlineServiceFormBox != null) inlineServiceFormBox.setVisibility(fuelMode ? View.GONE : View.VISIBLE);
+    private void setServiceFormMode(int mode) {
+        activeServiceForm = mode;
+        if (inlineFuelFormBox != null) inlineFuelFormBox.setVisibility(mode == 1 ? View.VISIBLE : View.GONE);
+        if (inlineServiceFormBox != null) inlineServiceFormBox.setVisibility(mode == 2 ? View.VISIBLE : View.GONE);
         if (btnFormFuelTab != null) {
             GradientDrawable bg = new GradientDrawable();
             bg.setCornerRadius(dp(12));
-            bg.setColor(fuelMode ? ACCENT_GREEN : 0xFF151E2E);
+            bg.setColor(mode == 1 ? ACCENT_GREEN : 0xFF151E2E);
             btnFormFuelTab.setBackground(bg);
-            btnFormFuelTab.setTextColor(fuelMode ? Color.WHITE : TEXT_MUTED);
+            btnFormFuelTab.setTextColor(mode == 1 ? Color.WHITE : 0xFFCBD5E1);
         }
         if (btnFormServiceTab != null) {
             GradientDrawable bg = new GradientDrawable();
             bg.setCornerRadius(dp(12));
-            bg.setColor(!fuelMode ? ACCENT_BLUE : 0xFF151E2E);
+            bg.setColor(mode == 2 ? ACCENT_BLUE : 0xFF151E2E);
             btnFormServiceTab.setBackground(bg);
-            btnFormServiceTab.setTextColor(!fuelMode ? Color.WHITE : TEXT_MUTED);
+            btnFormServiceTab.setTextColor(mode == 2 ? Color.WHITE : 0xFFCBD5E1);
         }
     }
 
@@ -1467,8 +1487,10 @@ public class MainActivity extends Activity {
         lbl.setText(label);
         lbl.setTextColor(TEXT_MUTED);
         lbl.setTextSize(10);
+        lbl.setSingleLine(true);
+        lbl.setEllipsize(TextUtils.TruncateAt.END);
         lbl.setTypeface(Typeface.DEFAULT_BOLD);
-        lbl.setPadding(dp(2), 0, dp(2), dp(3));
+        lbl.setPadding(dp(2), 0, dp(2), dp(4));
         box.addView(lbl);
 
         EditText et = new EditText(this);
@@ -1477,7 +1499,11 @@ public class MainActivity extends Activity {
         et.setTextColor(0xFFF8FAFC);
         et.setTextSize(14);
         et.setInputType(inputType);
-        et.setPadding(dp(10), dp(9), dp(10), dp(9));
+        if ((inputType & InputType.TYPE_TEXT_FLAG_MULTI_LINE) == 0) {
+            et.setSingleLine(true);
+        }
+        et.setMinHeight(dp(44));
+        et.setPadding(dp(12), dp(10), dp(12), dp(10));
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(BG_CARD_ALT);
         bg.setCornerRadius(dp(10));
@@ -1799,7 +1825,7 @@ public class MainActivity extends Activity {
         lTitle.setTextSize(11);
         lTitle.setTypeface(Typeface.DEFAULT_BOLD);
         lh.addView(lTitle, new LinearLayout.LayoutParams(0, -2, 1f));
-        lh.addView(actionBtn("+ All", 0xFF1E293B, new View.OnClickListener() {
+        lh.addView(chipBtn("+ All", 0xFF1E293B, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (cacheDb != null) {
                     expandedGroups.addAll(LogGroupHelper.collectAllGroupKeys(jsonArrayToList(cacheDb.getCachedLogs(150)), "L:", "ts"));
@@ -1807,7 +1833,7 @@ public class MainActivity extends Activity {
                 }
             }
         }), new LinearLayout.LayoutParams(-2, dp(28)));
-        Button bFoldLog = actionBtn("- Fold", 0xFF1E293B, new View.OnClickListener() {
+        Button bFoldLog = chipBtn("- Fold", 0xFF1E293B, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 removeKeysWithPrefix("L:");
                 refreshSyncStatus();
@@ -1816,7 +1842,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams lflp = new LinearLayout.LayoutParams(-2, dp(28));
         lflp.leftMargin = dp(5);
         lh.addView(bFoldLog, lflp);
-        Button bSyncNow = actionBtn("Sync", ACCENT_BLUE, new View.OnClickListener() {
+        Button bSyncNow = chipBtn("Sync", ACCENT_BLUE, new View.OnClickListener() {
             @Override public void onClick(View v) {
                 triggerAutoSync(AssistantApiClient.getEffectiveHost(MainActivity.this), true);
             }
@@ -2104,7 +2130,7 @@ public class MainActivity extends Activity {
             String ls = cacheDb != null ? cacheDb.getMeta("last_phone_sync_wall", "") : "";
             String badge = "OFFLINE";
             if (!TextUtils.isEmpty(ls)) {
-                try { badge = "CACHED (" + dfShort.format(new Date(Long.parseLong(ls))) + ")"; } catch (Throwable ignored) {}
+                try { badge = "CACHED"; } catch (Throwable ignored) {}
             }
             setPill(tvHeaderConn, badge, 0xFF3F1D2B, 0xFFFCA5A5);
             speedGauge.update(0f, 0f, -1, "P", "Parked / Offline", false);
@@ -2306,6 +2332,9 @@ public class MainActivity extends Activity {
         if (tvOilRailCard != null) {
             tvOilRailCard.setText((oilC > -100 ? String.format(Locale.US, "%.0f°C", oilC) : "--°C")
                     + " (" + oilSt + ") · " + (railBar > 0 ? String.format(Locale.US, "%.0fb", railBar) : "--"));
+        }
+        if (tvTurboInjCard != null) {
+            tvTurboInjCard.setText(d.optString("turboHealth", "OK") + " · " + d.optString("injBalanceStatus", "Balanced"));
         }
 
         if (tvDpfSummary != null) {
@@ -5228,7 +5257,7 @@ public class MainActivity extends Activity {
         tSub.setEllipsize(TextUtils.TruncateAt.END);
         card.addView(tSub);
 
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1f);
         if (row.getChildCount() > 0) lp.leftMargin = dp(8);
         row.addView(card, lp);
         return new TextView[]{tVal, tSub};
@@ -5246,12 +5275,12 @@ public class MainActivity extends Activity {
         TextView tVal = new TextView(this);
         tVal.setText(initVal);
         tVal.setTextColor(valColor);
-        tVal.setTextSize(16);
+        tVal.setTextSize(15);
         tVal.setTypeface(Typeface.DEFAULT_BOLD);
         tVal.setPadding(0, dp(4), 0, 0);
         card.addView(tVal);
 
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1f);
         if (row.getChildCount() > 0) lp.leftMargin = dp(8);
         row.addView(card, lp);
         return tVal;
@@ -5263,8 +5292,8 @@ public class MainActivity extends Activity {
         b.setAllCaps(false);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
-        b.setMinHeight(0);
-        b.setMinimumHeight(0);
+        b.setMinHeight(dp(46));
+        b.setMinimumHeight(dp(46));
         b.setTextColor(Color.WHITE);
         b.setTextSize(13);
         b.setTypeface(Typeface.DEFAULT_BOLD);
@@ -5272,7 +5301,27 @@ public class MainActivity extends Activity {
         bg.setColor(color);
         bg.setCornerRadius(dp(12));
         b.setBackground(bg);
-        b.setPadding(dp(10), dp(4), dp(10), dp(4));
+        b.setPadding(dp(12), dp(10), dp(12), dp(10));
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    private Button chipBtn(String text, int color, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(11);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(10));
+        b.setBackground(bg);
+        b.setPadding(dp(10), 0, dp(10), 0);
         b.setOnClickListener(l);
         return b;
     }
