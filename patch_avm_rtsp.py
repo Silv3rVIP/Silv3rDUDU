@@ -12,6 +12,7 @@ Defaults:
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 BRIDGE_DIR = os.path.join(BASE_DIR, "PassatB7Connect", "avm_rtsp_bridge")
 DEFAULT_IN = r"C:\Users\silv3\Downloads\avm_nowada_K4811_VP1.1.17.apk"
 DEFAULT_OUT = os.path.join(BASE_DIR, "K4811_APKs_Mod", "avm_nowada_K4811_VP1.1.17_RTSP.apk")
+MIN_VERSION_CODE = 20260810
 
 
 def run(cmd):
@@ -114,6 +116,21 @@ def patch_manifest(manifest_path):
         print("AvmControlReceiver already in AndroidManifest.xml")
 
 
+def bump_apktool_version_code(apktool_yml_path, min_code=MIN_VERSION_CODE):
+    text = open(apktool_yml_path, "r", encoding="utf-8").read()
+    m = re.search(r"^(\s*versionCode:\s*)(\d+)\s*$", text, re.MULTILINE)
+    if not m:
+        raise RuntimeError(f"versionCode not found in {apktool_yml_path}")
+    cur = int(m.group(2))
+    if cur < min_code:
+        text = text[: m.start(2)] + str(min_code) + text[m.end(2) :]
+        with open(apktool_yml_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        print(f"Bumped versionCode {cur} -> {min_code} (prevents reboot downgrade deletion vs stock VP1.1.33 20260805)")
+    else:
+        print(f"Keeping versionCode {cur} (>= {min_code})")
+
+
 def find_smali_file(dec_dir, rel_suffix):
     for entry in sorted(os.listdir(dec_dir)):
         if entry.startswith("smali"):
@@ -179,6 +196,9 @@ def main():
 
         # 3. Register static BroadcastReceiver for com.passatb7.avm.RTSP_CONTROL
         patch_manifest(os.path.join(dec_dir, "AndroidManifest.xml"))
+
+        # 3b. Bump versionCode > stock VP1.1.33 (20260805) so Android doesn't reject/delete as downgrade on reboot
+        bump_apktool_version_code(os.path.join(dec_dir, "apktool.yml"))
 
         # 4. Rebuild APK with apktool
         unsigned_apk = os.path.join(work_dir, "unsigned.apk")

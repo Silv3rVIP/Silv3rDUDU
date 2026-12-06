@@ -14,6 +14,7 @@ PassatB7Connect/firebase_cloud/.firebase/
 K4811_APKs_Mod/*.apk
 PassatB7_1_Fresh_Install.zip
 PassatB7_2_Mod_Update.zip
+PassatB7_AVM_*.zip
 PassatB7_Full_Restore_Module*.zip
 
 # Keys, certs and dex (keep AOSP testkey/platform under keys/ for build_tools.py)
