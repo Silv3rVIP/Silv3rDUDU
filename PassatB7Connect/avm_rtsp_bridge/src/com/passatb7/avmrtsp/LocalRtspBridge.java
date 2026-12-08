@@ -48,6 +48,10 @@ import org.json.JSONObject;
 /**
  * Local RTSP (:8554/ivicar) + HTTP MJPEG / Snapshot / DVR Server (:8555)
  * injected into com.ivicar.avm for PassatB7 Unified Headunit & Phone Assistant.
+ *
+ * Frame capture performs only a lightweight bulk copy on the camera/render thread
+ * and offloads scaling, JPEG compression, and H.264 MediaCodec encoding to a
+ * dedicated background worker thread so the 360 GL UI never lags.
  */
 public final class LocalRtspBridge {
     public static final String ACTION_CONTROL = "com.passatb7.avm.RTSP_CONTROL";
@@ -73,18 +77,39 @@ public final class LocalRtspBridge {
 
     private static final AtomicInteger sMjpegClients = new AtomicInteger(0);
     private static final CopyOnWriteArrayList<MjpegSession> sSessions = new CopyOnWriteArrayList<>();
-    private static final Object ENCODE_LOCK = new Object();
+    private static final Object WORK_LOCK = new Object();
     private static final Object SNAP_WAIT_LOCK = new Object();
 
     private static MediaCodec sCodec;
+    private static final MediaCodec.BufferInfo sCodecInfo = new MediaCodec.BufferInfo();
     private static final byte[] sReusableNv21 = new byte[(OUT_W * OUT_H * 3) / 2];
+    private static final ByteArrayOutputStream sJpegBaos = new ByteArrayOutputStream(65536);
+
+    // Pre-allocated staging buffers for non-blocking offload from AvmRenderThread
+    private static byte[] sStageY = new byte[0];
+    private static byte[] sStageU = new byte[0];
+    private static byte[] sStageV = new byte[0];
+    private static int sJobWidth = 0;
+    private static int sJobSliceH = 0;
+    private static int sJobYRowLen = 0;
+    private static int sJobURowLen = 0;
+    private static int sJobVRowLen = 0;
+    private static int sJobYPixStride = 1;
+    private static int sJobUPixStride = 1;
+    private static int sJobVPixStride = 1;
+    private static boolean sJobSingleSlice = false;
+    private static int sJobView = -1;
+    private static boolean sJobNeedRtsp = false;
+    private static boolean sJobNeedMjpeg = false;
+    private static volatile boolean sJobPending = false;
+    private static volatile boolean sWorkerBusy = false;
+
     private static volatile byte[] sLatestJpeg = null;
     private static volatile int sLatestJpegView = -99;
     private static volatile long sLatestJpegSeq = 0L;
     private static volatile int sPendingSnapView = -99;
-    private static volatile long sLastEncodeMs = 0L;
+    private static volatile long sLastCaptureMs = 0L;
     private static long sFrameIndex = 0L;
-    private static volatile boolean sEncodingBusy = false;
     private static volatile boolean sRequestSyncFrame = false;
 
     private LocalRtspBridge() {
@@ -117,6 +142,16 @@ public final class LocalRtspBridge {
                 Log.w(TAG, "Receiver reg warn", th);
             }
         }
+        Thread encodeThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                runEncodeWorker();
+            }
+        }, "PassatB7AvmEncode");
+        encodeThread.setPriority(Thread.NORM_PRIORITY - 1);
+        encodeThread.setDaemon(true);
+        encodeThread.start();
+
         Thread httpThread = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -151,7 +186,8 @@ public final class LocalRtspBridge {
         if ("start".equalsIgnoreCase(cmd)) {
             boolean wasActive = sForceRtsp && System.currentTimeMillis() < sForceRtspUntilMs;
             sForceRtsp = true;
-            sForceRtspUntilMs = System.currentTimeMillis() + 180_000L;
+            // Short 20s warm-up; real RTSP clients stay active via sRtspSocketActive
+            sForceRtspUntilMs = System.currentTimeMillis() + 20_000L;
             if (!wasActive) {
                 sRequestSyncFrame = true;
             }
@@ -164,6 +200,11 @@ public final class LocalRtspBridge {
         }
     }
 
+    /**
+     * Called on AvmRenderThread inside GridCameraImageReader.OnPreviewFrame.
+     * Returns immediately when idle; otherwise does a fast bulk copy and
+     * offloads all scaling/JPEG/H264 encoding to PassatB7AvmEncode.
+     */
     public static void onCameraImage(Image image) {
         if (!sInitialized || image == null) {
             return;
@@ -177,49 +218,172 @@ public final class LocalRtspBridge {
         sLastFrameMs = now;
         final int targetView = sViewMode;
         boolean urgentSnap = needMjpeg && (sPendingSnapView == targetView) && (sLatestJpegView != targetView);
-        if (!urgentSnap && (now - sLastEncodeMs < 83L || sEncodingBusy)) {
+        if (sWorkerBusy || (!urgentSnap && (now - sLastCaptureMs < 83L))) {
             return;
         }
-        if (sEncodingBusy) {
+
+        int width = image.getWidth();
+        int height = image.getHeight();
+        if (width < 320 || height < 480) {
             return;
         }
-        sLastEncodeMs = now;
-        sEncodingBusy = true;
+        Image.Plane[] planes = image.getPlanes();
+        if (planes == null || planes.length < 3) {
+            return;
+        }
+
         try {
-            synchronized (ENCODE_LOCK) {
-                byte[] nv21 = extractOutputNv21(image, targetView);
-                if (nv21 == null) {
+            int sliceH = height / 4;
+            boolean singleSlice = (targetView >= 0 && targetView <= 3);
+            int yRows = singleSlice ? sliceH : (sliceH * 4);
+            int startYRow = singleSlice ? (sliceIndexForView(targetView) * sliceH) : 0;
+            int uvRows = yRows / 2;
+            int startUvRow = startYRow / 2;
+
+            ByteBuffer yBuf = planes[0].getBuffer();
+            ByteBuffer uBuf = planes[1].getBuffer();
+            ByteBuffer vBuf = planes[2].getBuffer();
+            int yRowStride = planes[0].getRowStride();
+            int yPixStride = planes[0].getPixelStride();
+            int uRowStride = planes[1].getRowStride();
+            int uPixStride = planes[1].getPixelStride();
+            int vRowStride = planes[2].getRowStride();
+            int vPixStride = planes[2].getPixelStride();
+
+            int yRowLen = Math.min(yRowStride, ((width - 1) * yPixStride) + 1);
+            int uRowLen = Math.min(uRowStride, (((width / 2) - 1) * uPixStride) + 1);
+            int vRowLen = Math.min(vRowStride, (((width / 2) - 1) * vPixStride) + 1);
+
+            synchronized (WORK_LOCK) {
+                if (sWorkerBusy) {
                     return;
                 }
-                if (needMjpeg) {
-                    try {
-                        YuvImage yuvImage = new YuvImage(nv21, 17, OUT_W, OUT_H, null);
-                        ByteArrayOutputStream baos = new ByteArrayOutputStream(65536);
-                        yuvImage.compressToJpeg(new Rect(0, 0, OUT_W, OUT_H), 74, baos);
-                        byte[] jpeg = baos.toByteArray();
-                        sLatestJpeg = jpeg;
-                        sLatestJpegView = targetView;
-                        sLatestJpegSeq++;
-                        synchronized (SNAP_WAIT_LOCK) {
-                            SNAP_WAIT_LOCK.notifyAll();
-                        }
-                        for (MjpegSession s : sSessions) {
-                            s.offer(jpeg);
-                        }
-                    } catch (Throwable th) {
-                        Log.w(TAG, "MJPEG frame err", th);
-                    }
+                int needY = yRows * yRowLen;
+                int needU = uvRows * uRowLen;
+                int needV = uvRows * vRowLen;
+                if (sStageY.length < needY) {
+                    sStageY = new byte[needY];
                 }
-                if (needRtsp && sRtspNative != null) {
-                    feedRtspNv21(nv21);
-                } else {
-                    releaseCodecQuietly();
+                if (sStageU.length < needU) {
+                    sStageU = new byte[needU];
                 }
+                if (sStageV.length < needV) {
+                    sStageV = new byte[needV];
+                }
+
+                copyPlaneRows(yBuf, yRowStride, yRowLen, startYRow, yRows, sStageY);
+                copyPlaneRows(uBuf, uRowStride, uRowLen, startUvRow, uvRows, sStageU);
+                copyPlaneRows(vBuf, vRowStride, vRowLen, startUvRow, uvRows, sStageV);
+
+                sJobWidth = width;
+                sJobSliceH = sliceH;
+                sJobYRowLen = yRowLen;
+                sJobURowLen = uRowLen;
+                sJobVRowLen = vRowLen;
+                sJobYPixStride = yPixStride;
+                sJobUPixStride = uPixStride;
+                sJobVPixStride = vPixStride;
+                sJobSingleSlice = singleSlice;
+                sJobView = targetView;
+                sJobNeedRtsp = needRtsp;
+                sJobNeedMjpeg = needMjpeg;
+                sLastCaptureMs = now;
+                sWorkerBusy = true;
+                sJobPending = true;
+                WORK_LOCK.notifyAll();
             }
         } catch (Throwable th) {
-            Log.w(TAG, "onCameraImage err", th);
-        } finally {
-            sEncodingBusy = false;
+            Log.w(TAG, "stage frame err", th);
+        }
+    }
+
+    private static void copyPlaneRows(ByteBuffer buf, int rowStride, int copyLen, int startRow, int numRows, byte[] dst) {
+        int lim = buf.limit();
+        if (rowStride == copyLen) {
+            int srcOff = startRow * rowStride;
+            int total = numRows * copyLen;
+            if (srcOff + total <= lim) {
+                buf.position(srcOff);
+                buf.get(dst, 0, total);
+                return;
+            }
+        }
+        int dstOff = 0;
+        for (int r = 0; r < numRows; r++) {
+            int srcOff = (startRow + r) * rowStride;
+            if (srcOff >= lim) {
+                break;
+            }
+            int avail = Math.min(copyLen, lim - srcOff);
+            buf.position(srcOff);
+            buf.get(dst, dstOff, avail);
+            dstOff += copyLen;
+        }
+    }
+
+    private static void runEncodeWorker() {
+        while (true) {
+            int width, sliceH, yRowLen, uRowLen, vRowLen, yPixStride, uPixStride, vPixStride, view;
+            boolean singleSlice, needRtsp, needMjpeg;
+            synchronized (WORK_LOCK) {
+                while (!sJobPending) {
+                    try {
+                        WORK_LOCK.wait();
+                    } catch (InterruptedException ignored) {
+                        return;
+                    }
+                }
+                sJobPending = false;
+                width = sJobWidth;
+                sliceH = sJobSliceH;
+                yRowLen = sJobYRowLen;
+                uRowLen = sJobURowLen;
+                vRowLen = sJobVRowLen;
+                yPixStride = sJobYPixStride;
+                uPixStride = sJobUPixStride;
+                vPixStride = sJobVPixStride;
+                singleSlice = sJobSingleSlice;
+                view = sJobView;
+                needRtsp = sJobNeedRtsp;
+                needMjpeg = sJobNeedMjpeg;
+            }
+            try {
+                byte[] nv21 = buildNv21FromStage(
+                        width, sliceH, yRowLen, uRowLen, vRowLen,
+                        yPixStride, uPixStride, vPixStride, singleSlice);
+                if (nv21 != null) {
+                    if (needMjpeg) {
+                        try {
+                            YuvImage yuvImage = new YuvImage(nv21, 17, OUT_W, OUT_H, null);
+                            sJpegBaos.reset();
+                            yuvImage.compressToJpeg(new Rect(0, 0, OUT_W, OUT_H), 74, sJpegBaos);
+                            byte[] jpeg = sJpegBaos.toByteArray();
+                            sLatestJpeg = jpeg;
+                            sLatestJpegView = view;
+                            sLatestJpegSeq++;
+                            synchronized (SNAP_WAIT_LOCK) {
+                                SNAP_WAIT_LOCK.notifyAll();
+                            }
+                            for (MjpegSession s : sSessions) {
+                                s.offer(jpeg);
+                            }
+                        } catch (Throwable th) {
+                            Log.w(TAG, "MJPEG frame err", th);
+                        }
+                    }
+                    if (needRtsp && sRtspNative != null) {
+                        feedRtspNv21(nv21);
+                    } else {
+                        releaseCodecQuietly();
+                    }
+                }
+            } catch (Throwable th) {
+                Log.w(TAG, "encode worker err", th);
+            } finally {
+                synchronized (WORK_LOCK) {
+                    sWorkerBusy = false;
+                }
+            }
         }
     }
 
@@ -233,32 +397,17 @@ public final class LocalRtspBridge {
         }
     }
 
-    private static byte[] extractOutputNv21(Image image, int viewMode) {
-        int width = image.getWidth();
-        int height = image.getHeight();
-        if (width < 320 || height < 480) {
-            return null;
-        }
-        int sliceH = height / 4;
-        Image.Plane[] planes = image.getPlanes();
-        if (planes == null || planes.length < 3) {
-            return null;
-        }
-        ByteBuffer yBuf = planes[0].getBuffer();
-        ByteBuffer uBuf = planes[1].getBuffer();
-        ByteBuffer vBuf = planes[2].getBuffer();
-        int yRowStride = planes[0].getRowStride();
-        int yPixStride = planes[0].getPixelStride();
-        int uRowStride = planes[1].getRowStride();
-        int uPixStride = planes[1].getPixelStride();
-        int vRowStride = planes[2].getRowStride();
-        int vPixStride = planes[2].getPixelStride();
-        int yLim = yBuf.limit();
-        int uLim = uBuf.limit();
-        int vLim = vBuf.limit();
+    private static byte[] buildNv21FromStage(
+            int width, int sliceH,
+            int yRowLen, int uRowLen, int vRowLen,
+            int yPixStride, int uPixStride, int vPixStride,
+            boolean singleSlice) {
         byte[] out = sReusableNv21;
+        byte[] ySrc = sStageY;
+        byte[] uSrc = sStageU;
+        byte[] vSrc = sStageV;
 
-        if (viewMode < 0 || viewMode > 3) {
+        if (!singleSlice) {
             for (int q = 0; q < 4; q++) {
                 int dstX = (q % 2) * 640;
                 int dstY = (q / 2) * 360;
@@ -266,59 +415,57 @@ public final class LocalRtspBridge {
 
                 for (int r = 0; r < 360; r++) {
                     int srcY = srcSliceStart + ((r * sliceH) / 360);
-                    int srcRowOff = srcY * yRowStride;
+                    int srcRowOff = srcY * yRowLen;
                     int dstRowOff = ((dstY + r) * OUT_W) + dstX;
                     for (int c = 0; c < 640; c++) {
                         int idx = srcRowOff + (((c * width) / 640) * yPixStride);
-                        out[dstRowOff + c] = idx < yLim ? yBuf.get(idx) : (byte) 0;
+                        out[dstRowOff + c] = idx < ySrc.length ? ySrc[idx] : 0;
                     }
                 }
 
                 for (int r = 0; r < 180; r++) {
                     int srcUvY = (srcSliceStart / 2) + (((sliceH / 2) * r) / 180);
                     int dstUvOff = 921600 + (((dstY / 2) + r) * OUT_W) + dstX;
-                    int vRowOff = srcUvY * vRowStride;
-                    int uRowOff = srcUvY * uRowStride;
+                    int vRowOff = srcUvY * vRowLen;
+                    int uRowOff = srcUvY * uRowLen;
                     for (int c = 0; c < 320; c++) {
                         int srcUvX = (c * (width / 2)) / 320;
                         int vIdx = vRowOff + (srcUvX * vPixStride);
                         int uIdx = uRowOff + (srcUvX * uPixStride);
                         int pos = dstUvOff + (c * 2);
-                        out[pos] = vIdx < vLim ? vBuf.get(vIdx) : (byte) -128;
-                        out[pos + 1] = uIdx < uLim ? uBuf.get(uIdx) : (byte) -128;
+                        out[pos] = vIdx < vSrc.length ? vSrc[vIdx] : (byte) -128;
+                        out[pos + 1] = uIdx < uSrc.length ? uSrc[uIdx] : (byte) -128;
                     }
                 }
             }
             return out;
         }
 
-        int srcSliceStart = sliceIndexForView(viewMode) * sliceH;
         for (int r = 0; r < OUT_H; r++) {
-            int srcY = srcSliceStart + ((r * sliceH) / OUT_H);
-            int srcRowOff = srcY * yRowStride;
+            int srcY = (r * sliceH) / OUT_H;
+            int srcRowOff = srcY * yRowLen;
             int dstRowOff = r * OUT_W;
-            if (yPixStride == 1 && width == OUT_W && srcRowOff + OUT_W <= yLim) {
-                yBuf.position(srcRowOff);
-                yBuf.get(out, dstRowOff, OUT_W);
+            if (yPixStride == 1 && width == OUT_W && srcRowOff + OUT_W <= ySrc.length) {
+                System.arraycopy(ySrc, srcRowOff, out, dstRowOff, OUT_W);
             } else {
                 for (int c = 0; c < OUT_W; c++) {
                     int idx = srcRowOff + (((c * width) / OUT_W) * yPixStride);
-                    out[dstRowOff + c] = idx < yLim ? yBuf.get(idx) : (byte) 0;
+                    out[dstRowOff + c] = idx < ySrc.length ? ySrc[idx] : 0;
                 }
             }
         }
         for (int r = 0; r < 360; r++) {
-            int srcUvY = (srcSliceStart / 2) + (((sliceH / 2) * r) / 360);
+            int srcUvY = ((sliceH / 2) * r) / 360;
             int dstUvOff = 921600 + (r * OUT_W);
-            int vRowOff = srcUvY * vRowStride;
-            int uRowOff = srcUvY * uRowStride;
+            int vRowOff = srcUvY * vRowLen;
+            int uRowOff = srcUvY * uRowLen;
             for (int c = 0; c < 640; c++) {
                 int srcUvX = ((width / 2) * c) / 640;
                 int vIdx = vRowOff + (srcUvX * vPixStride);
                 int uIdx = uRowOff + (srcUvX * uPixStride);
                 int pos = dstUvOff + (c * 2);
-                out[pos] = vIdx < vLim ? vBuf.get(vIdx) : (byte) -128;
-                out[pos + 1] = uIdx < uLim ? uBuf.get(uIdx) : (byte) -128;
+                out[pos] = vIdx < vSrc.length ? vSrc[vIdx] : (byte) -128;
+                out[pos + 1] = uIdx < uSrc.length ? uSrc[uIdx] : (byte) -128;
             }
         }
         return out;
@@ -369,19 +516,18 @@ public final class LocalRtspBridge {
                 sCodec.queueInputBuffer(inIdx, 0, nv21.length, pts, 0);
             }
 
-            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            int outIdx = sCodec.dequeueOutputBuffer(info, 8000L);
+            int outIdx = sCodec.dequeueOutputBuffer(sCodecInfo, 8000L);
             while (outIdx >= 0) {
                 ByteBuffer outBuf = sCodec.getOutputBuffer(outIdx);
-                if (outBuf != null && info.size > 0 && sRtspNative != null) {
-                    outBuf.position(info.offset);
-                    outBuf.limit(info.offset + info.size);
-                    byte[] h264 = new byte[info.size];
+                if (outBuf != null && sCodecInfo.size > 0 && sRtspNative != null) {
+                    outBuf.position(sCodecInfo.offset);
+                    outBuf.limit(sCodecInfo.offset + sCodecInfo.size);
+                    byte[] h264 = new byte[sCodecInfo.size];
                     outBuf.get(h264);
                     sRtspNative.feedH264Data(h264);
                 }
                 sCodec.releaseOutputBuffer(outIdx, false);
-                outIdx = sCodec.dequeueOutputBuffer(info, 0L);
+                outIdx = sCodec.dequeueOutputBuffer(sCodecInfo, 0L);
             }
         } catch (Throwable th) {
             Log.e(TAG, "H264 encode err, resetting", th);
@@ -436,7 +582,7 @@ public final class LocalRtspBridge {
                 }
                 sRtspSocketActive = active;
                 if (!active && (!sForceRtsp || System.currentTimeMillis() >= sForceRtspUntilMs) && sMjpegClients.get() == 0) {
-                    synchronized (ENCODE_LOCK) {
+                    if (!sWorkerBusy) {
                         releaseCodecQuietly();
                     }
                 }

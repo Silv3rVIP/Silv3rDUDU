@@ -49,10 +49,10 @@ OFFICIAL_UPDATE_BINARY = (
 MODULE_PROP = (
     "id=PassatB7_AVM_RTSP\n"
     "name=Passat B7 360 AVM RTSP + HTTP Bridge (VP1.1.17)\n"
-    "version=v1.1.17-rtsp\n"
-    "versionCode=20260810\n"
+    "version=v1.1.17-rtsp2\n"
+    "versionCode=20260811\n"
     "author=PassatB7_Mod\n"
-    "description=Systemlessly mounts VP1.1.17_RTSP (com.ivicar.avm, :8554 RTSP + :8555 HTTP + RTSP_CONTROL) over stock system AVM so it never gets deleted on reboot.\n"
+    "description=Systemlessly mounts VP1.1.17_RTSP (com.ivicar.avm, :8554 RTSP + :8555 HTTP + RTSP_CONTROL) over stock system AVM, offloads encoding off render thread, and fixes car color & line persistence.\n"
 )
 
 CUSTOMIZE_SH = r"""SKIPUNZIP=0
@@ -150,9 +150,13 @@ POST_FS_DATA_SH = r"""#!/system/bin/sh
 MODDIR=${0%/*}
 
 # Always ensure no stale /data/app update collides with the systemless mount
-rm -rf /data/app/*com.ivicar.avm* /data/app/*/com.ivicar.avm* 2>/dev/null
+HAD_DATA_APP=0
+if ls -d /data/app/*com.ivicar.avm* /data/app/*/com.ivicar.avm* >/dev/null 2>&1; then
+    HAD_DATA_APP=1
+    rm -rf /data/app/*com.ivicar.avm* /data/app/*/com.ivicar.avm* 2>/dev/null
+fi
 
-MARKER="$MODDIR/.avm_sig_reset_v1"
+MARKER="$MODDIR/.avm_sig_reset_v2"
 [ -f "$MARKER" ] && exit 0
 
 rm -rf /data/system/package_cache/*/*com.ivicar.avm* 2>/dev/null
@@ -160,7 +164,15 @@ rm -rf /data/dalvik-cache/*/*com.ivicar.avm* 2>/dev/null
 
 PKGXML="/data/system/packages.xml"
 BB="/data/adb/magisk/busybox"
-if [ -f "$PKGXML" ] && grep -q 'name="com.ivicar.avm"' "$PKGXML"; then
+# Only reset packages.xml if an older/data-app registration exists (not already 20260810 systemless)
+NEED_RESET=0
+if [ "$HAD_DATA_APP" -eq 1 ]; then
+    NEED_RESET=1
+elif [ -f "$PKGXML" ] && grep -q 'name="com.ivicar.avm"' "$PKGXML" && ! grep 'name="com.ivicar.avm"' "$PKGXML" | grep -q 'version="20260810"'; then
+    NEED_RESET=1
+fi
+
+if [ "$NEED_RESET" -eq 1 ] && [ -f "$PKGXML" ] && grep -q 'name="com.ivicar.avm"' "$PKGXML"; then
     cp -f "$PKGXML" "${PKGXML}.avm_bak" 2>/dev/null
     TMPXML="${PKGXML}.tmp_avm"
     if [ -x "$BB" ]; then

@@ -131,6 +131,70 @@ def bump_apktool_version_code(apktool_yml_path, min_code=MIN_VERSION_CODE):
         print(f"Keeping versionCode {cur} (>= {min_code})")
 
 
+def patch_settings_persistence(dec_dir):
+    # 1. Fix OEM bug in CarSetting.setCarLineP(I)V: wrote to AVM_CAR_COLOR instead of CURR_TRACKTYPE
+    car_setting = find_smali_file(dec_dir, os.path.join("com", "ivicar", "modules", "setting", "CarTypeSetting", "CarSetting.smali"))
+    cs_text = open(car_setting, "r", encoding="utf-8").read()
+    m = re.search(r"(\.method public setCarLineP\(I\)V[\s\S]*?\n\.end method)", cs_text)
+    if not m:
+        raise RuntimeError(f"setCarLineP(I)V not found in {car_setting}")
+    method_body = m.group(1)
+    if '"AVM_CAR_COLOR"' in method_body:
+        fixed_body = method_body.replace('"AVM_CAR_COLOR"', '"CURR_TRACKTYPE"', 1)
+        cs_text = cs_text[: m.start(1)] + fixed_body + cs_text[m.end(1) :]
+        with open(car_setting, "w", encoding="utf-8", newline="\n") as f:
+            f.write(cs_text)
+        print("Fixed CarSetting.setCarLineP -> CURR_TRACKTYPE")
+
+    # 2. Mirror car color, RGB picker, line/track type & model keys into Settings.System via SPUtils$1
+    sp_map = find_smali_file(dec_dir, os.path.join("com", "ivicar", "modules", "setting", "settingUtils", "SPUtils$1.smali"))
+    map_text = open(sp_map, "r", encoding="utf-8").read()
+    if '"key_new_avm_car_color"' not in map_text:
+        extra_pairs = [
+            ("AVM_CAR_COLOR", "key_new_avm_car_color"),
+            ("AVM_CAR_COLOR_RGB", "key_new_avm_car_color_rgb"),
+            ("AVM_CAR_COLOR_LEFTX", "key_new_avm_car_color_leftx"),
+            ("AVM_CAR_COLOR_LEFTY", "key_new_avm_car_color_lefty"),
+            ("AVM_CAR_COLOR_RIGHTX", "key_new_avm_car_color_rightx"),
+            ("AVM_CAR_COLOR_RIGHTY", "key_new_avm_car_color_righty"),
+            ("CURR_TRACKTYPE", "key_new_avm_curr_tracktype"),
+            ("CURR_CARMODEL", "key_new_avm_curr_carmodel"),
+            ("AVM_CAR_MODE", "key_new_avm_car_mode"),
+            ("AVM_WIDTH_LIMIT_MODE", "key_new_avm_width_limit_mode"),
+            ("AVM_DELAY_OPEN_CAMERA_WHEN_ACC_ON", "key_new_avm_delay_open_cam"),
+            ("DEFAULT_PATTERN", "key_new_avm_default_pattern"),
+            ("CUR_D2_D3", "key_new_avm_cur_d2_d3"),
+        ]
+        ins = "".join(
+            f'    const-string v0, "{k}"\n\n'
+            f'    const-string v1, "{v}"\n\n'
+            f'    invoke-virtual {{p0, v0, v1}}, Lcom/ivicar/modules/setting/settingUtils/SPUtils$1;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;\n\n'
+            for k, v in extra_pairs
+        )
+        anchor = "    return-void\n.end method"
+        if anchor not in map_text:
+            raise RuntimeError(f"Anchor not found in {sp_map}")
+        map_text = map_text.replace(anchor, ins + anchor, 1)
+        with open(sp_map, "w", encoding="utf-8", newline="\n") as f:
+            f.write(map_text)
+        print("Added color/line/model Settings.System persistence keys to SPUtils$1")
+
+    # 3. Use synchronous commit() instead of async apply() in SPUtils.putSharedPrefsValue
+    sp_utils = find_smali_file(dec_dir, os.path.join("com", "ivicar", "modules", "setting", "settingUtils", "SPUtils.smali"))
+    sp_text = open(sp_utils, "r", encoding="utf-8").read()
+    m_sp = re.search(r"(\.method private putSharedPrefsValue\(Ljava/lang/String;Ljava/lang/Object;\)V[\s\S]*?\n\.end method)", sp_text)
+    if not m_sp:
+        raise RuntimeError(f"putSharedPrefsValue not found in {sp_utils}")
+    sp_body = m_sp.group(1)
+    apply_call = "invoke-interface {v0}, Landroid/content/SharedPreferences$Editor;->apply()V"
+    commit_call = "invoke-interface {v0}, Landroid/content/SharedPreferences$Editor;->commit()Z"
+    if apply_call in sp_body:
+        sp_text = sp_text[: m_sp.start(1)] + sp_body.replace(apply_call, commit_call, 1) + sp_text[m_sp.end(1) :]
+        with open(sp_utils, "w", encoding="utf-8", newline="\n") as f:
+            f.write(sp_text)
+        print("Switched SPUtils.putSharedPrefsValue from apply() to synchronous commit()")
+
+
 def find_smali_file(dec_dir, rel_suffix):
     for entry in sorted(os.listdir(dec_dir)):
         if entry.startswith("smali"):
@@ -199,6 +263,9 @@ def main():
 
         # 3b. Bump versionCode > stock VP1.1.33 (20260805) so Android doesn't reject/delete as downgrade on reboot
         bump_apktool_version_code(os.path.join(dec_dir, "apktool.yml"))
+
+        # 3c. Fix CarSetting.setCarLineP key bug + persist color/line/model settings synchronously across reboots
+        patch_settings_persistence(dec_dir)
 
         # 4. Rebuild APK with apktool
         unsigned_apk = os.path.join(work_dir, "unsigned.apk")
