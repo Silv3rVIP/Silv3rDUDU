@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Local headunit hotspot / LAN / Tailscale uses dynamic private IPs over HTTP -->
+    <base-config cleartextTrafficPermitted="true" />
+    <!-- All cloud, CDN, MQTT, and GitHub origins strictly require HTTPS/TLS -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">googleapis.com</domain>
+        <domain includeSubdomains="true">firebaseio.com</domain>
+        <domain includeSubdomains="true">firebaseapp.com</domain>
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+        <domain includeSubdomains="true">unpkg.com</domain>
+        <domain includeSubdomains="true">emqx.io</domain>
+        <domain includeSubdomains="true">hivemq.com</domain>
+    </domain-config>
+</network-security-config>

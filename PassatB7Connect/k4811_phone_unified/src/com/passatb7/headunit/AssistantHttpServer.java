@@ -69,6 +69,7 @@ public final class AssistantHttpServer {
         if (ss != null) {
             try { ss.close(); } catch (Throwable ignored) {}
         }
+        clientPool.shutdownNow();
     }
 
     private void serveLoop() {
@@ -103,38 +104,77 @@ public final class AssistantHttpServer {
         return new String(baos.toByteArray(), StandardCharsets.US_ASCII);
     }
 
+    private boolean isAuthorized(Socket sock, String headerToken, String query) {
+        InetAddress addr = sock.getInetAddress();
+        if (addr != null && addr.isLoopbackAddress()) return true;
+        String expected = RemoteCrypto.httpAuthToken(telemetry.remoteKey);
+        if (TextUtils.isEmpty(expected)) return false;
+        String provided = !TextUtils.isEmpty(headerToken) ? headerToken.trim() : param(query, "token").trim();
+        return RemoteCrypto.constantTimeEquals(expected, provided);
+    }
+
     private void handleClient(Socket sock) {
+        OutputStream os = null;
         try {
             sock.setSoTimeout(12000);
             BufferedInputStream bis = new BufferedInputStream(sock.getInputStream());
             String reqLine = readHttpLine(bis);
             if (reqLine == null) return;
             int contentLen = 0;
+            String authHeader = "";
             String line;
             while ((line = readHttpLine(bis)) != null && !line.isEmpty()) {
                 if (line.regionMatches(true, 0, "content-length:", 0, 15)) {
                     try { contentLen = Integer.parseInt(line.substring(15).trim()); } catch (Throwable ignored) {}
+                } else if (line.regionMatches(true, 0, "x-pb7-token:", 0, 12)) {
+                    authHeader = line.substring(12).trim();
                 }
             }
+            if (contentLen < 0 || contentLen > 8388608) {
+                os = new BufferedOutputStream(sock.getOutputStream());
+                send(os, 413, "application/json", "{\"ok\":false,\"error\":\"Payload too large\"}");
+                return;
+            }
             String reqBody = "";
-            if (contentLen > 0 && contentLen <= 8388608) {
-                byte[] buf = new byte[contentLen];
-                int read = 0;
-                while (read < contentLen) {
-                    int n = bis.read(buf, read, contentLen - read);
+            if (contentLen > 0) {
+                ByteArrayOutputStream bodyBuf = new ByteArrayOutputStream(Math.min(contentLen, 65536));
+                byte[] chunk = new byte[8192];
+                int remaining = contentLen;
+                while (remaining > 0) {
+                    int n = bis.read(chunk, 0, Math.min(chunk.length, remaining));
                     if (n < 0) break;
-                    read += n;
+                    bodyBuf.write(chunk, 0, n);
+                    remaining -= n;
                 }
-                reqBody = new String(buf, 0, read, StandardCharsets.UTF_8);
+                reqBody = new String(bodyBuf.toByteArray(), StandardCharsets.UTF_8);
             }
 
             String[] parts = reqLine.split(" ");
+            String method = parts.length > 0 ? parts[0].toUpperCase() : "GET";
             String target = parts.length > 1 ? parts[1] : "/";
             int qIdx = target.indexOf('?');
             String path = qIdx >= 0 ? target.substring(0, qIdx) : target;
             String query = qIdx >= 0 ? target.substring(qIdx + 1) : "";
 
-            OutputStream os = new BufferedOutputStream(sock.getOutputStream());
+            os = new BufferedOutputStream(sock.getOutputStream());
+
+            if (path.startsWith("/api/") && !isAuthorized(sock, authHeader, query)) {
+                send(os, 401, "application/json", "{\"ok\":false,\"error\":\"Unauthorized\"}");
+                return;
+            }
+
+            boolean isPost = "POST".equals(method);
+            boolean isPrivilegedMutator = "/api/system/adb".equals(path)
+                    || "/api/system/reboot".equals(path)
+                    || "/api/update/apply".equals(path)
+                    || "/api/dtc/clear".equals(path)
+                    || "/api/trips/clear".equals(path)
+                    || "/api/logs/clear".equals(path)
+                    || "/api/backup/restore".equals(path);
+            if (isPrivilegedMutator && !isPost) {
+                send(os, 405, "application/json", "{\"ok\":false,\"error\":\"POST required\"}");
+                return;
+            }
 
             if ("/api/live".equals(path)) {
                 String[] ips = resolveIps();
@@ -299,7 +339,11 @@ public final class AssistantHttpServer {
                 try (java.io.FileOutputStream fos = new java.io.FileOutputStream(dst)) {
                     fos.write(raw);
                 }
-                send(os, 200, "application/json", "{\"ok\":true,\"name\":\"" + safeName + "\",\"size\":" + raw.length + "}");
+                JSONObject up = new JSONObject();
+                up.put("ok", true);
+                up.put("name", safeName);
+                up.put("size", raw.length);
+                send(os, 200, "application/json", up.toString());
                 return;
             }
             if ("/api/vehicle/media/list".equals(path)) {
@@ -372,7 +416,10 @@ public final class AssistantHttpServer {
                     else telemetry.currencySymbol = up;
                 }
                 if (HeadunitMasterService.sInstance != null) HeadunitMasterService.sInstance.saveCarConfig();
-                send(os, 200, "application/json", "{\"ok\":true,\"currency\":\"" + telemetry.currencySymbol + "\"}");
+                JSONObject cfgRes = new JSONObject();
+                cfgRes.put("ok", true);
+                cfgRes.put("currency", telemetry.currencySymbol);
+                send(os, 200, "application/json", cfgRes.toString());
                 return;
             }
             if ("/api/dtc/report.html".equals(path)) {
@@ -451,7 +498,10 @@ public final class AssistantHttpServer {
                 String tok = param(query, "token");
                 if (TextUtils.isEmpty(tok)) tok = RemoteCrypto.generatePairingKey().replace("PB7-", "SH-");
                 if (rc != null) rc.setLiveShareToken(tok);
-                send(os, 200, "application/json", "{\"ok\":true,\"token\":\"" + tok + "\"}");
+                JSONObject sh = new JSONObject();
+                sh.put("ok", true);
+                sh.put("token", tok);
+                send(os, 200, "application/json", sh.toString());
                 return;
             }
             if ("/api/share/stop".equals(path)) {
@@ -531,6 +581,10 @@ public final class AssistantHttpServer {
                 return;
             }
             if ("/api/dtc/clear".equals(path)) {
+                if (telemetry.effectiveSpeedKmh() >= 2.0f) {
+                    send(os, 409, "application/json", "{\"ok\":false,\"error\":\"Vehicle must be parked (<2 km/h) to clear DTCs\"}");
+                    return;
+                }
                 obdMonitor.requestClearDtcs();
                 tripDb.logEvent("WARN", "DTC", "OBD2 Mode 04 DTC clear requested");
                 send(os, 200, "application/json", "{\"ok\":true}");
@@ -591,7 +645,7 @@ public final class AssistantHttpServer {
                         }
                     }
                     String hdr = "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: " + bytes.length
-                            + "\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n";
+                            + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
                     os.write(hdr.getBytes(StandardCharsets.US_ASCII));
                     os.write(bytes);
                     os.flush();
@@ -722,6 +776,12 @@ public final class AssistantHttpServer {
                 }
                 return;
             }
+            if ("/api/hazards/del".equals(path)) {
+                long id = Long.parseLong(param(query, "id"));
+                boolean ok = tripDb != null && id > 0 && tripDb.deleteHazardCamera(id);
+                send(os, 200, "application/json", "{\"ok\":" + ok + "}");
+                return;
+            }
             if ("/api/trip/tag".equals(path)) {
                 long id = -1L;
                 try { id = Long.parseLong(param(query, "id")); } catch (Throwable ignored) {}
@@ -798,6 +858,15 @@ public final class AssistantHttpServer {
             }
 
             send(os, 200, "text/html", WEB_DASHBOARD_HTML);
+        } catch (NumberFormatException | org.json.JSONException badReq) {
+            if (os != null) {
+                try {
+                    JSONObject err = new JSONObject();
+                    err.put("ok", false);
+                    err.put("error", "Bad request: " + badReq.getMessage());
+                    send(os, 400, "application/json", err.toString());
+                } catch (Throwable ignored) {}
+            }
         } catch (Throwable ignored) {
         } finally {
             try { sock.close(); } catch (Throwable ignored) {}
@@ -812,9 +881,12 @@ public final class AssistantHttpServer {
 
     private static void send(OutputStream os, int code, String ctype, String body) throws Exception {
         byte[] b = body.getBytes(StandardCharsets.UTF_8);
-        String hdr = "HTTP/1.1 " + code + " OK\r\n"
+        String reason = code == 200 ? "OK" : (code == 400 ? "Bad Request" : (code == 401 ? "Unauthorized"
+                : (code == 404 ? "Not Found" : (code == 405 ? "Method Not Allowed" : (code == 409 ? "Conflict" : "Error")))));
+        String hdr = "HTTP/1.1 " + code + " " + reason + "\r\n"
                 + "Content-Type: " + ctype + "; charset=utf-8\r\n"
-                + "Access-Control-Allow-Origin: *\r\n"
+                + "X-Content-Type-Options: nosniff\r\n"
+                + "Cache-Control: no-store\r\n"
                 + "Content-Length: " + b.length
                 + "\r\nConnection: close\r\n\r\n";
         os.write(hdr.getBytes(StandardCharsets.US_ASCII));

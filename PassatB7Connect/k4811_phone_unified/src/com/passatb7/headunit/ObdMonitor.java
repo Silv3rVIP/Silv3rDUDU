@@ -43,7 +43,7 @@ public final class ObdMonitor {
     private volatile boolean pendingDtcScan = true;
     private volatile boolean pendingDtcClear = false;
     private volatile boolean running = false;
-    private Thread worker;
+    private volatile Thread worker;
     private volatile BluetoothSocket sppSock;
     private volatile BluetoothGatt gatt;
 
@@ -215,6 +215,8 @@ public final class ObdMonitor {
             final InputStream is = sock.getInputStream();
             final OutputStream os = sock.getOutputStream();
             IoBridge bridge = new IoBridge() {
+                private int emptyTimeouts = 0;
+
                 @Override
                 public String exchange(String cmd) throws Exception {
                     while (is.available() > 0) is.read();
@@ -222,15 +224,22 @@ public final class ObdMonitor {
                     os.flush();
                     StringBuilder sb = new StringBuilder();
                     long deadline = System.currentTimeMillis() + 1800L;
+                    boolean gotPrompt = false;
                     while (System.currentTimeMillis() < deadline) {
                         if (is.available() > 0) {
                             int b = is.read();
-                            if (b < 0) break;
-                            if (b == '>') break;
+                            if (b < 0) throw new java.io.EOFException("OBD SPP disconnected");
+                            if (b == '>') { gotPrompt = true; break; }
                             sb.append((char) b);
                         } else {
                             Thread.sleep(20L);
                         }
+                    }
+                    if (!gotPrompt && sb.length() == 0) {
+                        emptyTimeouts++;
+                        if (emptyTimeouts >= 4) throw new java.io.IOException("OBD SPP unresponsive");
+                    } else {
+                        emptyTimeouts = 0;
                     }
                     return sb.toString();
                 }
@@ -340,7 +349,11 @@ public final class ObdMonitor {
 
             @Override
             public void onDescriptorWrite(BluetoothGatt g, BluetoothGattDescriptor descriptor, int status) {
-                synchronized (ready) { ready[0] = true; ready.notifyAll(); }
+                synchronized (ready) {
+                    if (status == BluetoothGatt.GATT_SUCCESS) ready[0] = true;
+                    else ready[1] = true;
+                    ready.notifyAll();
+                }
             }
 
             @Override
@@ -349,6 +362,7 @@ public final class ObdMonitor {
                 if (val == null) return;
                 String s = new String(val, StandardCharsets.US_ASCII);
                 synchronized (rxAccum) {
+                    if (rxAccum.length() + s.length() > 8192) rxAccum.setLength(0);
                     rxAccum.append(s);
                     int idx = rxAccum.indexOf(">");
                     if (idx >= 0) {
@@ -604,18 +618,27 @@ public final class ObdMonitor {
             StringBuilder summary = new StringBuilder();
             for (int base : bases) {
                 String cmd = String.format("01%02X", base);
-                String payload = extractElmPayloadHex(io.exchange(cmd), String.format("41%02X", base));
-                if (payload == null || payload.length() < 8) break;
-                long mask = Long.parseLong(payload.substring(0, 8), 16);
+                String prefix = String.format("41%02X", base);
+                long mergedMask = 0L;
+                boolean anyHit = false;
+                for (String msg : splitElmMessages(io.exchange(cmd))) {
+                    if (!msg.startsWith(prefix)) continue;
+                    String payload = msg.substring(prefix.length());
+                    if (payload.length() < 8) continue;
+                    mergedMask |= Long.parseLong(payload.substring(0, 8), 16);
+                    anyHit = true;
+                }
+                if (!anyHit) break;
                 for (int bit = 0; bit < 32; bit++) {
-                    if (((mask >>> (31 - bit)) & 1L) != 0L) {
+                    if (((mergedMask >>> (31 - bit)) & 1L) != 0L) {
                         int p = base + bit + 1;
-                        supportedPids.add(p);
-                        if (summary.length() > 0) summary.append(',');
-                        summary.append(String.format("%02X", p));
+                        if (supportedPids.add(p)) {
+                            if (summary.length() > 0) summary.append(',');
+                            summary.append(String.format("%02X", p));
+                        }
                     }
                 }
-                if ((mask & 1L) == 0L) break; // PID +0x20 support bit not set
+                if ((mergedMask & 1L) == 0L) break; // PID +0x20 support bit not set
             }
             if (!supportedPids.isEmpty()) {
                 pidsDiscovered = true;
@@ -640,12 +663,23 @@ public final class ObdMonitor {
         } catch (Throwable ignored) {}
     }
 
-    /** Splits an ELM327 response into distinct ECU/ISO-TP messages without merging separate ECU single frames. */
+    private static void flushIsoTpMsg(java.util.List<String> msgs, StringBuilder isoBuf, int expectedBytes) {
+        if (isoBuf.length() == 0) return;
+        String s = isoBuf.toString();
+        if (expectedBytes > 0 && expectedBytes * 2 < s.length()) {
+            s = s.substring(0, expectedBytes * 2);
+        }
+        msgs.add(s);
+        isoBuf.setLength(0);
+    }
+
+    /** Splits an ELM327 response into distinct ECU/ISO-TP messages, honoring ISO-TP byte-length prefixes to strip CAN padding. */
     private static java.util.List<String> splitElmMessages(String resp) {
         java.util.List<String> msgs = new java.util.ArrayList<>();
         if (resp == null || resp.contains("NO DATA") || resp.contains("ERROR") || resp.contains("?")) return msgs;
         StringBuilder isoBuf = new StringBuilder();
         boolean inIsoTp = false;
+        int expectedIsoBytes = -1;
         for (String rawLine : resp.split("[\\r\\n]+")) {
             String line = rawLine.trim().toUpperCase().replace(" ", "");
             if (line.isEmpty() || line.startsWith("SEARCHING") || line.startsWith("BUS") || line.startsWith("STOPPED")) continue;
@@ -654,24 +688,26 @@ public final class ObdMonitor {
                 String seq = line.substring(0, colon);
                 String part = line.substring(colon + 1);
                 if ("0".equals(seq)) {
-                    if (inIsoTp && isoBuf.length() > 0) msgs.add(isoBuf.toString());
-                    isoBuf.setLength(0);
+                    if (inIsoTp) flushIsoTpMsg(msgs, isoBuf, expectedIsoBytes);
                     inIsoTp = true;
                 }
                 if (inIsoTp && part.matches("^[0-9A-F]+$")) isoBuf.append(part);
             } else {
-                if (inIsoTp && isoBuf.length() > 0) {
-                    msgs.add(isoBuf.toString());
-                    isoBuf.setLength(0);
+                if (inIsoTp) {
+                    flushIsoTpMsg(msgs, isoBuf, expectedIsoBytes);
                     inIsoTp = false;
+                    expectedIsoBytes = -1;
                 }
-                if (line.length() == 3) continue; // skip ISO-TP byte-length line e.g. "00E"
+                if (line.length() == 3 && line.matches("^[0-9A-F]{3}$")) {
+                    try { expectedIsoBytes = Integer.parseInt(line, 16); } catch (Throwable ignored) { expectedIsoBytes = -1; }
+                    continue;
+                }
                 if (line.matches("^[0-9A-F]+$") && line.length() >= 4) {
                     msgs.add(line);
                 }
             }
         }
-        if (inIsoTp && isoBuf.length() > 0) msgs.add(isoBuf.toString());
+        if (inIsoTp) flushIsoTpMsg(msgs, isoBuf, expectedIsoBytes);
         return msgs;
     }
 
@@ -731,6 +767,59 @@ public final class ObdMonitor {
     }
 
     private void parsePid(String pid, String resp) {
+        if ("0101".equals(pid)) {
+            boolean anyMil = false;
+            int totalDtcs = 0;
+            String bestReadiness = null;
+            boolean bestAllOk = true;
+            boolean matched = false;
+            for (String msg : splitElmMessages(resp)) {
+                if (!msg.startsWith("4101")) continue;
+                String d1 = msg.substring(4);
+                if (d1.length() < 2) continue;
+                matched = true;
+                int a = hexByte(d1, 0);
+                if ((a & 0x80) != 0) anyMil = true;
+                totalDtcs += (a & 0x7F);
+                if (bestReadiness == null && d1.length() >= 8) {
+                    int b = hexByte(d1, 1);
+                    int c = hexByte(d1, 2);
+                    int dv = hexByte(d1, 3);
+                    boolean diesel = (b & 0x08) != 0;
+                    StringBuilder r = new StringBuilder();
+                    boolean allOk = true;
+                    if ((b & 0x01) != 0) { boolean inc = (b & 0x10) != 0; if (inc) allOk = false; r.append("Mis").append(inc ? "…" : "✓").append(" "); }
+                    if ((b & 0x02) != 0) { boolean inc = (b & 0x20) != 0; if (inc) allOk = false; r.append("Fuel").append(inc ? "…" : "✓").append(" "); }
+                    if ((b & 0x04) != 0) { boolean inc = (b & 0x40) != 0; if (inc) allOk = false; r.append("Comp").append(inc ? "…" : "✓").append(" "); }
+                    if (diesel) {
+                        int[] bits = {0x01, 0x02, 0x20, 0x40, 0x80};
+                        String[] names = {"Cat", "NOx", "Boost", "DPF", "EGR"};
+                        for (int k = 0; k < bits.length; k++) {
+                            if ((c & bits[k]) != 0) {
+                                boolean inc = (dv & bits[k]) != 0;
+                                if (inc) allOk = false;
+                                r.append(names[k]).append(inc ? "…" : "✓").append(" ");
+                            }
+                        }
+                    } else if ((c & 0x01) != 0) {
+                        boolean inc = (dv & 0x01) != 0;
+                        if (inc) allOk = false;
+                        r.append("Cat").append(inc ? "…" : "✓");
+                    }
+                    bestReadiness = r.toString().trim();
+                    bestAllOk = allOk;
+                }
+            }
+            if (matched) {
+                telemetry.obdMilOn = anyMil;
+                telemetry.obdDtcCount = totalDtcs;
+                if (bestReadiness != null) {
+                    telemetry.obdReadinessSummary = bestReadiness;
+                    telemetry.obdReadinessReady = bestAllOk;
+                }
+            }
+            return;
+        }
         String d = extractElmPayloadHex(resp, "41" + pid.substring(2).toUpperCase());
         if (d == null) return;
         try {
@@ -818,12 +907,14 @@ public final class ObdMonitor {
                 if ((mask & 0x02) != 0 && d.length() >= 10) telemetry.obdEgt2C = decodeTemp16(d, 3);
                 if ((mask & 0x04) != 0 && d.length() >= 14) telemetry.obdEgt3C = decodeTemp16(d, 5);
                 if ((mask & 0x08) != 0 && d.length() >= 18) telemetry.obdEgt4C = decodeTemp16(d, 7);
-            } else if ("017C".equals(pid) && d.length() >= 6) {
-                int mask = hexByte(d, 0);
-                if ((mask & 0x01) != 0 && d.length() >= 6) telemetry.obdDpfTempInC = decodeTemp16(d, 1);
-                if ((mask & 0x02) != 0 && d.length() >= 10) telemetry.obdDpfTempOutC = decodeTemp16(d, 3);
-                // Some ECUs omit mask bit or use byte 1..2 directly:
-                if (mask == 0 && d.length() >= 4) telemetry.obdDpfTempInC = decodeTemp16(d, 0);
+            } else if ("017C".equals(pid) && d.length() >= 4) {
+                if (d.length() == 4) {
+                    telemetry.obdDpfTempInC = decodeTemp16(d, 0);
+                } else if (d.length() >= 6) {
+                    int mask = hexByte(d, 0);
+                    if ((mask & 0x01) != 0 && d.length() >= 6) telemetry.obdDpfTempInC = decodeTemp16(d, 1);
+                    if ((mask & 0x02) != 0 && d.length() >= 10) telemetry.obdDpfTempOutC = decodeTemp16(d, 3);
+                }
             } else if ("017A".equals(pid) && d.length() >= 6) {
                 int mask = hexByte(d, 0);
                 if ((mask & 0x01) != 0 && d.length() >= 6) {

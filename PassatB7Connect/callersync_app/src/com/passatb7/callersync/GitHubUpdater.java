@@ -30,7 +30,7 @@ public final class GitHubUpdater {
     public static final String LATEST_RELEASE_API =
             "https://api.github.com/repos/Silv3rVIP/Silv3rDUDU/releases/latest";
     public static final String FALLBACK_RELEASE_API =
-            "https://api.github.com/repos/Silv3rVIP/Silv3rDUDU/releases/tags/v3.4.0";
+            "https://api.github.com/repos/Silv3rVIP/Silv3rDUDU/releases/tags/v3.6.3";
     private static final String PHONE_ASSET = "PassatB7_Phone_Assistant.apk";
     private static final String HEADUNIT_ASSET = "phone-release.apk";
     private static final String VERSION_ASSET = "version.json";
@@ -172,6 +172,10 @@ public final class GitHubUpdater {
     }
 
     public static String downloadAndPromptPhoneInstall(Context ctx, String url, String expectedSha256) {
+        return downloadAndPromptPhoneInstall(ctx, url, expectedSha256, 0L);
+    }
+
+    public static String downloadAndPromptPhoneInstall(Context ctx, String url, String expectedSha256, long expectedSize) {
         try {
             if (!canInstallUnknownApps(ctx)) {
                 Intent perm = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -181,17 +185,25 @@ public final class GitHubUpdater {
                 return "Allow 'Install unknown apps' for Passat B7, then tap Update again";
             }
             if (url == null || url.isEmpty()) return "Missing APK URL";
-            File dir = new File(ctx.getExternalFilesDir(null), "ota");
+            if (!url.startsWith("https://github.com/") && !url.startsWith("https://objects.githubusercontent.com/")
+                    && !url.startsWith("https://release-assets.githubusercontent.com/")) {
+                return "Untrusted OTA URL blocked";
+            }
+            if (TextUtils.isEmpty(expectedSha256)) {
+                return "Missing SHA-256 in version.json — update aborted";
+            }
+            File dir = new File(ctx.getCacheDir(), "ota");
             dir.mkdirs();
             File dst = new File(dir, "PassatB7_Phone_Assistant_update.apk");
             long bytes = downloadFile(url, dst);
-            if (bytes < 80_000L) return "Download failed (" + bytes + " bytes)";
-            if (!TextUtils.isEmpty(expectedSha256)) {
-                String actualSha = sha256Hex(dst);
-                if (!expectedSha256.equalsIgnoreCase(actualSha)) {
-                    dst.delete();
-                    return "SHA-256 verification failed — update aborted";
-                }
+            if (bytes < 80_000L || (expectedSize > 0L && bytes != expectedSize)) {
+                dst.delete();
+                return "Download failed / size mismatch (" + bytes + " bytes)";
+            }
+            String actualSha = sha256Hex(dst);
+            if (!expectedSha256.equalsIgnoreCase(actualSha)) {
+                dst.delete();
+                return "SHA-256 verification failed — update aborted";
             }
             Uri apkUri = ApkFileProvider.uriFor(dst);
             Intent intent = new Intent(Intent.ACTION_VIEW);

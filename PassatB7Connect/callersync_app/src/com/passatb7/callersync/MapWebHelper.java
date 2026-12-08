@@ -28,8 +28,15 @@ public final class MapWebHelper {
         WebSettings ws = wv.getSettings();
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
+        ws.setAllowFileAccess(false);
+        ws.setAllowFileAccessFromFileURLs(false);
         wv.setBackgroundColor(0xFF0A0F18);
-        wv.setWebViewClient(new WebViewClient());
+        wv.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, android.webkit.WebResourceRequest request) {
+                return true;
+            }
+        });
         if (listener != null) {
             final Handler main = new Handler(Looper.getMainLooper());
             wv.addJavascriptInterface(new Object() {
@@ -104,8 +111,8 @@ public final class MapWebHelper {
 
     private static final String HTML = "<!doctype html><html><head><meta charset='utf-8'>"
             + "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1'>"
-            + "<link rel='stylesheet' href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'/>"
-            + "<script src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'></script>"
+            + "<link rel='stylesheet' href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css' crossorigin='anonymous'/>"
+            + "<script src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js' crossorigin='anonymous'></script>"
             + "<style>html,body,#map{margin:0;padding:0;width:100%;height:100%;background:#0a0f18}"
             + ".leaflet-tile-pane{filter:invert(92%) hue-rotate(180deg) brightness(95%) contrast(90%)}"
             + ".legend{position:fixed;top:8px;right:8px;z-index:999;background:rgba(12,19,32,0.88);"
@@ -121,6 +128,7 @@ public final class MapWebHelper {
             + "<script>"
             + "let map, carMarker, parkMarker, routeGroup, zoneGroup, playMarker, follow=true, lastPos=null;"
             + "let playPts=[], playCumDist=[], playIdx=0, playTimer=null, playSpeed=2, isPlaying=false;"
+            + "function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;').replace(/'/g,'&#39;');}"
             + "function spdColor(s){if(s>=95)return '#ef4444';if(s>=55)return '#facc15';if(s>=4)return '#22c55e';return '#64748b';}"
             + "function haversineKm(a,b){const R=6371,dLat=(b.lat-a.lat)*Math.PI/180,dLon=(b.lon-a.lon)*Math.PI/180;"
             + "const x=Math.sin(dLat/2)**2+Math.cos(a.lat*Math.PI/180)*Math.cos(b.lat*Math.PI/180)*Math.sin(dLon/2)**2;"
@@ -136,7 +144,7 @@ public final class MapWebHelper {
             + "map.on('dragstart',()=>{follow=false;});}"
             + "window.showGeofences=function(zs){if(!map||!zoneGroup)return;zoneGroup.clearLayers();"
             + "if(!zs)return;for(const z of zs){if(!z.lat&&!z.lon)continue;"
-            + "L.circle([z.lat,z.lon],{radius:z.radiusM||180,color:'#a855f7',weight:2,fillColor:'#7c3aed',fillOpacity:0.12}).addTo(zoneGroup).bindPopup('Zone: '+z.name);}};"
+            + "L.circle([z.lat,z.lon],{radius:z.radiusM||180,color:'#a855f7',weight:2,fillColor:'#7c3aed',fillOpacity:0.12}).addTo(zoneGroup).bindPopup('Zone: '+esc(z.name));}};"
             + "window.updateCar=function(lat,lon,bearing,pv,plat,plon){if(!map)return;"
             + "if(lat!==0||lon!==0){lastPos=[lat,lon];if(!carMarker){"
             + "carMarker=L.circleMarker([lat,lon],{radius:8,color:'#fff',weight:3,fillColor:'#2563eb',fillOpacity:1}).addTo(map).bindPopup('VW Passat B7');"
@@ -170,8 +178,8 @@ public final class MapWebHelper {
             + "let sPt=pts.length?pts[0]:(sOk?{lat:tr.startLat,lon:tr.startLon}:null);"
             + "let ePt=pts.length?pts[pts.length-1]:(eOk?{lat:tr.endLat,lon:tr.endLon}:null);"
             + "if(!sPt&&ePt)sPt=ePt;if(!ePt&&sPt)ePt=sPt;if(!sPt)continue;"
-            + "const pop='<b>Trip #'+num+' ('+(tr.time||'')+')</b><br>'+(tr.distanceKm||0).toFixed(2)+' km · '+(tr.fuelLiters||0).toFixed(2)+' L · Max '+Math.round(tr.maxSpeed||0)+' km/h'"
-            + "+((tr.id>0&&pts.length>1)?\"<br><a href='#' onclick='if(window.AndroidReplay)AndroidReplay.onSelectTrip(\"+tr.id+\");return false;' style='color:#38bdf8;font-weight:700'>▶ Replay Route</a>\":'');"
+            + "const pop='<b>Trip #'+num+' ('+esc(tr.time||'')+')</b><br>'+(tr.distanceKm||0).toFixed(2)+' km · '+(tr.fuelLiters||0).toFixed(2)+' L · Max '+Math.round(tr.maxSpeed||0)+' km/h'"
+            + "+((Number(tr.id)>0&&pts.length>1)?\"<br><a href='#' onclick='if(window.AndroidReplay)AndroidReplay.onSelectTrip(\"+Number(tr.id)+\");return false;' style='color:#38bdf8;font-weight:700'>▶ Replay Route</a>\":'');"
             + "if(pts.length>=2){const ll=[];for(let j=0;j<pts.length;j++){const pt=pts[j];bounds.push([pt.lat,pt.lon]);"
             + "if(j===0||haversineKm(pts[j-1],pt)<=2.5){ll.push([pt.lat,pt.lon]);}else{if(ll.length>1)L.polyline(ll,{color:col,weight:4.5,opacity:0.92}).addTo(routeGroup).bindPopup(pop);ll.length=0;ll.push([pt.lat,pt.lon]);}}"
             + "if(ll.length>1)L.polyline(ll,{color:col,weight:4.5,opacity:0.92}).addTo(routeGroup).bindPopup(pop);"
@@ -191,7 +199,7 @@ public final class MapWebHelper {
             + "L.polyline([[valid[i-1].lat,valid[i-1].lon],[pt.lat,pt.lon]],{color:spdColor(avgS),weight:5,opacity:0.92}).addTo(routeGroup);}}"
             + "if(pt.evt){const ec=pt.evt==='INCIDENT'?'#dc2626':(pt.evt==='BRAKE'?'#ef4444':(pt.evt==='ACCEL'?'#facc15':(pt.evt==='DPF'?'#fb923c':(pt.evt==='PEAK'?'#38bdf8':'#94a3b8'))));"
             + "L.circleMarker([pt.lat,pt.lon],{radius:pt.evt==='INCIDENT'?8:6,color:'#fff',weight:2,fillColor:ec,fillOpacity:1}).addTo(routeGroup)"
-            + ".bindPopup(pt.evt+' · '+Math.round(pt.speed||0)+' km/h · '+(pt.rpm||0)+' RPM');}}"
+            + ".bindPopup(esc(pt.evt)+' · '+Math.round(pt.speed||0)+' km/h · '+(pt.rpm||0)+' RPM');}}"
             + "L.circleMarker([valid[0].lat,valid[0].lon],{radius:6,color:'#fff',weight:2,fillColor:'#22c55e',fillOpacity:1}).addTo(routeGroup).bindPopup('Start');"
             + "const last=valid[valid.length-1];"
             + "L.circleMarker([last.lat,last.lon],{radius:6,color:'#fff',weight:2,fillColor:'#ef4444',fillOpacity:1}).addTo(routeGroup).bindPopup('Finish');"

@@ -49,6 +49,11 @@ public final class HealthDiagnosticsView extends LinearLayout {
     private int currentSub = SUB_DPF;
     private HeadunitMasterService service;
 
+    public void shutdown() {
+        bgExec.shutdownNow();
+        ui.removeCallbacksAndMessages(null);
+    }
+
     public HealthDiagnosticsView(Context ctx) {
         super(ctx);
         setOrientation(VERTICAL);

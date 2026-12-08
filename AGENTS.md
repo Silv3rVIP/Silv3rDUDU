@@ -1,7 +1,7 @@
 # Passat B7 Workspace Guidelines
 
 ## Architecture & Toolchain Constraints
-- **Zero-Dependency Java 8 Android Builds**: Both `PassatB7Connect/k4811_phone_unified` (`phone-release.apk`) and `PassatB7Connect/callersync_app` (`PassatB7_Phone_Assistant.apk`) compile directly against Android SDK `android-34/android.jar` (`d8` min-API 26) via `aapt2` + `javac` + `apksigner`, with **no Gradle, AndroidX, WorkManager, or Google Play Services**. Use native Android SDK APIs (`JobScheduler`, `HttpURLConnection`, `SQLiteOpenHelper`, etc.) and pure HTTPS REST clients instead.
+- **Zero-Dependency Java 8 Android Builds**: Both `PassatB7Connect/k4811_phone_unified` (`phone-release.apk`) and `PassatB7Connect/callersync_app` (`PassatB7_Phone_Assistant.apk`) share pure-Java modules under `PassatB7Connect/shared/src` and compile directly against Android SDK `android-34/android.jar` (`d8` min-API 26) via `aapt2` + `javac` + `apksigner`, with **no Gradle, AndroidX, WorkManager, or Google Play Services**. Use native Android SDK APIs (`JobScheduler`, `HttpURLConnection`, `SQLiteOpenHelper`, etc.) and pure HTTPS REST clients instead.
 - **UI Language**: Keep Android/headunit/companion strings consistent with the project's existing conventions (do not introduce external UI frameworks).
 - **Main-Thread Network Rule**: `HeadunitMasterService.sampleAndLog()` runs on the main UI `Looper`. Never perform synchronous socket/HTTP writes (e.g., `MqttLightClient.publish`) directly on the calling/main thread; always offload writes to a background executor/thread to avoid `NetworkOnMainThreadException`.
 
@@ -14,4 +14,4 @@
 - **Strict Document Field & Size Contracts**: Whenever adding fields in `CarTelemetry.java`, `FirebaseCloudClient.java`, or companion sync payloads, verify `firestore.rules` key-count caps (`<= 75` keys on `telemetry`, `<= 60` keys on `profile` and `shares`) and never mutate `createdMs` or `ownerUid` after document creation.
 
 ## Versioning & Distribution
-- This folder is not a local `.git` repository; packaged APKs and split Magisk ZIPs are distributed via GitHub Releases on `Silv3rVIP/Silv3rDUDU`.
+- Source is tracked in git (`Silv3rVIP/Silv3rDUDU`); compiled APKs and split Magisk ZIPs are distributed via GitHub Releases on `Silv3rVIP/Silv3rDUDU`. Optional private signing keys can be supplied via `PB7_SIGN_KEY` / `PB7_SIGN_CERT` environment variables in `build_tools.py`.

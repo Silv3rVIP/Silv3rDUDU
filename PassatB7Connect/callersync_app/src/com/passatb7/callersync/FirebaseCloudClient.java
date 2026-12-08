@@ -36,7 +36,25 @@ public final class FirebaseCloudClient {
     private static final String PREFS = "passatb7_firebase_cloud";
     private static final Object TOKEN_LOCK = new Object();
     private static volatile boolean crashInstalled = false;
+    private static final ThreadLocal<Integer> TL_HTTP_CODE = new ThreadLocal<Integer>() {
+        @Override protected Integer initialValue() { return 0; }
+    };
     public static volatile int sLastHttpCode = 0;
+
+    public static int getLastHttpCode() {
+        Integer v = TL_HTTP_CODE.get();
+        return v == null ? 0 : v;
+    }
+
+    private static void setLastHttpCode(int code) {
+        TL_HTTP_CODE.set(code);
+        sLastHttpCode = code;
+    }
+
+    private static void invalidateIdToken(Context ctx) {
+        ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putLong("exp_ms", 0L).apply();
+    }
 
     private FirebaseCloudClient() {}
 
@@ -146,12 +164,12 @@ public final class FirebaseCloudClient {
         String uid = getUid(ctx);
         String tok = ensureIdToken(ctx);
         if (TextUtils.isEmpty(uid) || TextUtils.isEmpty(tok) || data == null) {
-            sLastHttpCode = 0;
+            setLastHttpCode(0);
             return false;
         }
         boolean ok = patchRawDoc(tok, "users/" + uid + "/" + relPath, data, updateMaskFields);
-        if (!ok && sLastHttpCode == 401) {
-            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong("exp_ms", 0L).apply();
+        if (!ok && getLastHttpCode() == 401) {
+            invalidateIdToken(ctx);
             tok = ensureIdToken(ctx);
             if (!TextUtils.isEmpty(tok)) ok = patchRawDoc(tok, "users/" + uid + "/" + relPath, data, updateMaskFields);
         }
@@ -160,8 +178,17 @@ public final class FirebaseCloudClient {
 
     public static boolean patchShareDoc(Context ctx, String shareId, JSONObject data) {
         String tok = ensureIdToken(ctx);
-        if (TextUtils.isEmpty(tok) || TextUtils.isEmpty(shareId) || data == null) return false;
-        return patchRawDoc(tok, "shares/" + shareId, data);
+        if (TextUtils.isEmpty(tok) || TextUtils.isEmpty(shareId) || data == null) {
+            setLastHttpCode(0);
+            return false;
+        }
+        boolean ok = patchRawDoc(tok, "shares/" + shareId, data);
+        if (!ok && getLastHttpCode() == 401) {
+            invalidateIdToken(ctx);
+            tok = ensureIdToken(ctx);
+            if (!TextUtils.isEmpty(tok)) ok = patchRawDoc(tok, "shares/" + shareId, data);
+        }
+        return ok;
     }
 
     private static boolean patchRawDoc(String idToken, String docPath, JSONObject data, String... updateMaskFields) {
@@ -194,14 +221,26 @@ public final class FirebaseCloudClient {
             String url = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID
                     + "/databases/" + URLEncoder.encode(DATABASE_ID, "UTF-8")
                     + "/documents/users/" + uid + "/" + relPath;
-            conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setRequestMethod("DELETE");
-            conn.setConnectTimeout(7000);
-            conn.setReadTimeout(7000);
-            conn.setRequestProperty("Authorization", "Bearer " + tok);
-            int code = conn.getResponseCode();
-            return (code >= 200 && code < 300) || code == 404;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setRequestMethod("DELETE");
+                conn.setConnectTimeout(7000);
+                conn.setReadTimeout(7000);
+                conn.setRequestProperty("Authorization", "Bearer " + tok);
+                int code = conn.getResponseCode();
+                setLastHttpCode(code);
+                conn.disconnect();
+                conn = null;
+                if (code == 401 && attempt == 0) {
+                    invalidateIdToken(ctx);
+                    String fresh = ensureIdToken(ctx);
+                    if (!TextUtils.isEmpty(fresh)) { tok = fresh; continue; }
+                }
+                return (code >= 200 && code < 300) || code == 404;
+            }
+            return false;
         } catch (Throwable t) {
+            setLastHttpCode(0);
             return false;
         } finally {
             if (conn != null) conn.disconnect();
@@ -216,6 +255,11 @@ public final class FirebaseCloudClient {
             String url = "https://firestore.googleapis.com/v1/projects/" + PROJECT_ID
                     + "/databases/" + URLEncoder.encode(DATABASE_ID, "UTF-8") + "/documents/users/" + uid + "/" + relPath;
             JSONObject res = httpJson("GET", url, "Bearer " + tok, null, 7000);
+            if ((res == null || res.has("error")) && getLastHttpCode() == 401) {
+                invalidateIdToken(ctx);
+                String fresh = ensureIdToken(ctx);
+                if (!TextUtils.isEmpty(fresh)) res = httpJson("GET", url, "Bearer " + fresh, null, 7000);
+            }
             if (res == null || res.has("error")) return null;
             return fromFirestoreFields(res.optJSONObject("fields"));
         } catch (Throwable t) {
@@ -246,6 +290,14 @@ public final class FirebaseCloudClient {
                         + "?pageSize=" + pageSz
                         + (TextUtils.isEmpty(pageTok) ? "" : ("&pageToken=" + URLEncoder.encode(pageTok, "UTF-8")));
                 JSONObject res = httpJson("GET", url, "Bearer " + tok, null, 10000);
+                if ((res == null || res.has("error")) && getLastHttpCode() == 401) {
+                    invalidateIdToken(ctx);
+                    String fresh = ensureIdToken(ctx);
+                    if (!TextUtils.isEmpty(fresh)) {
+                        tok = fresh;
+                        res = httpJson("GET", url, "Bearer " + tok, null, 10000);
+                    }
+                }
                 if (res == null || res.has("error")) return null;
                 JSONArray docs = res.optJSONArray("documents");
                 if (docs != null) {
@@ -289,16 +341,29 @@ public final class FirebaseCloudClient {
                     .put("orderBy", new JSONArray().put(order))
                     .put("limit", Math.max(1, limit));
             String body = new JSONObject().put("structuredQuery", sq).toString();
-            conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setRequestMethod("POST");
-            conn.setDoOutput(true);
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(12000);
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            conn.setRequestProperty("Authorization", "Bearer " + tok);
-            try (OutputStream os = conn.getOutputStream()) { os.write(body.getBytes(StandardCharsets.UTF_8)); }
-            int code = conn.getResponseCode();
-            String resp = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            int code = 0;
+            String resp = "";
+            for (int attempt = 0; attempt < 2; attempt++) {
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(12000);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                conn.setRequestProperty("Authorization", "Bearer " + tok);
+                try (OutputStream os = conn.getOutputStream()) { os.write(body.getBytes(StandardCharsets.UTF_8)); }
+                code = conn.getResponseCode();
+                setLastHttpCode(code);
+                resp = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+                conn.disconnect();
+                conn = null;
+                if (code == 401 && attempt == 0) {
+                    invalidateIdToken(ctx);
+                    String fresh = ensureIdToken(ctx);
+                    if (!TextUtils.isEmpty(fresh)) { tok = fresh; continue; }
+                }
+                break;
+            }
             if (code < 200 || code >= 300 || TextUtils.isEmpty(resp)) return null;
             JSONArray rows = new JSONArray(resp);
             JSONArray out = new JSONArray();
@@ -344,17 +409,29 @@ public final class FirebaseCloudClient {
                             .put("direction", "ASCENDING")))
                     .put("limit", Math.max(1, limit));
             String body = new JSONObject().put("structuredQuery", sq).toString();
-            conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setRequestMethod("POST");
-            conn.setDoOutput(true);
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(12000);
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-            conn.setRequestProperty("Authorization", "Bearer " + tok);
-            try (OutputStream os = conn.getOutputStream()) { os.write(body.getBytes(StandardCharsets.UTF_8)); }
-            int code = conn.getResponseCode();
-            sLastHttpCode = code;
-            String resp = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            int code = 0;
+            String resp = "";
+            for (int attempt = 0; attempt < 2; attempt++) {
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(12000);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                conn.setRequestProperty("Authorization", "Bearer " + tok);
+                try (OutputStream os = conn.getOutputStream()) { os.write(body.getBytes(StandardCharsets.UTF_8)); }
+                code = conn.getResponseCode();
+                setLastHttpCode(code);
+                resp = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+                conn.disconnect();
+                conn = null;
+                if (code == 401 && attempt == 0) {
+                    invalidateIdToken(ctx);
+                    String fresh = ensureIdToken(ctx);
+                    if (!TextUtils.isEmpty(fresh)) { tok = fresh; continue; }
+                }
+                break;
+            }
             if (code < 200 || code >= 300 || TextUtils.isEmpty(resp)) return null;
             JSONArray rows = new JSONArray(resp);
             JSONArray out = new JSONArray();
@@ -393,26 +470,43 @@ public final class FirebaseCloudClient {
             String objPath = "users/" + uid + "/" + folder + "/" + fileName;
             String encObj = URLEncoder.encode(objPath, "UTF-8");
             String url = "https://firebasestorage.googleapis.com/v0/b/" + STORAGE_BUCKET + "/o?uploadType=media&name=" + encObj;
-            conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setRequestMethod("POST");
-            conn.setDoOutput(true);
-            conn.setConnectTimeout(8000);
-            conn.setReadTimeout(25000);
-            conn.setRequestProperty("Authorization", "Firebase " + tok);
-            conn.setRequestProperty("Content-Type", contentType == null ? "application/octet-stream" : contentType);
-            try (OutputStream os = conn.getOutputStream()) { os.write(data); }
-            int code = conn.getResponseCode();
-            String resp = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+            int code = 0;
+            String resp = "";
+            for (int attempt = 0; attempt < 2; attempt++) {
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setRequestMethod("POST");
+                conn.setDoOutput(true);
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(25000);
+                conn.setRequestProperty("Authorization", "Firebase " + tok);
+                conn.setRequestProperty("Content-Type", contentType == null ? "application/octet-stream" : contentType);
+                try (OutputStream os = conn.getOutputStream()) { os.write(data); }
+                code = conn.getResponseCode();
+                setLastHttpCode(code);
+                resp = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
+                conn.disconnect();
+                conn = null;
+                if (code == 401 && attempt == 0) {
+                    invalidateIdToken(ctx);
+                    String fresh = ensureIdToken(ctx);
+                    if (!TextUtils.isEmpty(fresh)) { tok = fresh; continue; }
+                }
+                break;
+            }
             if (code >= 200 && code < 300) {
                 JSONObject meta = new JSONObject(resp);
                 String dlTok = meta.optString("downloadTokens", "");
                 String firstTok = dlTok.contains(",") ? dlTok.substring(0, dlTok.indexOf(',')) : dlTok;
                 String dlUrl = "https://firebasestorage.googleapis.com/v0/b/" + STORAGE_BUCKET
                         + "/o/" + encObj + "?alt=media&token=" + firstTok;
+                String safeSlot = TextUtils.isEmpty(slot) ? fileName : slot.trim();
+                if (safeSlot.isEmpty()) safeSlot = "media";
+                if (safeSlot.length() > 64) safeSlot = safeSlot.substring(0, 64);
                 JSONObject idx = new JSONObject();
                 idx.put("name", fileName);
-                idx.put("slot", slot == null ? fileName : slot);
+                idx.put("slot", safeSlot);
                 idx.put("folder", folder);
+                idx.put("storagePath", objPath);
                 idx.put("size", data.length);
                 idx.put("downloadUrl", dlUrl);
                 idx.put("updatedMs", System.currentTimeMillis());
@@ -420,12 +514,15 @@ public final class FirebaseCloudClient {
                 patchUserDoc(ctx, "media_index/" + docId, idx);
                 out.put("ok", true);
                 out.put("downloadUrl", dlUrl);
+                out.put("storagePath", objPath);
                 return out;
             }
             out.put("ok", false);
             out.put("error", "HTTP " + code + ": " + resp);
         } catch (Throwable t) {
             try { out.put("ok", false); out.put("error", String.valueOf(t.getMessage())); } catch (Throwable ignored) {}
+        } finally {
+            if (conn != null) conn.disconnect();
         }
         return out;
     }
@@ -442,6 +539,7 @@ public final class FirebaseCloudClient {
     public static void installCrashHandler(final Context ctx, final String deviceTag, final String buildDate) {
         if (crashInstalled) return;
         crashInstalled = true;
+        final Context appCtx = ctx.getApplicationContext();
         final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
             @Override public void uncaughtException(Thread t, Throwable e) {
@@ -459,7 +557,7 @@ public final class FirebaseCloudClient {
                     if (msg.length() > 3500) msg = msg.substring(0, 3500);
                     c.put("message", msg);
                     c.put("stackTrace", trace);
-                    ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                             .putString("pending_crash", c.toString()).commit();
                 } catch (Throwable ignored) {}
                 if (prev != null) prev.uncaughtException(t, e);
@@ -467,8 +565,8 @@ public final class FirebaseCloudClient {
         });
         new Thread(new Runnable() {
             @Override public void run() {
-                flushPendingCrash(ctx);
-                fetchRemoteDefaults(ctx);
+                flushPendingCrash(appCtx);
+                fetchRemoteDefaults(appCtx);
             }
         }).start();
     }
@@ -577,11 +675,11 @@ public final class FirebaseCloudClient {
                 try (OutputStream os = conn.getOutputStream()) { os.write(body.getBytes(StandardCharsets.UTF_8)); }
             }
             int code = conn.getResponseCode();
-            sLastHttpCode = code;
+            setLastHttpCode(code);
             String s = readStream(code >= 400 ? conn.getErrorStream() : conn.getInputStream());
             return s.isEmpty() ? null : new JSONObject(s);
         } catch (Throwable t) {
-            sLastHttpCode = 0;
+            setLastHttpCode(0);
             return null;
         } finally {
             if (conn != null) conn.disconnect();

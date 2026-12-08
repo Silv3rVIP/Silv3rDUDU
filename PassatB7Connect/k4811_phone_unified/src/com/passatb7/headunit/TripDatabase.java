@@ -986,6 +986,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
         lastPointSavedMs = 0L;
         lastPointLat = 0.0;
         lastPointLon = 0.0;
+        activeCustomTag = "";
         logEvent("INFO", "TRIP", String.format("Started offline trip #%d (Odo %.0f km %s)",
                 activeTripId, activeStartOdoKm, activeOdoSource));
     }
@@ -1021,7 +1022,14 @@ public final class TripDatabase extends SQLiteOpenHelper {
             persistParked(t.lat, t.lon, t.parkedTimeMs);
         }
         activeTripId = -1L;
+        activeCustomTag = "";
         persistTireTotalsNow();
+        // Keep SQLite points table bounded: prune raw GPS points older than 180 days from completed trips
+        try {
+            long cutoffMs = System.currentTimeMillis() - 180L * 86400_000L;
+            getWritableDatabase().delete("points", "ts < ? AND trip_id != ?",
+                    new String[]{String.valueOf(cutoffMs), String.valueOf(endedId)});
+        } catch (Throwable ignored) {}
         EventCallbacks cb = eventCallbacks;
         if (cb != null) {
             try { cb.onRequestParkSnap(t); } catch (Throwable ignored) {}
@@ -1360,8 +1368,8 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 }
             }
         }
-        // Speed-based distance fallback when driving without valid GPS delta (tunnel / cold GPS / post-jump tick)
-        if (!addedGpsDistance && spd >= 2.0f && dt > 0L && (!hasNewGpsFix || (now - lastGpsFixMs) <= 1500L)) {
+        // Speed-based distance fallback ONLY when no valid GPS fix was available on this tick (tunnel / cold GPS / jump)
+        if (!addedGpsDistance && spd >= 2.0f && dt > 0L && (!hasNewGpsFix || !gpsStepValid)) {
             double dKm = spd * (dt / 3600000.0);
             activeDistanceKm += dKm;
             addActiveTireKm(dKm, t);
@@ -1440,7 +1448,21 @@ public final class TripDatabase extends SQLiteOpenHelper {
         logEvent("WARN", "INCIDENT", msg);
     }
 
+    private String activeCustomTag = "";
+
+    private static String escHtml(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\"", "&quot;").replace("'", "&#39;");
+    }
+
+    private static String truncStr(String s, int maxLen) {
+        if (s == null) return "";
+        return s.length() <= maxLen ? s : s.substring(0, maxLen);
+    }
+
     private String computeAutoTag() {
+        if (!TextUtils.isEmpty(activeCustomTag)) return activeCustomTag;
         if (!TextUtils.isEmpty(startZoneName) && !TextUtils.isEmpty(endZoneName) && !startZoneName.equals(endZoneName)) {
             return startZoneName + " → " + endZoneName;
         }
@@ -3070,32 +3092,47 @@ public final class TripDatabase extends SQLiteOpenHelper {
     }
 
     public synchronized boolean deleteTrip(long id) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
         try {
             String docId = getRowCloudDocId("trips", id);
-            getWritableDatabase().delete("points", "trip_id=?", new String[]{String.valueOf(id)});
-            int n = getWritableDatabase().delete("trips", "id=?", new String[]{String.valueOf(id)});
+            db.delete("points", "trip_id=?", new String[]{String.valueOf(id)});
+            int n = db.delete("trips", "id=?", new String[]{String.valueOf(id)});
+            db.setTransactionSuccessful();
             if (n > 0) {
                 enqueuePendingCloudDelete("trips/" + (!TextUtils.isEmpty(docId) ? docId : ("t_" + id)));
                 enqueuePendingCloudDelete("trip_routes/r_" + id);
                 FirebaseCloudClient.requestCloudSyncSoon(ctx, null, this);
                 return true;
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+        } finally {
+            db.endTransaction();
+        }
         return false;
     }
 
     public synchronized void clearAll() {
-        try (Cursor c = getReadableDatabase().rawQuery("SELECT id, COALESCE(cloud_doc_id,'') FROM trips", null)) {
-            while (c.moveToNext()) {
-                long tid = c.getLong(0);
-                String cid = c.getString(1);
-                enqueuePendingCloudDelete("trips/" + (!TextUtils.isEmpty(cid) ? cid : ("t_" + tid)));
-                enqueuePendingCloudDelete("trip_routes/r_" + tid);
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            try (Cursor c = db.rawQuery("SELECT id, COALESCE(cloud_doc_id,'') FROM trips", null)) {
+                while (c.moveToNext()) {
+                    long tid = c.getLong(0);
+                    String cid = c.getString(1);
+                    enqueuePendingCloudDelete("trips/" + (!TextUtils.isEmpty(cid) ? cid : ("t_" + tid)));
+                    enqueuePendingCloudDelete("trip_routes/r_" + tid);
+                }
             }
-        } catch (Throwable ignored) {}
-        getWritableDatabase().delete("points", null, null);
-        getWritableDatabase().delete("trips", null, null);
+            db.delete("points", null, null);
+            db.delete("trips", null, null);
+            db.setTransactionSuccessful();
+        } catch (Throwable ignored) {
+        } finally {
+            db.endTransaction();
+        }
         activeTripId = -1L;
+        activeCustomTag = "";
         logEvent("WARN", "TRIP", "Cleared all trips");
         FirebaseCloudClient.requestCloudSyncSoon(ctx, null, this);
     }
@@ -3152,18 +3189,22 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 }
             }
             JSONObject gar = root.optJSONObject("garage");
+            long restoreNow = System.currentTimeMillis();
             if (gar != null) {
                 JSONArray refs = gar.optJSONArray("refuels");
                 if (refs != null) {
                     for (int i = 0; i < refs.length(); i++) {
                         JSONObject r = refs.optJSONObject(i);
                         if (r == null) continue;
+                        long rTs = r.optLong("ts");
+                        if (rTs > 0L && existsRow(db, "refuels", "ts=?", new String[]{String.valueOf(rTs)})) continue;
                         ContentValues cv = new ContentValues();
-                        cv.put("ts", r.optLong("ts")); cv.put("odometer_km", r.optDouble("odometerKm"));
+                        cv.put("ts", rTs); cv.put("odometer_km", r.optDouble("odometerKm"));
                         cv.put("liters", r.optDouble("liters")); cv.put("price_per_liter", r.optDouble("pricePerL"));
                         cv.put("total_cost", r.optDouble("totalCost")); cv.put("full_tank", r.optBoolean("fullTank") ? 1 : 0);
                         cv.put("fuel_type", r.optString("fuelType", "Diesel"));
                         cv.put("station", r.optString("station", "")); cv.put("notes", r.optString("notes", ""));
+                        cv.put("updated_ms", r.optLong("updatedMs", restoreNow));
                         db.insert("refuels", null, cv);
                         count++;
                     }
@@ -3173,11 +3214,15 @@ public final class TripDatabase extends SQLiteOpenHelper {
                     for (int i = 0; i < exps.length(); i++) {
                         JSONObject e = exps.optJSONObject(i);
                         if (e == null) continue;
+                        long eTs = e.optLong("ts");
+                        String eTitle = e.optString("title", "");
+                        if (eTs > 0L && existsRow(db, "expenses", "ts=? AND title=?", new String[]{String.valueOf(eTs), eTitle})) continue;
                         ContentValues cv = new ContentValues();
-                        cv.put("ts", e.optLong("ts")); cv.put("category", e.optString("category", "Service"));
-                        cv.put("title", e.optString("title", "")); cv.put("odometer_km", e.optDouble("odometerKm"));
+                        cv.put("ts", eTs); cv.put("category", e.optString("category", "Service"));
+                        cv.put("title", eTitle); cv.put("odometer_km", e.optDouble("odometerKm"));
                         cv.put("cost", e.optDouble("cost")); cv.put("next_due_km", e.optDouble("nextDueKm"));
                         cv.put("notes", e.optString("notes", "")); cv.put("photo_path", e.optString("photoPath", ""));
+                        cv.put("updated_ms", e.optLong("updatedMs", restoreNow));
                         db.insert("expenses", null, cv);
                         count++;
                     }
@@ -3188,10 +3233,13 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 for (int i = 0; i < zs.length(); i++) {
                     JSONObject z = zs.optJSONObject(i);
                     if (z == null) continue;
+                    String zName = z.optString("name", "Zone");
+                    if (existsRow(db, "geofences", "name=?", new String[]{zName})) continue;
                     ContentValues cv = new ContentValues();
-                    cv.put("name", z.optString("name", "Zone")); cv.put("lat", z.optDouble("lat"));
+                    cv.put("name", zName); cv.put("lat", z.optDouble("lat"));
                     cv.put("lon", z.optDouble("lon")); cv.put("radius_m", z.optDouble("radiusM", 180));
-                    cv.put("created_ts", z.optLong("createdTs", System.currentTimeMillis()));
+                    cv.put("created_ts", z.optLong("createdTs", restoreNow));
+                    cv.put("updated_ms", z.optLong("updatedMs", restoreNow));
                     db.insert("geofences", null, cv);
                     count++;
                 }
@@ -3289,21 +3337,21 @@ public final class TripDatabase extends SQLiteOpenHelper {
         sb.append("<h1>VW Passat B7 (2.0 TDI 130kW CFGC DSG) Diagnostic Health Report</h1>")
           .append("<div>Generated: ").append(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).format(new java.util.Date()))
           .append(" &nbsp;|&nbsp; Odometer: <b>").append(String.format(java.util.Locale.US, "%.0f km", odo))
-          .append("</b> &nbsp;|&nbsp; VIN: <b>").append(t != null && !t.obdVin.isEmpty() ? t.obdVin : "--").append("</b></div>");
+          .append("</b> &nbsp;|&nbsp; VIN: <b>").append(escHtml(t != null && !t.obdVin.isEmpty() ? t.obdVin : "--")).append("</b></div>");
         if (t != null) {
             sb.append("<h2>Live Engine, Turbo, DPF & Electrical</h2><table>")
-              .append("<tr><th>ECU Readiness</th><td class='").append(t.obdReadinessReady ? "ok" : "warn").append("'>").append(t.obdReadinessSummary).append("</td></tr>")
+              .append("<tr><th>ECU Readiness</th><td class='").append(t.obdReadinessReady ? "ok" : "warn").append("'>").append(escHtml(t.obdReadinessSummary)).append("</td></tr>")
               .append("<tr><th>MIL / DTCs</th><td class='").append(t.obdMilOn ? "warn" : "ok").append("'>MIL ").append(t.obdMilOn ? "ON" : "OFF")
-              .append(" · Stored: ").append(t.obdDtcStored.isEmpty() ? "None" : t.obdDtcStored)
-              .append(" · Pending: ").append(t.obdDtcPending.isEmpty() ? "None" : t.obdDtcPending).append("</td></tr>")
-              .append("<tr><th>Mode 02 Freeze-Frame</th><td>").append(t.obdFreezeFrame.isEmpty() ? "None" : t.obdFreezeFrame).append("</td></tr>")
-              .append("<tr><th>Turbo / Boost Health</th><td>").append(t.turboHealth).append("</td></tr>")
+              .append(" · Stored: ").append(escHtml(t.obdDtcStored.isEmpty() ? "None" : t.obdDtcStored))
+              .append(" · Pending: ").append(escHtml(t.obdDtcPending.isEmpty() ? "None" : t.obdDtcPending)).append("</td></tr>")
+              .append("<tr><th>Mode 02 Freeze-Frame</th><td>").append(escHtml(t.obdFreezeFrame.isEmpty() ? "None" : t.obdFreezeFrame)).append("</td></tr>")
+              .append("<tr><th>Turbo / Boost Health</th><td>").append(escHtml(t.turboHealth)).append("</td></tr>")
               .append("<tr><th>DPF Status & Count</th><td>").append(t.dpfRegenCount).append(" regens · Last @ ")
-              .append(String.format(java.util.Locale.US, "%.0f km", t.dpfLastRegenOdoKm)).append(" · ").append(t.dpfAdvisorHint).append("</td></tr>")
-              .append("<tr><th>Cold Injector Watch</th><td>").append(t.injectorStatus)
+              .append(String.format(java.util.Locale.US, "%.0f km", t.dpfLastRegenOdoKm)).append(" · ").append(escHtml(t.dpfAdvisorHint)).append("</td></tr>")
+              .append("<tr><th>Cold Injector Watch</th><td>").append(escHtml(t.injectorStatus))
               .append(t.coldIdleJitterRpm >= 0 ? String.format(java.util.Locale.US, " (Jitter ±%.1f RPM, Rail ±%.1f bar)", t.coldIdleJitterRpm, t.coldRailRippleBar) : "").append("</td></tr>")
-              .append("<tr><th>Battery Crank / Alt</th><td>Crank Min: ").append(t.lastCrankMinVolt > 1 ? String.format(java.util.Locale.US, "%.1f V (%s)", t.lastCrankMinVolt, t.crankHealth) : "--")
-              .append(" · ").append(t.altStatus).append("</td></tr>")
+              .append("<tr><th>Battery Crank / Alt</th><td>Crank Min: ").append(t.lastCrankMinVolt > 1 ? String.format(java.util.Locale.US, "%.1f V (%s)", t.lastCrankMinVolt, escHtml(t.crankHealth)) : "--")
+              .append(" · ").append(escHtml(t.altStatus)).append("</td></tr>")
               .append("</table>");
         }
         sb.append("<h2>DTC Fault Logger History</h2><table><tr><th>Date</th><th>Code</th><th>Description</th><th>Status</th><th>Odo</th><th>Freeze Frame</th></tr>");
@@ -3312,10 +3360,10 @@ public final class TripDatabase extends SQLiteOpenHelper {
             java.text.SimpleDateFormat df = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US);
             while (c.moveToNext()) {
                 String code = c.getString(1);
-                sb.append("<tr><td>").append(df.format(new java.util.Date(c.getLong(0)))).append("</td><td><b>").append(code).append("</b></td><td>")
-                  .append(DtcLookup.describe(code)).append("</td><td>").append(c.getString(2)).append("</td><td>")
+                sb.append("<tr><td>").append(df.format(new java.util.Date(c.getLong(0)))).append("</td><td><b>").append(escHtml(code)).append("</b></td><td>")
+                  .append(escHtml(DtcLookup.describe(code))).append("</td><td>").append(escHtml(c.getString(2))).append("</td><td>")
                   .append(String.format(java.util.Locale.US, "%.0f km", c.getDouble(3))).append("</td><td>")
-                  .append(c.getString(4)).append("</td></tr>");
+                  .append(escHtml(c.getString(4))).append("</td></tr>");
             }
         } catch (Throwable ignored) {}
         sb.append("</table><h2>DPF Regens (Latest 15)</h2><table><tr><th>Date</th><th>Status</th><th>Start -> End Odo</th><th>Dist</th><th>Peak °C</th></tr>");
@@ -3323,7 +3371,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 "SELECT start_ts,status,start_odo_km,end_odo_km,distance_km,peak_temp_c FROM dpf_regens ORDER BY id DESC LIMIT 15", null)) {
             java.text.SimpleDateFormat df = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US);
             while (c.moveToNext()) {
-                sb.append("<tr><td>").append(df.format(new java.util.Date(c.getLong(0)))).append("</td><td>").append(c.getString(1)).append("</td><td>")
+                sb.append("<tr><td>").append(df.format(new java.util.Date(c.getLong(0)))).append("</td><td>").append(escHtml(c.getString(1))).append("</td><td>")
                   .append(String.format(java.util.Locale.US, "%.0f -> %.0f km", c.getDouble(2), c.getDouble(3))).append("</td><td>")
                   .append(String.format(java.util.Locale.US, "%.1f km", c.getDouble(4))).append("</td><td>")
                   .append(c.getFloat(5) > -40 ? String.format(java.util.Locale.US, "%.0f°C", c.getFloat(5)) : "--").append("</td></tr>");
@@ -3424,8 +3472,10 @@ public final class TripDatabase extends SQLiteOpenHelper {
             JSONObject bem = getBemSohJson(t);
             JSONArray bemHist = bem != null ? bem.optJSONArray("history") : null;
             out.put("bemHistoryJson", bemHist != null ? bemHist.toString() : "[]");
-            out.put("stationStatsJson", getStationRankingJson().toString());
-            out.put("tagTotalsJson", getTripTagSummaryJson().toString());
+            String stStats = getStationRankingJson().toString();
+            String tgTotals = getTripTagSummaryJson().toString();
+            out.put("stationStatsJson", stStats.length() <= 32000 ? stStats : "[]");
+            out.put("tagTotalsJson", tgTotals.length() <= 4800 ? tgTotals : "{}");
             out.put("updatedMs", System.currentTimeMillis());
         } catch (Throwable ignored) {}
         return out;
@@ -3535,6 +3585,10 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 for (int i = 0; i < maxPts; i++) kept.put(raw.get((int) Math.round(i * step)));
             }
             out.put("tripId", tripId);
+            if (kept.length() > 0) {
+                JSONArray first = kept.optJSONArray(0);
+                if (first != null && first.length() > 0) out.put("startMs", first.optLong(0, 0L));
+            }
             out.put("count", kept.length());
             out.put("pointsJson", kept.toString());
             out.put("updatedMs", System.currentTimeMillis());
@@ -3579,11 +3633,11 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 r.put("pricePerL", Math.max(0.0, c.getDouble(4)));
                 r.put("totalCost", Math.max(0.0, c.getDouble(5)));
                 r.put("fullTank", c.getInt(6) == 1);
-                r.put("fuelType", TextUtils.isEmpty(c.getString(7)) ? "Diesel" : c.getString(7));
-                r.put("station", c.getString(8) == null ? "" : c.getString(8));
-                r.put("notes", c.getString(9) == null ? "" : c.getString(9));
+                r.put("fuelType", truncStr(TextUtils.isEmpty(c.getString(7)) ? "Diesel" : c.getString(7), 64));
+                r.put("station", truncStr(c.getString(8), 200));
+                r.put("notes", truncStr(c.getString(9), 2000));
                 Double cl = odoL100Map.get(id);
-                if (cl != null && cl > 0.0) r.put("calcL100", cl);
+                if (cl != null && cl > 0.0 && cl <= 500.0) r.put("calcL100", cl);
                 String cd = c.getString(10);
                 if (!TextUtils.isEmpty(cd)) r.put("_docId", cd);
                 r.put("updatedMs", c.getLong(11));
@@ -3611,13 +3665,13 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 JSONObject e = new JSONObject();
                 String cat = c.getString(2), ttl = c.getString(3);
                 e.put("id", c.getLong(0)); e.put("ts", c.getLong(1));
-                e.put("category", TextUtils.isEmpty(cat) ? "Service" : cat);
-                e.put("title", TextUtils.isEmpty(ttl) ? "Maintenance" : ttl);
+                e.put("category", truncStr(TextUtils.isEmpty(cat) ? "Service" : cat, 64));
+                e.put("title", truncStr(TextUtils.isEmpty(ttl) ? "Maintenance" : ttl, 200));
                 e.put("odometerKm", Math.max(0.0, c.getDouble(4)));
                 e.put("cost", Math.max(0.0, c.getDouble(5)));
                 e.put("nextDueKm", Math.max(0.0, c.getDouble(6)));
-                e.put("notes", c.getString(7) == null ? "" : c.getString(7));
-                e.put("photoPath", c.getString(8) == null ? "" : c.getString(8));
+                e.put("notes", truncStr(c.getString(7), 2000));
+                e.put("photoPath", truncStr(c.getString(8), 500));
                 String cd = c.getString(9);
                 if (!TextUtils.isEmpty(cd)) e.put("_docId", cd);
                 e.put("updatedMs", c.getLong(10));
@@ -3687,9 +3741,9 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 JSONObject o = new JSONObject();
                 o.put("id", c.getLong(0)); o.put("ts", c.getLong(1));
                 o.put("type", TextUtils.isEmpty(c.getString(2)) ? "RUN" : c.getString(2));
-                o.put("timeSec", Math.max(0f, c.getFloat(3))); o.put("peakSpd", c.getFloat(4));
-                o.put("peakRpm", c.getInt(5)); o.put("peakBoostBar", c.getFloat(6));
-                o.put("launchRpm", c.getInt(7)); o.put("meta", c.getString(8));
+                o.put("timeSec", Math.max(0f, c.getFloat(3))); o.put("peakSpd", Math.max(0f, c.getFloat(4)));
+                o.put("peakRpm", Math.max(0, c.getInt(5))); o.put("peakBoostBar", c.getFloat(6));
+                o.put("launchRpm", Math.max(0, c.getInt(7))); o.put("meta", truncStr(c.getString(8), 500));
                 arr.put(o);
             }
         } catch (Throwable ignored) {}
@@ -3706,7 +3760,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 o.put("id", c.getLong(0)); o.put("ts", c.getLong(1));
                 o.put("level", TextUtils.isEmpty(c.getString(2)) ? "INFO" : c.getString(2));
                 o.put("tag", TextUtils.isEmpty(c.getString(3)) ? "SYS" : c.getString(3));
-                o.put("msg", c.getString(4) == null ? "" : c.getString(4));
+                o.put("msg", truncStr(c.getString(4), 2000));
                 arr.put(o);
             }
         } catch (Throwable ignored) {}
@@ -4478,7 +4532,10 @@ public final class TripDatabase extends SQLiteOpenHelper {
             p.put("expiresMs", now + Math.max(1, Math.min(720, hoursValid)) * 3600_000L);
             p.put("title", prof.optString("makeModel", "VW Passat B7 2.0 TDI"));
             p.put("makeModel", prof.optString("makeModel", "VW Passat B7 2.0 TDI 130kW DSG"));
-            p.put("year", Integer.parseInt(prof.optString("year", "2013").replaceAll("[^0-9]", "")));
+            String yrDigits = prof.optString("year", "2013").replaceAll("[^0-9]", "");
+            int parsedYr = 2013;
+            try { if (!yrDigits.isEmpty()) parsedYr = Integer.parseInt(yrDigits); } catch (Throwable ignored) {}
+            p.put("year", parsedYr);
             p.put("engineCode", prof.optString("engineCode", "CFGC 1968 ccm · 130 kW"));
             p.put("plate", prof.optString("plate", "J78-E-684"));
             p.put("latestOdometerKm", g.latestOdometerKm > 0 ? g.latestOdometerKm : (s != null ? s.bestOdoKm : 0.0));
@@ -4577,6 +4634,27 @@ public final class TripDatabase extends SQLiteOpenHelper {
         return arr;
     }
 
+    public synchronized boolean deleteHazardCamera(long id) {
+        JSONArray arr = getHazardCamerasJson();
+        JSONArray next = new JSONArray();
+        boolean removed = false;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject c = arr.optJSONObject(i);
+            if (c == null) continue;
+            if (c.optLong("id", -1L) == id) {
+                removed = true;
+                continue;
+            }
+            next.put(c);
+        }
+        if (removed) {
+            putKv("speed_cameras", next.toString());
+            enqueuePendingCloudDelete("hazards/h_" + id);
+            FirebaseCloudClient.requestCloudSyncSoon(ctx, null, this);
+        }
+        return removed;
+    }
+
     private void updateHazardProximity(CarTelemetry t) {
         if (t == null || (t.lat == 0.0 && t.lon == 0.0)) {
             if (t != null) t.hazardAlert = "";
@@ -4601,8 +4679,10 @@ public final class TripDatabase extends SQLiteOpenHelper {
     // ---- Trip Business / Private / Cross-Border Tags ----
     public synchronized boolean setTripTag(long tripId, String tag) {
         try {
+            String clean = tag == null ? "" : tag.trim();
+            if (tripId == activeTripId) activeCustomTag = clean;
             ContentValues cv = new ContentValues();
-            cv.put("tag", tag == null ? "" : tag.trim());
+            cv.put("tag", clean);
             cv.put("updated_ms", System.currentTimeMillis());
             int u = getWritableDatabase().update("trips", cv, "id=?", new String[]{String.valueOf(tripId)});
             if (u > 0) FirebaseCloudClient.requestCloudSyncSoon(ctx, null, this);
@@ -4689,23 +4769,23 @@ public final class TripDatabase extends SQLiteOpenHelper {
             sb.append("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>")
               .append("<title>Passat B7 Monthly Report</title><style>body{font-family:system-ui,sans-serif;background:#fff;color:#0f172a;margin:20px;line-height:1.45}h1,h2{margin:10px 0 6px}table{border-collapse:collapse;width:100%;margin:8px 0 18px;font-size:13px}th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left}th{background:#f1f5f9}.kpi{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px}.box{border:1px solid #cbd5e1;border-radius:8px;padding:10px 14px;min-width:160px}</style></head><body>")
               .append("<h1>VW Passat B7 2.0 TDI — Ownership &amp; Economy Report</h1>")
-              .append("<p><b>Vehicle:</b> ").append(prof.optString("makeModel", "VW Passat B7")).append(" · <b>Plate:</b> ").append(prof.optString("plate", "J78-E-684"))
-              .append(" · <b>VIN:</b> ").append(prof.optString("vin", "WVWZZZ3CZEP001469")).append("</p>")
+              .append("<p><b>Vehicle:</b> ").append(escHtml(prof.optString("makeModel", "VW Passat B7"))).append(" · <b>Plate:</b> ").append(escHtml(prof.optString("plate", "J78-E-684")))
+              .append(" · <b>VIN:</b> ").append(escHtml(prof.optString("vin", "WVWZZZ3CZEP001469"))).append("</p>")
               .append("<div class='kpi'>")
               .append("<div class='box'><b>Odometer</b><br>").append(String.format(java.util.Locale.US, "%.0f km", g.latestOdometerKm)).append("</div>")
               .append("<div class='box'><b>Avg Economy</b><br>").append(String.format(java.util.Locale.US, "%.2f L/100", g.avgL100)).append("</div>")
-              .append("<div class='box'><b>Fuel Total</b><br>").append(String.format(java.util.Locale.US, "%.2f %s (%.1f L)", g.totalFuelCost, sym, g.totalLiters)).append("</div>")
-              .append("<div class='box'><b>Service Total</b><br>").append(String.format(java.util.Locale.US, "%.2f %s", g.totalServiceCost, sym)).append("</div>")
-              .append("<div class='box'><b>12V Battery BEM</b><br>").append(bem.optInt("sohPct", -1) >= 0 ? (bem.optInt("sohPct") + "% " + bem.optString("status")) : "--").append("</div>")
-              .append("<div class='box'><b>Active Tires</b><br>").append(tires.optString("activeSet", "Summer")).append(String.format(java.util.Locale.US, " (S:%.0f / W:%.0f km)", tires.optDouble("summerKm"), tires.optDouble("winterKm"))).append("</div>")
+              .append("<div class='box'><b>Fuel Total</b><br>").append(String.format(java.util.Locale.US, "%.2f %s (%.1f L)", g.totalFuelCost, escHtml(sym), g.totalLiters)).append("</div>")
+              .append("<div class='box'><b>Service Total</b><br>").append(String.format(java.util.Locale.US, "%.2f %s", g.totalServiceCost, escHtml(sym))).append("</div>")
+              .append("<div class='box'><b>12V Battery BEM</b><br>").append(bem.optInt("sohPct", -1) >= 0 ? (bem.optInt("sohPct") + "% " + escHtml(bem.optString("status"))) : "--").append("</div>")
+              .append("<div class='box'><b>Active Tires</b><br>").append(escHtml(tires.optString("activeSet", "Summer"))).append(String.format(java.util.Locale.US, " (S:%.0f / W:%.0f km)", tires.optDouble("summerKm"), tires.optDouble("winterKm"))).append("</div>")
               .append("</div>");
-            sb.append("<h2>Monthly Breakdown (Trips &amp; Fuel)</h2><table><tr><th>Month</th><th>Trips</th><th>Distance</th><th>Fuel</th><th>Cost (").append(sym).append(")</th></tr>");
+            sb.append("<h2>Monthly Breakdown (Trips &amp; Fuel)</h2><table><tr><th>Month</th><th>Trips</th><th>Distance</th><th>Fuel</th><th>Cost (").append(escHtml(sym)).append(")</th></tr>");
             try (Cursor c = getReadableDatabase().rawQuery(
                     "SELECT strftime('%Y-%m', datetime(start_ms/1000,'unixepoch','localtime')) AS ym, COUNT(*), COALESCE(SUM(distance_km),0), COALESCE(SUM(fuel_l),0) FROM trips GROUP BY ym ORDER BY ym DESC LIMIT 24", null)) {
                 while (c.moveToNext()) {
                     double fl = c.getDouble(3);
                     double estCost = fl * (t != null ? t.defaultFuelPrice : 2.45);
-                    sb.append("<tr><td>").append(c.getString(0)).append("</td><td>").append(c.getInt(1))
+                    sb.append("<tr><td>").append(escHtml(c.getString(0))).append("</td><td>").append(c.getInt(1))
                       .append("</td><td>").append(String.format(java.util.Locale.US, "%.1f km", c.getDouble(2)))
                       .append("</td><td>").append(String.format(java.util.Locale.US, "%.2f L", fl))
                       .append("</td><td>").append(String.format(java.util.Locale.US, "%.2f", estCost)).append("</td></tr>");
@@ -4718,7 +4798,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 String k = it.next();
                 JSONObject r = tags.optJSONObject(k);
                 if (r == null) continue;
-                sb.append("<tr><td>").append(k).append("</td><td>").append(r.optInt("trips"))
+                sb.append("<tr><td>").append(escHtml(k)).append("</td><td>").append(r.optInt("trips"))
                   .append("</td><td>").append(String.format(java.util.Locale.US, "%.1f km", r.optDouble("km")))
                   .append("</td><td>").append(String.format(java.util.Locale.US, "%.2f L", r.optDouble("liters"))).append("</td></tr>");
             }
@@ -4727,7 +4807,7 @@ public final class TripDatabase extends SQLiteOpenHelper {
                 sb.append("<h2>Fuel Station Ranking</h2><table><tr><th>Station</th><th>Fills</th><th>Liters</th><th>Avg Price/L</th><th>Avg L/100</th></tr>");
                 for (int i = 0; i < stations.length(); i++) {
                     JSONObject s = stations.optJSONObject(i);
-                    sb.append("<tr><td>").append(s.optString("station")).append("</td><td>").append(s.optInt("fills"))
+                    sb.append("<tr><td>").append(escHtml(s.optString("station"))).append("</td><td>").append(s.optInt("fills"))
                       .append("</td><td>").append(String.format(java.util.Locale.US, "%.1f L", s.optDouble("liters")))
                       .append("</td><td>").append(String.format(java.util.Locale.US, "%.3f", s.optDouble("avgPricePerL")))
                       .append("</td><td>").append(s.optDouble("avgL100") > 0 ? String.format(java.util.Locale.US, "%.2f", s.optDouble("avgL100")) : "--").append("</td></tr>");

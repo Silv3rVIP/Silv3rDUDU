@@ -51,6 +51,24 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
                     return t;
                 }
             });
+    private final java.util.concurrent.ThreadPoolExecutor rpcExec =
+            new java.util.concurrent.ThreadPoolExecutor(
+                    1, 4, 30L, java.util.concurrent.TimeUnit.SECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<Runnable>(24),
+                    new java.util.concurrent.ThreadFactory() {
+                        @Override public Thread newThread(Runnable r) {
+                            Thread t = new Thread(r, "Pb7RelayRpc");
+                            t.setDaemon(true);
+                            return t;
+                        }
+                    },
+                    new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
+    private final java.util.LinkedHashMap<String, Long> seenRpcNonces =
+            new java.util.LinkedHashMap<String, Long>(64, 0.75f, true) {
+                @Override protected boolean removeEldestEntry(java.util.Map.Entry<String, Long> eldest) {
+                    return size() > 128;
+                }
+            };
     private volatile boolean lastBattAlert = false;
     private volatile boolean lastDoorAlert = false;
     private volatile boolean lastMilAlert = false;
@@ -124,6 +142,12 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
         if (c != null) c.stop();
     }
 
+    public synchronized void shutdown() {
+        stop();
+        beatExec.shutdownNow();
+        rpcExec.shutdownNow();
+    }
+
     private long lastRelayLogMs = 0L;
     private String lastRelayLogBroker = "";
 
@@ -144,17 +168,34 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
         if (enabled) telemetry.remoteRelayStatus = "Reconnecting (" + reason + ")";
     }
 
+    private boolean acceptReplayWindow(String nonce, long tsMs) {
+        long now = System.currentTimeMillis();
+        if (tsMs <= 0L || Math.abs(now - tsMs) > 90_000L) return false;
+        if (TextUtils.isEmpty(nonce)) return false;
+        synchronized (seenRpcNonces) {
+            if (seenRpcNonces.containsKey(nonce)) return false;
+            seenRpcNonces.put(nonce, now);
+            return true;
+        }
+    }
+
     @Override
     public void onMessage(String topic, final byte[] payload) {
         try {
-            byte[] plain = RemoteCrypto.decrypt(secretKey, payload);
+            byte[] plain = RemoteCrypto.decrypt(secretKey, "p2c", payload);
             if (plain == null) return;
             final JSONObject req = new JSONObject(new String(plain, StandardCharsets.UTF_8));
-            if ("rpc".equalsIgnoreCase(req.optString("type"))) {
-                new Thread(new Runnable() {
-                    @Override public void run() { handleRpc(req); }
-                }, "Pb7RelayRpc").start();
-            } else if ("ping".equalsIgnoreCase(req.optString("type"))) {
+            String type = req.optString("type");
+            if ("rpc".equalsIgnoreCase(type)) {
+                String nonce = req.optString("nonce", req.optString("id", ""));
+                long ts = req.optLong("ts", 0L);
+                if (!acceptReplayWindow(nonce, ts)) return;
+                if (!rpcExec.isShutdown()) {
+                    rpcExec.execute(new Runnable() {
+                        @Override public void run() { handleRpc(req); }
+                    });
+                }
+            } else if ("ping".equalsIgnoreCase(type)) {
                 publishHeartbeat(true);
             }
         } catch (Throwable ignored) {}
@@ -169,11 +210,12 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
         int jpgQ = req.optInt("q", 62);
 
         JSONObject resp = new JSONObject();
+        HttpURLConnection conn = null;
         try {
             resp.put("type", "rpc_resp");
             resp.put("id", id);
 
-            String urlStr;
+            URL targetUrl;
             boolean isJpg = false;
             if (path.startsWith("/avm/dvr/chunk")) {
                 handleDvrChunkRpc(path, resp);
@@ -186,20 +228,24 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
                 if (isJpg) {
                     wakeAvmCamera(extractView(avmPath));
                 }
-                urlStr = "http://127.0.0.1:8555" + avmPath;
+                targetUrl = VoipReceiverServer.buildSafeLoopbackUrl(8555, avmPath);
             } else if (path.startsWith("/api/camera/snap")) {
                 isJpg = true;
                 String view = extractView(path);
                 wakeAvmCamera(view);
-                urlStr = "http://127.0.0.1:8555/snap.jpg" + (TextUtils.isEmpty(view) ? "" : ("?view=" + view));
+                String q = TextUtils.isEmpty(view) ? "" : ("?view=" + java.net.URLEncoder.encode(view, "UTF-8"));
+                targetUrl = VoipReceiverServer.buildSafeLoopbackUrl(8555, "/snap.jpg" + q);
             } else {
-                urlStr = "http://127.0.0.1:48112" + path;
+                isJpg = "/api/park/snap.jpg".equals(path);
+                targetUrl = VoipReceiverServer.buildSafeLoopbackUrl(48112, path);
             }
 
-            HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn = (HttpURLConnection) targetUrl.openConnection();
             conn.setRequestMethod("POST".equalsIgnoreCase(method) ? "POST" : "GET");
             conn.setConnectTimeout(2500);
             conn.setReadTimeout(5000);
+            String tok = RemoteCrypto.httpAuthToken(secretKey);
+            if (!TextUtils.isEmpty(tok)) conn.setRequestProperty("X-PB7-Token", tok);
             if ("POST".equalsIgnoreCase(method) && !TextUtils.isEmpty(reqBody)) {
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
@@ -211,20 +257,23 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
             resp.put("code", code);
             InputStream is = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
             if (is != null) {
-                byte[] bytes = readAll(is);
-                if (isJpg && code == 200 && bytes.length > 512) {
-                    byte[] optimized = optimizeJpegForCellular(bytes, maxW, jpgQ);
-                    resp.put("b64", Base64.encodeToString(optimized, Base64.NO_WRAP));
-                } else {
-                    resp.put("body", new String(bytes, StandardCharsets.UTF_8));
+                try (InputStream autoIs = is) {
+                    byte[] bytes = readAll(autoIs);
+                    if (isJpg && code == 200 && bytes.length > 512) {
+                        byte[] optimized = optimizeJpegForCellular(bytes, maxW, jpgQ);
+                        resp.put("b64", Base64.encodeToString(optimized, Base64.NO_WRAP));
+                    } else {
+                        resp.put("body", new String(bytes, StandardCharsets.UTF_8));
+                    }
                 }
             }
-            conn.disconnect();
         } catch (Throwable t) {
             try {
                 resp.put("code", 502);
                 resp.put("error", String.valueOf(t.getMessage()));
             } catch (Throwable ignored) {}
+        } finally {
+            if (conn != null) conn.disconnect();
         }
         publishEncrypted(resp.toString().getBytes(StandardCharsets.UTF_8));
     }
@@ -391,16 +440,21 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
     }
 
     private void captureSentryFrameAsync(final String reason) {
-        new Thread(new Runnable() {
+        if (rpcExec.isShutdown()) return;
+        rpcExec.execute(new Runnable() {
             @Override public void run() {
+                HttpURLConnection conn = null;
                 try {
                     wakeAvmCamera("quad");
                     Thread.sleep(320L);
-                    HttpURLConnection conn = (HttpURLConnection) new URL("http://127.0.0.1:8555/snap.jpg?view=quad").openConnection();
+                    conn = (HttpURLConnection) new URL("http://127.0.0.1:8555/snap.jpg?view=quad").openConnection();
                     conn.setConnectTimeout(1800);
                     conn.setReadTimeout(3000);
                     if (conn.getResponseCode() == 200) {
-                        byte[] raw = readAll(conn.getInputStream());
+                        byte[] raw;
+                        try (InputStream is = conn.getInputStream()) {
+                            raw = readAll(is);
+                        }
                         if (raw != null && raw.length > 512) {
                             byte[] opt = optimizeJpegForCellular(raw, 480, 52);
                             JSONObject f = new JSONObject();
@@ -418,10 +472,12 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
                             }
                         }
                     }
-                    conn.disconnect();
-                } catch (Throwable ignored) {}
+                } catch (Throwable ignored) {
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
             }
-        }, "Pb7SentrySnap").start();
+        });
     }
 
     public void setLiveShareToken(String token) {
@@ -449,8 +505,8 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
                     pin.put("spd", telemetry.effectiveSpeedKmh());
                     pin.put("heading", telemetry.bearing);
                     pin.put("zone", telemetry.activeGeofence);
-                    byte[] enc = RemoteCrypto.encrypt(tok, pin.toString().getBytes(StandardCharsets.UTF_8));
-                    // Share public topic matches browser Follow-My-Drive WSS subscriber: pb7/share/<tokenHash>
+                    byte[] enc = RemoteCrypto.encrypt(tok, "live_share", pin.toString().getBytes(StandardCharsets.UTF_8));
+                    // Share public topic matches browser Follow-My-Drive WSS subscriber
                     String shareTopic = RemoteCrypto.topicPrefix("share:" + tok) + "/live";
                     c.publish(shareTopic, enc);
                 } catch (Throwable ignored) {}
@@ -538,40 +594,52 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
-                    wakeAvmCamera("quad");
-                    Thread.sleep(350L);
-                    HttpURLConnection conn = (HttpURLConnection) new URL("http://127.0.0.1:8555/snap.jpg?view=quad").openConnection();
-                    conn.setConnectTimeout(2000);
-                    conn.setReadTimeout(3500);
-                    if (conn.getResponseCode() == 200) {
-                        byte[] raw = readAll(conn.getInputStream());
-                        conn.disconnect();
-                        if (raw != null && raw.length > 512) {
-                            byte[] opt = optimizeJpegForCellular(raw, 768, 68);
-                            long now = System.currentTimeMillis();
-                            java.io.File outF = new java.io.File(ctx.getFilesDir(), "last_park_360.jpg");
-                            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outF)) {
-                                fos.write(opt);
+                    HttpURLConnection conn = null;
+                    try {
+                        wakeAvmCamera("quad");
+                        Thread.sleep(350L);
+                        conn = (HttpURLConnection) new URL("http://127.0.0.1:8555/snap.jpg?view=quad").openConnection();
+                        conn.setConnectTimeout(2000);
+                        conn.setReadTimeout(3500);
+                        if (conn.getResponseCode() == 200) {
+                            byte[] raw;
+                            try (InputStream is = conn.getInputStream()) {
+                                raw = readAll(is);
                             }
-                            telemetry.lastParkSnapTs = now;
-                            ctx.getSharedPreferences("passatb7_parked_state", Context.MODE_PRIVATE).edit()
-                                    .putLong("park_snap_ts", now).apply();
+                            if (raw != null && raw.length > 512) {
+                                byte[] opt = optimizeJpegForCellular(raw, 768, 68);
+                                long now = System.currentTimeMillis();
+                                java.io.File outF = new java.io.File(ctx.getFilesDir(), "last_park_360.jpg");
+                                java.io.File tmpF = new java.io.File(ctx.getFilesDir(), "last_park_360.jpg.tmp");
+                                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmpF)) {
+                                    fos.write(opt);
+                                }
+                                if (!tmpF.renameTo(outF)) {
+                                    try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outF)) {
+                                        fos.write(opt);
+                                    }
+                                    tmpF.delete();
+                                }
+                                telemetry.lastParkSnapTs = now;
+                                ctx.getSharedPreferences("passatb7_parked_state", Context.MODE_PRIVATE).edit()
+                                        .putLong("park_snap_ts", now).apply();
 
-                            JSONObject msg = new JSONObject();
-                            msg.put("type", "park_snap");
-                            msg.put("ts", now);
-                            msg.put("lat", telemetry.lat);
-                            msg.put("lon", telemetry.lon);
-                            msg.put("b64", Base64.encodeToString(opt, Base64.NO_WRAP));
-                            publishEncrypted(msg.toString().getBytes(StandardCharsets.UTF_8));
-                            if (FirebaseCloudClient.isSignedIn(ctx)) {
-                                String fn = "park_360_" + now + ".jpg";
-                                FirebaseCloudClient.uploadToStorage(ctx, "sentry", fn, "image/jpeg", opt, "park_360");
+                                JSONObject msg = new JSONObject();
+                                msg.put("type", "park_snap");
+                                msg.put("ts", now);
+                                msg.put("lat", telemetry.lat);
+                                msg.put("lon", telemetry.lon);
+                                msg.put("b64", Base64.encodeToString(opt, Base64.NO_WRAP));
+                                publishEncrypted(msg.toString().getBytes(StandardCharsets.UTF_8));
+                                if (FirebaseCloudClient.isSignedIn(ctx)) {
+                                    String fn = "park_360_" + now + ".jpg";
+                                    FirebaseCloudClient.uploadToStorage(ctx, "sentry", fn, "image/jpeg", opt, "park_360");
+                                }
+                                if (tripDb != null) tripDb.logEvent("INFO", "CAM", "Saved & pushed Last-Park 360 snapshot (" + (opt.length / 1024) + " KB)");
                             }
-                            if (tripDb != null) tripDb.logEvent("INFO", "CAM", "Saved & pushed Last-Park 360 snapshot (" + (opt.length / 1024) + " KB)");
                         }
-                    } else {
-                        conn.disconnect();
+                    } finally {
+                        if (conn != null) conn.disconnect();
                     }
                 } catch (Throwable ignored) {}
             }
@@ -579,48 +647,52 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
     }
 
     private void handleDvrChunkRpc(String path, JSONObject resp) {
+        HttpURLConnection conn = null;
         try {
-            String dvrPath = extractQuery(path, "path");
+            String rawDvr = java.net.URLDecoder.decode(extractQuery(path, "path"), "UTF-8");
             long offset = 0L;
             int wantLen = 98304;
             try { offset = Long.parseLong(extractQuery(path, "offset")); } catch (Throwable ignored) {}
             try { wantLen = Math.min(131072, Math.max(4096, Integer.parseInt(extractQuery(path, "len")))); } catch (Throwable ignored) {}
-            HttpURLConnection conn = (HttpURLConnection) new URL("http://127.0.0.1:8555/dvr/file?path=" + dvrPath).openConnection();
+            String safePath = "/dvr/file?path=" + java.net.URLEncoder.encode(rawDvr, "UTF-8");
+            conn = (HttpURLConnection) VoipReceiverServer.buildSafeLoopbackUrl(8555, safePath).openConnection();
             conn.setConnectTimeout(2500);
             conn.setReadTimeout(12000);
             int code = conn.getResponseCode();
             resp.put("code", code);
             if (code == 200) {
                 long totalSize = conn.getContentLengthLong();
-                InputStream is = conn.getInputStream();
-                long remSkip = offset;
-                byte[] skipBuf = new byte[16384];
-                while (remSkip > 0) {
-                    int n = is.read(skipBuf, 0, (int) Math.min(skipBuf.length, remSkip));
-                    if (n < 0) break;
-                    remSkip -= n;
+                try (InputStream is = conn.getInputStream()) {
+                    long remSkip = offset;
+                    byte[] skipBuf = new byte[16384];
+                    while (remSkip > 0) {
+                        int n = is.read(skipBuf, 0, (int) Math.min(skipBuf.length, remSkip));
+                        if (n < 0) break;
+                        remSkip -= n;
+                    }
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream(wantLen);
+                    byte[] buf = new byte[8192];
+                    int left = wantLen;
+                    while (left > 0) {
+                        int n = is.read(buf, 0, Math.min(buf.length, left));
+                        if (n < 0) break;
+                        baos.write(buf, 0, n);
+                        left -= n;
+                    }
+                    byte[] chunk = baos.toByteArray();
+                    resp.put("totalSize", totalSize);
+                    resp.put("offset", offset);
+                    resp.put("chunkLen", chunk.length);
+                    resp.put("b64", Base64.encodeToString(chunk, Base64.NO_WRAP));
                 }
-                ByteArrayOutputStream baos = new ByteArrayOutputStream(wantLen);
-                byte[] buf = new byte[8192];
-                int left = wantLen;
-                while (left > 0) {
-                    int n = is.read(buf, 0, Math.min(buf.length, left));
-                    if (n < 0) break;
-                    baos.write(buf, 0, n);
-                    left -= n;
-                }
-                byte[] chunk = baos.toByteArray();
-                resp.put("totalSize", totalSize);
-                resp.put("offset", offset);
-                resp.put("chunkLen", chunk.length);
-                resp.put("b64", Base64.encodeToString(chunk, Base64.NO_WRAP));
             }
-            conn.disconnect();
         } catch (Throwable t) {
             try {
                 resp.put("code", 502);
                 resp.put("error", String.valueOf(t.getMessage()));
             } catch (Throwable ignored) {}
+        } finally {
+            if (conn != null) conn.disconnect();
         }
     }
 
@@ -676,7 +748,7 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
         MqttLightClient c = mqtt;
         if (c == null || !c.isConnected()) return;
         try {
-            byte[] enc = RemoteCrypto.encrypt(secretKey, plain);
+            byte[] enc = RemoteCrypto.encrypt(secretKey, "c2p", plain);
             c.publish(topicC2P, enc);
         } catch (Throwable ignored) {}
     }

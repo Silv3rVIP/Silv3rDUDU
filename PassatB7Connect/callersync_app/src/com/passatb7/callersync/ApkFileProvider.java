@@ -9,8 +9,9 @@ import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.util.Locale;
 
-/** Zero-dependency ContentProvider to serve downloaded OTA APKs to Android PackageInstaller. */
+/** Zero-dependency ContentProvider to serve verified OTA APKs from internal cacheDir to PackageInstaller. */
 public final class ApkFileProvider extends ContentProvider {
     public static final String AUTHORITY = "com.passatb7.callersync.apkprovider";
 
@@ -21,10 +22,21 @@ public final class ApkFileProvider extends ContentProvider {
     private File resolveFile(Uri uri) {
         if (getContext() == null || uri == null) return null;
         String name = uri.getLastPathSegment();
-        if (name == null || name.contains("..")) return null;
-        File dir = new File(getContext().getExternalFilesDir(null), "ota");
-        dir.mkdirs();
-        return new File(dir, name);
+        if (name == null || name.isEmpty() || name.contains("..") || name.contains("/") || name.contains("\\")) {
+            return null;
+        }
+        if (!name.toLowerCase(Locale.US).endsWith(".apk")) return null;
+        try {
+            File dir = new File(getContext().getCacheDir(), "ota");
+            dir.mkdirs();
+            File target = new File(dir, name);
+            String baseCanon = dir.getCanonicalPath() + File.separator;
+            String targetCanon = target.getCanonicalPath();
+            if (!targetCanon.startsWith(baseCanon)) return null;
+            return target;
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     @Override public boolean onCreate() { return true; }
@@ -32,7 +44,7 @@ public final class ApkFileProvider extends ContentProvider {
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         File f = resolveFile(uri);
-        if (f == null || !f.exists()) throw new FileNotFoundException("APK missing");
+        if (f == null || !f.isFile()) throw new FileNotFoundException("APK missing");
         return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
     }
 
@@ -41,9 +53,18 @@ public final class ApkFileProvider extends ContentProvider {
     @Override
     public Cursor query(Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder) {
         File f = resolveFile(uri);
-        MatrixCursor mc = new MatrixCursor(new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE});
-        if (f != null && f.exists()) {
-            mc.addRow(new Object[]{f.getName(), f.length()});
+        String[] cols = (projection != null && projection.length > 0)
+                ? projection
+                : new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE};
+        MatrixCursor mc = new MatrixCursor(cols);
+        if (f != null && f.isFile()) {
+            Object[] row = new Object[cols.length];
+            for (int i = 0; i < cols.length; i++) {
+                if (OpenableColumns.DISPLAY_NAME.equals(cols[i])) row[i] = f.getName();
+                else if (OpenableColumns.SIZE.equals(cols[i])) row[i] = f.length();
+                else row[i] = null;
+            }
+            mc.addRow(row);
         }
         return mc;
     }

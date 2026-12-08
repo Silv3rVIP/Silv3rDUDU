@@ -163,6 +163,8 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
             JSONObject req = new JSONObject();
             req.put("type", "rpc");
             req.put("id", id);
+            req.put("nonce", RemoteCrypto.randomHex(8));
+            req.put("ts", System.currentTimeMillis());
             req.put("method", method);
             req.put("path", path);
             if (!TextUtils.isEmpty(body)) req.put("body", body);
@@ -170,7 +172,7 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
                 req.put("maxw", maxW);
                 req.put("q", 62);
             }
-            byte[] enc = RemoteCrypto.encrypt(currentKey, req.toString().getBytes(StandardCharsets.UTF_8));
+            byte[] enc = RemoteCrypto.encrypt(currentKey, "p2c", req.toString().getBytes(StandardCharsets.UTF_8));
             if (!mqtt.publish(topicP2C, enc)) {
                 pending.remove(id);
                 return null;
@@ -188,7 +190,7 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
     public void onConnected(String broker) {
         sStatus = "Relay READY (" + broker + ")";
         try {
-            byte[] ping = RemoteCrypto.encrypt(currentKey, "{\"type\":\"ping\"}".getBytes(StandardCharsets.UTF_8));
+            byte[] ping = RemoteCrypto.encrypt(currentKey, "p2c", "{\"type\":\"ping\"}".getBytes(StandardCharsets.UTF_8));
             if (mqtt != null) mqtt.publish(topicP2C, ping);
         } catch (Throwable ignored) {}
     }
@@ -201,7 +203,7 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
     @Override
     public void onMessage(String topic, byte[] payload) {
         try {
-            byte[] plain = RemoteCrypto.decrypt(currentKey, payload);
+            byte[] plain = RemoteCrypto.decrypt(currentKey, "c2p", payload);
             if (plain == null) return;
             JSONObject obj = new JSONObject(new String(plain, StandardCharsets.UTF_8));
             String type = obj.optString("type", "");
@@ -229,11 +231,18 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
                     byte[] jpg = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
                     if (jpg != null && jpg.length > 512) {
                         java.io.File outF = new java.io.File(appCtx.getFilesDir(), "last_park_360.jpg");
-                        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outF)) {
+                        java.io.File tmpF = new java.io.File(appCtx.getFilesDir(), "last_park_360.jpg.tmp");
+                        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmpF)) {
                             fos.write(jpg);
                         }
+                        if (!tmpF.renameTo(outF)) {
+                            try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outF)) {
+                                fos.write(jpg);
+                            }
+                            tmpF.delete();
+                        }
                         long ts = obj.optLong("ts", System.currentTimeMillis());
-                        new PhoneCacheDb(appCtx).putMeta("last_park_snap_ts", String.valueOf(ts));
+                        PhoneCacheDb.get(appCtx).putMeta("last_park_snap_ts", String.valueOf(ts));
                         if (eventListener != null) {
                             eventListener.onParkSnap(ts, obj.optDouble("lat"), obj.optDouble("lon"), jpg);
                         }

@@ -66,6 +66,11 @@ public final class SettingsDrawerView extends LinearLayout {
     private HeadunitMasterService service;
     private boolean logsExpanded = false;
 
+    public void shutdown() {
+        bgExec.shutdownNow();
+        ui.removeCallbacksAndMessages(null);
+    }
+
     public SettingsDrawerView(Context ctx, final Listener listener) {
         super(ctx);
         this.listener = listener;

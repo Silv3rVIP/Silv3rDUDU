@@ -18,19 +18,66 @@ import java.util.Locale;
 public final class Car3DWebHelper {
     private Car3DWebHelper() {}
 
+    private static final String VIRTUAL_ORIGIN = "https://appassets.passatb7.local/";
+
     @SuppressLint("SetJavaScriptEnabled")
     public static void init(final WebView wv, final Context ctx) {
+        final Context appCtx = ctx.getApplicationContext();
         WebSettings ws = wv.getSettings();
         ws.setJavaScriptEnabled(true);
-        ws.setAllowFileAccess(true);
-        ws.setAllowFileAccessFromFileURLs(true);
+        ws.setAllowFileAccess(false);
+        ws.setAllowFileAccessFromFileURLs(false);
+        ws.setAllowUniversalAccessFromFileURLs(false);
         wv.setBackgroundColor(Color.parseColor("#070B12"));
         wv.setWebViewClient(new WebViewClient() {
+            @Override
+            public android.webkit.WebResourceResponse shouldInterceptRequest(WebView view, android.webkit.WebResourceRequest request) {
+                try {
+                    android.net.Uri u = request != null ? request.getUrl() : null;
+                    if (u != null && "appassets.passatb7.local".equals(u.getHost())) {
+                        String p = u.getPath();
+                        if (p != null && p.startsWith("/car/")) {
+                            String name = p.substring(5);
+                            if (isSafeAssetName(name)) {
+                                return new android.webkit.WebResourceResponse(mimeFor(name), null, appCtx.getAssets().open("car/" + name));
+                            }
+                        } else if (p != null && p.startsWith("/custom/")) {
+                            String name = p.substring(8);
+                            if (isSafeAssetName(name)) {
+                                File dir = new File(appCtx.getFilesDir(), "car_media");
+                                File f = new File(dir, name);
+                                if (f.isFile() && f.getCanonicalPath().startsWith(dir.getCanonicalPath() + File.separator)) {
+                                    return new android.webkit.WebResourceResponse(mimeFor(name), null, new FileInputStream(f));
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                return super.shouldInterceptRequest(view, request);
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, android.webkit.WebResourceRequest request) {
+                return true;
+            }
+
             @Override public void onPageFinished(WebView view, String url) {
-                pushSavedMedia(view, ctx);
+                pushSavedMedia(view, appCtx);
             }
         });
-        wv.loadDataWithBaseURL("file:///android_asset/car/", HTML, "text/html", "utf-8", null);
+        wv.loadDataWithBaseURL(VIRTUAL_ORIGIN, HTML, "text/html", "utf-8", null);
+    }
+
+    private static boolean isSafeAssetName(String name) {
+        return name != null && !name.isEmpty() && !name.contains("..") && !name.contains("/") && !name.contains("\\");
+    }
+
+    private static String mimeFor(String name) {
+        String lo = name.toLowerCase(Locale.US);
+        if (lo.endsWith(".png")) return "image/png";
+        if (lo.endsWith(".jpg") || lo.endsWith(".jpeg")) return "image/jpeg";
+        if (lo.endsWith(".webp")) return "image/webp";
+        return "application/octet-stream";
     }
 
     public static void pushSavedMedia(WebView wv, Context ctx) {
@@ -84,19 +131,26 @@ public final class Car3DWebHelper {
         }, "Pb7Load3D").start();
     }
 
-    public static void loadModelFileIntoWebView(WebView wv, File f) {
+    public static void loadModelFileIntoWebView(final WebView wv, final File f) {
         if (wv == null || f == null || !f.isFile() || f.length() > 16 * 1024 * 1024L) return;
-        try {
-            byte[] buf = new byte[(int) f.length()];
-            try (FileInputStream fis = new FileInputStream(f)) {
-                int off = 0, n;
-                while (off < buf.length && (n = fis.read(buf, off, buf.length - off)) > 0) off += n;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    byte[] buf = new byte[(int) f.length()];
+                    try (FileInputStream fis = new FileInputStream(f)) {
+                        int off = 0, n;
+                        while (off < buf.length && (n = fis.read(buf, off, buf.length - off)) > 0) off += n;
+                    }
+                    String b64 = Base64.encodeToString(buf, Base64.NO_WRAP);
+                    String name = f.getName().toLowerCase(Locale.US);
+                    String ext = name.endsWith(".glb") ? "glb" : (name.endsWith(".obj") ? "obj" : "stl");
+                    final String js = "if(window.loadModelB64)loadModelB64(" + q(ext) + "," + q(b64) + ");";
+                    wv.post(new Runnable() {
+                        @Override public void run() { wv.evaluateJavascript(js, null); }
+                    });
+                } catch (Throwable ignored) {}
             }
-            String b64 = Base64.encodeToString(buf, Base64.NO_WRAP);
-            String name = f.getName().toLowerCase(Locale.US);
-            String ext = name.endsWith(".glb") ? "glb" : (name.endsWith(".obj") ? "obj" : "stl");
-            wv.evaluateJavascript("if(window.loadModelB64)loadModelB64(" + q(ext) + "," + q(b64) + ");", null);
-        } catch (Throwable ignored) {}
+        }, "Pb7LoadCustom3D").start();
     }
 
     public static void setDoorsState(WebView wv, boolean anyOpen) {
@@ -106,8 +160,8 @@ public final class Car3DWebHelper {
 
     private static String uriOrAsset(File dir, String customName, String assetName) {
         File f = new File(dir, customName);
-        if (f.isFile() && f.length() > 200) return "file://" + f.getAbsolutePath() + "?t=" + f.lastModified();
-        return "file:///android_asset/car/" + assetName;
+        if (f.isFile() && f.length() > 200) return VIRTUAL_ORIGIN + "custom/" + customName + "?t=" + f.lastModified();
+        return VIRTUAL_ORIGIN + "car/" + assetName;
     }
 
     private static String q(String s) {

@@ -52,6 +52,11 @@ public final class GarageHubView extends LinearLayout {
     private int currentSub = SUB_TRIPS;
     private HeadunitMasterService service;
 
+    public void shutdown() {
+        bgExec.shutdownNow();
+        ui.removeCallbacksAndMessages(null);
+    }
+
     public GarageHubView(Context ctx) {
         super(ctx);
         setOrientation(VERTICAL);

@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>VW Passat B7 2.0 TDI · Firebase Car Cloud</title>
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="anonymous" />
   <script type="importmap">
   {
     "imports": {
@@ -13,7 +13,7 @@
     }
   }
   </script>
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin="anonymous"></script>
   <style>
     :root {
       color-scheme: dark;
@@ -570,14 +570,17 @@
         } catch(_) {}
         $('passportDetails').innerHTML = extra;
       } else {
-        $('shareBannerTitle').textContent = `Live Drive Share · ${escHtml(d.label || 'VW Passat B7')}`;
+        $('shareBannerTitle').textContent = `Live Drive Share · ${d.label || 'VW Passat B7'}`;
         $('shareGrid').innerHTML = `
           <div class="stat"><label>Speed</label><b>${(Number(d.speed)||0).toFixed(0)} km/h</b></div>
           <div class="stat"><label>Location</label><b>${(Number(d.lat)||0).toFixed(5)}, ${(Number(d.lon)||0).toFixed(5)}</b></div>
           <div class="stat"><label>Updated</label><b>${escHtml(new Date(d.updatedMs||Date.now()).toLocaleTimeString())}</b></div>`;
         ensureMap('shareMap', d.lat, d.lon, 0, 0);
       }
-    }, snapErr('share'));
+    }, () => {
+      $('shareGrid').innerHTML = '<div class="stat"><b>Share / Passport expired or invalid</b></div>';
+      $('shareMap').style.display = 'none';
+    });
   }
 
   let currentUid = '';
@@ -606,10 +609,14 @@
   window.sendCloudCmd = async (action, extra = {}) => {
     if (!currentUid) return showToast('Sign in first', true);
     const now = Date.now();
-    await setDoc(doc(db, 'users', currentUid, 'commands', 'cmd_' + now), {
-      action, status: 'PENDING', createdMs: now, updatedMs: now, source: 'web_dashboard', ...extra
-    });
-    showToast(`Sent: ${action.replace(/_/g, ' ').toLowerCase()}`);
+    try {
+      await setDoc(doc(db, 'users', currentUid, 'commands', 'cmd_' + now), {
+        action, status: 'PENDING', createdMs: now, updatedMs: now, source: 'web_dashboard', ...extra
+      });
+      showToast(`Sent: ${action.replace(/_/g, ' ').toLowerCase()}`);
+    } catch (e) {
+      showToast('Command failed: ' + (e?.message || e), true);
+    }
   };
   window.sendNavCmd = () => {
     const raw = $('navLabel').value.trim();
@@ -727,7 +734,7 @@
               const noteTxt = x.notes ? ` · ${x.notes}` : '';
               txt.textContent = `🔧 [${x.category||'Service'}] ${x.title||''} · ${(x.cost||0).toFixed(2)} ${sym}${odoTxt}${noteTxt}`;
               if (safeUrl(x.receiptUrl)) {
-                const aRec = document.createElement('a'); aRec.href = safeUrl(x.receiptUrl); aRec.target = '_blank'; aRec.textContent = '🧾';
+                const aRec = document.createElement('a'); aRec.href = safeUrl(x.receiptUrl); aRec.target = '_blank'; aRec.rel = 'noopener noreferrer'; aRec.textContent = '🧾';
                 aRec.style.marginRight = '4px'; acts.append(aRec);
               }
               if (x._id) {
@@ -788,12 +795,20 @@
 
   let unsubs = [];
   onAuthStateChanged(auth, (user) => {
-    unsubs.forEach(u => u()); unsubs = [];
-      if (!user) {
+    unsubs.forEach(u => { try { u(); } catch(_) {} }); unsubs = [];
+    if (!user) {
+      currentUid = '';
       $('authStatus').textContent = 'Signed Out';
       $('liveHeaderPill').style.display = 'none';
       $('btnSignOut').style.display = 'none';
       if (!shareId) { $('loginCard').style.display = 'block'; $('dash').style.display = 'none'; }
+      return;
+    }
+    if (shareId) {
+      $('authStatus').textContent = user.email || user.uid.slice(0,10);
+      $('btnSignOut').style.display = 'inline-block';
+      $('loginCard').style.display = 'none';
+      $('dash').style.display = 'none';
       return;
     }
     $('authStatus').textContent = user.email || user.uid.slice(0,10);
@@ -1344,6 +1359,10 @@
     let showHeat = true, allRoutes = [];
     const parsedRoutesCache = new Map();
     let replayPts = [], replayTimer = null, replayIdx = 0;
+    unsubs.push(() => {
+      if (replayTimer) { clearInterval(replayTimer); replayTimer = null; }
+      [routeLayer, dayRouteLayer, zoneLayer, replayLayer].forEach(lg => { try { lg.clearLayers(); lg.remove(); } catch(_) {} });
+    });
 
     let sentryUiOn = false;
     $('btnSentryToggle').onclick = () => {
@@ -1515,9 +1534,11 @@
       }
       gpx += '</trk></gpx>';
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([gpx], { type: 'application/gpx+xml' }));
+      const objUrl = URL.createObjectURL(new Blob([gpx], { type: 'application/gpx+xml' }));
+      a.href = objUrl;
       a.download = 'PassatB7_Routes.gpx';
       a.click();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
     };
 
     function prepCanvas(canvas) {
@@ -1686,7 +1707,7 @@
       }
     }
 
-    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'trip_routes'), orderBy('startMs', 'desc'), limit(250)), (qs) => {
+    unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'trip_routes'), orderBy('updatedMs', 'desc'), limit(250)), (qs) => {
       allRoutes = qs.docs.map(d => d.data());
       renderHeatmap();
       if (selectedDayKey) renderDayMap();
@@ -1780,17 +1801,21 @@
       },
       async deleteTrip(t) {
         if (!(await openConfirmDlg('Delete Trip', `Remove trip (${(t.distanceKm||0).toFixed(1)} km on ${toIsoDateKey(t.startMs)})?`, 'Delete'))) return;
-        await deleteDoc(doc(db, 'users', uid, 'trips', t._id));
-        if (t.id) await deleteDoc(doc(db, 'users', uid, 'trip_routes', 'r_' + t.id)).catch(()=>{});
-        showToast('Trip deleted');
+        try {
+          await deleteDoc(doc(db, 'users', uid, 'trips', t._id));
+          if (t.id) await deleteDoc(doc(db, 'users', uid, 'trip_routes', 'r_' + t.id)).catch(()=>{});
+          showToast('Trip deleted');
+        } catch (e) { showToast('Delete failed: ' + (e?.message || e), true); }
       },
       editRefuel: (r) => openRefuelModal(r),
       editExpense: (e) => openExpenseModal(e),
       async deleteGar(col, item) {
         if (!(await openConfirmDlg('Delete Entry', `Remove this ${col === 'refuels' ? 'refuel' : 'service expense'}?`, 'Delete'))) return;
-        await deleteDoc(doc(db, 'users', uid, col, item._id));
-        if (item.receiptPath) await deleteObject(stRef(storage, item.receiptPath)).catch(()=>{});
-        showToast('Entry deleted');
+        try {
+          await deleteDoc(doc(db, 'users', uid, col, item._id));
+          if (item.receiptPath) await deleteObject(stRef(storage, item.receiptPath)).catch(()=>{});
+          showToast('Entry deleted');
+        } catch (e) { showToast('Delete failed: ' + (e?.message || e), true); }
       }
     };
 
@@ -1827,7 +1852,10 @@
         let calcL100 = existing?.calcL100 || 0;
         if (v.fullTank && odo > 0 && lit > 0) {
           const prev = refCache.find(r => r._id !== docId && (r.odometerKm || 0) > 0 && r.odometerKm < odo);
-          if (prev && (odo - prev.odometerKm) > 10) calcL100 = (lit / (odo - prev.odometerKm)) * 100;
+          if (prev && (odo - prev.odometerKm) > 10) {
+            const rawL100 = (lit / (odo - prev.odometerKm)) * 100;
+            if (rawL100 > 0 && rawL100 <= 500) calcL100 = rawL100;
+          }
         }
         await setDoc(doc(db, 'users', uid, 'refuels', docId), {
           id: existing?.id || ts, ts, odometerKm: odo, liters: lit, pricePerL: ppl,
@@ -1883,7 +1911,7 @@
         const tid = Math.floor(Date.now() / 1000);
         await setDoc(doc(db, 'users', uid, 'trips', 't_' + tid), {
           id: tid, startMs, endMs: startMs + 600000, distanceKm: numOr(v.distanceKm),
-          fuelLiters: numOr(v.fuelLiters), driveSec: 600, durationSec: 600, idleSec: 0,
+          fuelLiters: numOr(v.fuelLiters), maxSpeed: 0, driveSec: 600, durationSec: 600, idleSec: 0,
           drivingScore: 100, odoSource: 'Web', tag: v.tag, updatedMs: Date.now()
         });
         showToast('Manual trip saved');
@@ -2018,35 +2046,46 @@
       });
     };
 
+    function genShareId(prefix) {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      return prefix + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    }
+
     $('btnShareLive').onclick = async () => {
-      const now = Date.now(), sid = 'live_' + now.toString(36);
-      await setDoc(doc(db, 'shares', sid), {
-        ownerUid: uid, type: 'live', active: true, label: profDoc?.makeModel || 'VW Passat B7',
-        lat: liveDoc?.lat || liveDoc?.parkedLat || 0, lon: liveDoc?.lon || liveDoc?.parkedLon || 0,
-        speed: liveDoc?.speed || 0, createdMs: now, updatedMs: now, expiresMs: now + 4 * 3600000
-      });
-      const url = `${location.origin}/?share=${sid}`;
-      navigator.clipboard?.writeText(url).catch(()=>{});
-      showToast('Live Share URL copied to clipboard!');
+      try {
+        const now = Date.now(), sid = genShareId('live_');
+        await setDoc(doc(db, 'shares', sid), {
+          ownerUid: uid, type: 'live', active: true, label: profDoc?.makeModel || 'VW Passat B7',
+          lat: liveDoc?.lat || liveDoc?.parkedLat || 0, lon: liveDoc?.lon || liveDoc?.parkedLon || 0,
+          speed: liveDoc?.speed || 0, createdMs: now, updatedMs: now, expiresMs: now + 4 * 3600000
+        });
+        const url = `${location.origin}/?share=${sid}`;
+        navigator.clipboard?.writeText(url).catch(()=>{});
+        showToast('Live Share URL copied to clipboard!');
+      } catch (e) { showToast('Live share failed: ' + (e?.message || e), true); }
     };
 
     $('btnSharePassport').onclick = async () => {
-      const now = Date.now(), sid = 'pass_' + now.toString(36);
-      await setDoc(doc(db, 'shares', sid), {
-        ownerUid: uid, type: 'passport', active: true,
-        title: profDoc?.makeModel || 'VW Passat B7 2.0 TDI', makeModel: profDoc?.makeModel || 'VW Passat B7 2.0 TDI',
-        year: profDoc?.year || 2013, engineCode: profDoc?.engineCode || 'CFGC 1968 ccm · 130 kW', plate: profDoc?.plate || '--',
-        latestOdometerKm: totData?.latestOdometerKm || liveDoc?.bestOdoKm || 0, trackDistanceKm: totData?.trackDistanceKm || 0,
-        avgL100: totData?.avgL100 || 0, expensesCount: expCache.length,
-        dpfRegenCount: totData?.dpfRegenCount || 0, milOn: !!liveDoc?.obdMilOn,
-        vntStatus: liveDoc?.vntStatus || 'OK', glowHealthSummary: liveDoc?.glowHealthSummary || '',
-        serviceItemsJson: JSON.stringify(svcCache.slice(0, 40)),
-        tiresJson: tireDoc ? JSON.stringify(tireDoc) : '',
-        createdMs: now, updatedMs: now, expiresMs: now + 48 * 3600000
-      });
-      const url = `${location.origin}/?passport=${sid}`;
-      navigator.clipboard?.writeText(url).catch(()=>{});
-      showToast('Service Passport (48h) copied to clipboard!');
+      try {
+        const now = Date.now(), sid = genShareId('pass_');
+        const parsedYear = Number(String(profDoc?.year || 2013).replace(/[^0-9]/g, '')) || 2013;
+        await setDoc(doc(db, 'shares', sid), {
+          ownerUid: uid, type: 'passport', active: true,
+          title: profDoc?.makeModel || 'VW Passat B7 2.0 TDI', makeModel: profDoc?.makeModel || 'VW Passat B7 2.0 TDI',
+          year: parsedYear, engineCode: profDoc?.engineCode || 'CFGC 1968 ccm · 130 kW', plate: profDoc?.plate || '--',
+          latestOdometerKm: totData?.latestOdometerKm || liveDoc?.bestOdoKm || 0, trackDistanceKm: totData?.trackDistanceKm || 0,
+          avgL100: totData?.avgL100 || 0, expensesCount: expCache.length,
+          dpfRegenCount: totData?.dpfRegenCount || 0, milOn: !!liveDoc?.obdMilOn,
+          vntStatus: liveDoc?.vntStatus || 'OK', glowHealthSummary: liveDoc?.glowHealthSummary || '',
+          serviceItemsJson: JSON.stringify(svcCache.slice(0, 40)),
+          tiresJson: tireDoc ? JSON.stringify(tireDoc) : '',
+          createdMs: now, updatedMs: now, expiresMs: now + 48 * 3600000
+        });
+        const url = `${location.origin}/?passport=${sid}`;
+        navigator.clipboard?.writeText(url).catch(()=>{});
+        showToast('Service Passport (48h) copied to clipboard!');
+      } catch (e) { showToast('Passport creation failed: ' + (e?.message || e), true); }
     };
 
     // 3D Showroom with geometry/material disposal on swap
@@ -2173,8 +2212,11 @@
         $('btn3dCamSide').onclick = () => setCamPreset(0.01, 1.1, 5.4);
         $('btn3dCamRear').onclick = () => setCamPreset(-5.2, 1.2, 0.01);
         $('btn3dCamTop').onclick = () => setCamPreset(0.01, 6.2, 0.01);
+        let threeRafId = 0;
+        let threeDisposed = false;
         (function anim() {
-          requestAnimationFrame(anim);
+          if (threeDisposed) return;
+          threeRafId = requestAnimationFrame(anim);
           if (Math.abs(webDoorCur - webDoorTarget) > 0.002) {
             webDoorCur += (webDoorTarget - webDoorCur) * 0.14;
             if (activeGltf) {
@@ -2189,6 +2231,15 @@
           ctrl.update();
           ren.render(scene, cam);
         })();
+        unsubs.push(() => {
+          threeDisposed = true;
+          cancelAnimationFrame(threeRafId);
+          window.removeEventListener('resize', resizeThree);
+          try { if (activeGltf) disposeObject3D(activeGltf); } catch(_) {}
+          try { ctrl.dispose(); } catch(_) {}
+          try { ren.dispose(); } catch(_) {}
+          el.innerHTML = '';
+        });
       } catch (err) {
         el.textContent = '3D viewer unavailable in this browser.';
         console.warn('3D viewer init skipped:', err);
@@ -2206,6 +2257,7 @@
       });
       if ($('chartDailyKm')) ro.observe($('chartDailyKm'));
       if ($('threeBox')) ro.observe($('threeBox'));
+      unsubs.push(() => ro.disconnect());
     }
     onTabSwitchCb = (tabKey) => {
       requestAnimationFrame(() => {
@@ -2231,7 +2283,10 @@
       });
       box.innerHTML = '<b>Active Share Links</b>' + rows.join('');
       box.querySelectorAll('[data-cp]').forEach(b => b.onclick = () => { navigator.clipboard?.writeText(b.dataset.cp); showToast('Link copied!'); });
-      box.querySelectorAll('[data-rev]').forEach(b => b.onclick = async () => { await deleteDoc(doc(db, 'shares', b.dataset.rev)); showToast('Share link revoked'); });
+      box.querySelectorAll('[data-rev]').forEach(b => b.onclick = async () => {
+        try { await deleteDoc(doc(db, 'shares', b.dataset.rev)); showToast('Share link revoked'); }
+        catch (e) { showToast('Revoke failed: ' + (e?.message || e), true); }
+      });
     }, snapErr('shares')));
 
     let tireDoc = null, docsDoc = null, profDoc = null;
@@ -2267,8 +2322,14 @@
       hazardList.forEach(h => parts.push(`<div class='item item-row'><span>🚨 Radar: <b>${escHtml(h.name)}</b> (${Math.round(h.limitKmh||60)} km/h)</span><button type='button' class='danger btn-xs' data-del-haz='${escHtml(h._id)}'>🗑️</button></div>`));
       const box = $('geoHazBox');
       box.innerHTML = parts.length ? parts.join('') : '<small style="color:var(--muted)">No geofences or hazards configured.</small>';
-      box.querySelectorAll('[data-del-geo]').forEach(b => b.onclick = async () => { await deleteDoc(doc(db, 'users', uid, 'geofences', b.dataset.delGeo)); showToast('Geofence deleted'); });
-      box.querySelectorAll('[data-del-haz]').forEach(b => b.onclick = async () => { await deleteDoc(doc(db, 'users', uid, 'hazards', b.dataset.delHaz)); showToast('Hazard deleted'); });
+      box.querySelectorAll('[data-del-geo]').forEach(b => b.onclick = async () => {
+        try { await deleteDoc(doc(db, 'users', uid, 'geofences', b.dataset.delGeo)); showToast('Geofence deleted'); }
+        catch (e) { showToast('Delete failed: ' + (e?.message || e), true); }
+      });
+      box.querySelectorAll('[data-del-haz]').forEach(b => b.onclick = async () => {
+        try { await deleteDoc(doc(db, 'users', uid, 'hazards', b.dataset.delHaz)); showToast('Hazard deleted'); }
+        catch (e) { showToast('Delete failed: ' + (e?.message || e), true); }
+      });
     };
     unsubs.push(onSnapshot(collection(db, 'users', uid, 'geofences'), (qs) => { geoList = qs.docs.map(d=>({ _id:d.id, ...d.data() })); renderGeoHaz(); }, snapErr('geofences')));
     unsubs.push(onSnapshot(collection(db, 'users', uid, 'hazards'), (qs) => { hazardList = qs.docs.map(d=>({ _id:d.id, ...d.data() })); renderGeoHaz(); }, snapErr('hazards')));
@@ -2276,7 +2337,10 @@
       driverList = qs.docs.map(d=>({ _id:d.id, ...d.data() }));
       const box = $('driversBox');
       box.innerHTML = driverList.length ? '<b>Driver Profiles:</b>' + driverList.map(d => `<div class='item item-row'><span>👤 <b>${escHtml(d.name)}</b> [${escHtml(d.mac)}] · ${escHtml(d.defaultTag||'Private')}</span><button type='button' class='danger btn-xs' data-del-drv='${escHtml(d._id)}'>🗑️</button></div>`).join('') : '';
-      box.querySelectorAll('[data-del-drv]').forEach(b => b.onclick = async () => { await deleteDoc(doc(db, 'users', uid, 'drivers', b.dataset.delDrv)); showToast('Driver profile removed'); });
+      box.querySelectorAll('[data-del-drv]').forEach(b => b.onclick = async () => {
+        try { await deleteDoc(doc(db, 'users', uid, 'drivers', b.dataset.delDrv)); showToast('Driver profile removed'); }
+        catch (e) { showToast('Delete failed: ' + (e?.message || e), true); }
+      });
     }, snapErr('drivers')));
 
     unsubs.push(onSnapshot(query(collection(db, 'users', uid, 'trips'), orderBy('startMs', 'desc'), limit(5000)), (qs) => {
@@ -2340,15 +2404,17 @@
         const delBtn = document.createElement('button'); delBtn.type = 'button'; delBtn.className = 'danger btn-xs'; delBtn.textContent = 'Remove';
         delBtn.onclick = async () => {
           if (!(await openConfirmDlg('Remove Media', `Delete ${m.name} from cloud storage?`, 'Remove'))) return;
-          if (m.storagePath) await deleteObject(stRef(storage, m.storagePath)).catch(()=>{});
-          else await deleteObject(stRef(storage, `users/${uid}/media/${m.name}`)).catch(()=>{});
-          await deleteDoc(doc(db, 'users', uid, 'media_index', m._id));
-          showToast('Media deleted');
+          try {
+            const path = m.storagePath || `users/${uid}/${m.folder || 'media'}/${m.name}`;
+            await deleteObject(stRef(storage, path)).catch(()=>{});
+            await deleteDoc(doc(db, 'users', uid, 'media_index', m._id));
+            showToast('Media deleted');
+          } catch (e) { showToast('Media delete failed: ' + (e?.message || e), true); }
         };
         if (String(m.name||'').endsWith('.ts')) {
-          div.innerHTML = `<a class="clip-thumb" href="${escHtml(url)}" target="_blank"><span style="font-size:24px">🎬</span><span>${escHtml(m.slot||'Incident Clip')}</span></a><small>${escHtml(m.name)}</small>`;
+          div.innerHTML = `<a class="clip-thumb" href="${escHtml(url)}" target="_blank" rel="noopener noreferrer"><span style="font-size:24px">🎬</span><span>${escHtml(m.slot||'Incident Clip')}</span></a><small>${escHtml(m.name)}</small>`;
         } else {
-          div.innerHTML = `<a href="${escHtml(url)}" target="_blank"><img src="${escHtml(url)}" alt="${escHtml(m.slot||m.name)}"/></a><small>${escHtml(m.slot||m.name)}</small>`;
+          div.innerHTML = `<a href="${escHtml(url)}" target="_blank" rel="noopener noreferrer"><img src="${escHtml(url)}" alt="${escHtml(m.slot||m.name)}"/></a><small>${escHtml(m.slot||m.name)}</small>`;
         }
         div.appendChild(delBtn);
         gal.appendChild(div);
@@ -2384,7 +2450,7 @@
         try {
           const stArr = totData.stationStatsJson ? JSON.parse(totData.stationStatsJson) : [];
           const tgObj = totData.tagTotalsJson ? JSON.parse(totData.tagTotalsJson) : {};
-          let sbHtml = stArr.length ? '<b>Fuel Stations:</b> ' + stArr.map(s => `${escHtml(s.station)} (${s.fills}x · ${(Number(s.avgPricePerL)||0).toFixed(3)}/L · ${s.avgL100>0?Number(s.avgL100).toFixed(2)+'L/100':'--'})`).join(' | ') : '';
+          let sbHtml = stArr.length ? '<b>Fuel Stations:</b> ' + stArr.map(s => `${escHtml(s.station)} (${Number(s.fills)||0}x · ${(Number(s.avgPricePerL)||0).toFixed(3)}/L · ${s.avgL100>0?Number(s.avgL100).toFixed(2)+'L/100':'--'})`).join(' | ') : '';
           const tgKeys = Object.keys(tgObj);
           if (tgKeys.length) sbHtml += (sbHtml ? '<br/>' : '') + '<b>Trip Tags:</b> ' + tgKeys.map(k => `${escHtml(k)}: ${Number(tgObj[k].km||0).toFixed(0)} km`).join(' | ');
           $('stationsBox').innerHTML = sbHtml;

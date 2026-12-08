@@ -5,216 +5,210 @@ rules_version = '2';
 // ============================================================================
 //
 // Collection: users
-// Document ID: {userId} (must match request.auth.uid)
-// Fields:
-//   - Dynamic user metadata / settings map (max 20 keys; privilege-escalation keys forbidden)
-//   - Optional known fields:
-//     - uid: string (must equal request.auth.uid if present)
-//     - email: string (<= 254 chars)
-//     - displayName / name / deviceName / deviceModel: string (<= 120 chars)
-//     - appVersion / theme: string (<= 64 chars)
-//     - units / language: string (<= 32 chars)
-//     - currency: string (<= 16 chars)
-//     - fuelPrice: number (0..10000)
-//     - createdMs: int (epoch ms >= 0, immutable once set)
-//     - updatedMs: int (epoch ms >= 0)
+// Document ID: {userId} (must match non-anonymous request.auth.uid)
+// Fields (strict allowlist, max 14 keys; privilege-escalation keys forbidden):
+//   - uid: string (optional, must equal request.auth.uid if present)
+//   - email: string (optional, <= 254 chars)
+//   - displayName, name, deviceName, deviceModel: string (optional, <= 120 chars)
+//   - appVersion, theme: string (optional, <= 64 chars)
+//   - units, language: string (optional, <= 32 chars)
+//   - currency: string (optional, <= 16 chars)
+//   - fuelPrice: number (optional, 0..10000)
+//   - createdMs: int (optional, epoch ms 0..9999999999999, immutable once set)
+//   - updatedMs: int (optional, epoch ms 0..9999999999999)
 //
 // Subcollection: users/{userId}/telemetry
 // Document ID: {docId} (e.g. 'live')
-// Fields (max 75 keys):
-//   - updatedMs: int (required, epoch ms >= 0)
-//   - Optional GPS, RPM, speed, coolant, volt, DPF (dpfSootMassG, dpfSootMeasuredG, dpfOilAshL),
-//     glow/crank (glowPreHeatMinV, crankDurationMs, glowHealthSummary), VNT (vntStatus),
-//     DSG (dsgOilTempC -100..300, dsgK1Bar/dsgK2Bar -5..100, dsgHealthSummary <= 200),
-//     injectors (injDevCsv/injBalanceStatus <= 200), BEM (bemSohPct 0..100, bemSohSummary <= 200),
-//     hazard (hazardAlert <= 200), valet (valetActive, valetAlerts), totals (number / bool / bounded string),
-//     TPMS (tpmsStatus <= 200, tpmsDiffPct 0..100), brake/EGR (brakeDragStatus <= 200, egrSwirlStatus <= 200),
-//     driver/border/camera (activeDriverName <= 120, currentCountry <= 16, borderVignetteAlert <= 200, curbCamEnabled bool),
-//     fuel tank (tankCapacityL 1..200, tankLitersRemaining 0..200, obdFuelLevelPct 0..100)
+// Fields (strict allowlist, <= 75 keys):
+//   - updatedMs: int (required, epoch ms 0..9999999999999)
+//   - Optional GPS, RPM, speed, coolant, oil, volt, odo, doors, handbrake, bearing,
+//     DPF (dpfRegenActive, dpfTempC, dpfSootMassG, dpfSootMeasuredG, dpfOilAshL, dpfRegenCount),
+//     fuel/boost (boostBar, fuelRateLh, tankCapacityL, tankLitersRemaining, obdFuelLevelPct, obdFuelPct),
+//     glow/crank/VNT (glowPreHeatMinV, crankDurationMs, glowHealthSummary, vntStatus),
+//     DSG/injectors/BEM (dsgOilTempC, dsgK1Bar, dsgK2Bar, dsgHealthSummary, injDevCsv, injBalanceStatus, bemSohPct, bemSohSummary),
+//     valet/hazard/TPMS/chassis (valetActive, valetAlerts, hazardAlert, tpmsDiffPct, tpmsStatus, brakeDragStatus, egrSwirlStatus),
+//     driver/border/cam (activeDriverName, activeDriverMac, currentCountry, borderVignetteAlert, curbCamEnabled),
+//     running totals & diagnostics (tripKm, totalDistanceKm, totalDriveSec, totalIdleSec, totalFuelLiters, totalTrips, obdMilOn, shiftHint, error)
 //
 // Subcollection: users/{userId}/profile
 // Document ID: {docId} (e.g. 'vehicle', 'tires', 'docs')
-// Fields (max 60 keys):
-//   - makeModel: string (optional, <= 120 chars)
-//   - year: int (1900..2100) or string (<= 16 chars) (optional)
-//   - plate, vin, engineCode: string (optional, <= 32 chars)
-//   - purchaseDate: string (<= 64 chars) | int (>= 0) | timestamp (optional)
-//   - purchasePrice: number (optional, 0..100000000)
-//   - purchaseOdoKm: number (optional, 0..10000000)
-//   - purchasePlace: string (optional, <= 200 chars)
-//   - notes: string (optional, <= 5000 chars)
-//   - activeSet: string (optional, <= 32 chars)
-//   - summerKm, winterKm, swapOdoKm: number (optional, 0..10000000)
-//   - summerTreadMm, winterTreadMm: number (optional, 0..100)
-//   - lastSwapMs: int (optional, epoch ms >= 0)
-//   - regExpiry, greenCardExpiry, vignetteExpiry: string (<= 64 chars) | int (epoch ms >= 0) (optional)
-//   - vignetteCountry: string (optional, <= 64 chars)
-//   - serviceBookNotes: string (optional, <= 10000 chars)
-//   - updatedMs: int (optional, epoch ms >= 0)
+// Fields (strict allowlist, <= 60 keys):
+//   - Vehicle: makeModel, year (int 0/1900..2100 or string <= 16), plate, vin, engineCode,
+//     color, curbWeightKg, purchaseDate (string|epoch|timestamp), purchasePrice, purchaseOdoKm,
+//     purchasePlace, firstRegDate, regExpiryDate, insuranceInfo, notes
+//   - Tires: activeSet, summerKm, winterKm, summerTreadMm, winterTreadMm, lastSwapMs, swapOdoKm,
+//     winterLawActive, winterLawDue, winterLawHint
+//   - Docs: regExpiry, greenCardExpiry, vignetteExpiry (string|epoch), vignetteCountry,
+//     serviceBookNotes, regDaysLeft, greenCardDaysLeft, vignetteDaysLeft
+//   - Common: updatedMs (epoch ms)
 //
 // Subcollection: users/{userId}/trips
 // Document ID: {tripId}
-// Fields (max 60 keys):
-//   - startMs: int (required, epoch ms >= 0)
+// Fields (strict allowlist, <= 60 keys):
+//   - startMs: int (required, epoch ms)
 //   - distanceKm: number (required, 0..1000000)
-//   - fuelLiters: number (required, 0..100000)
-//   - maxSpeed: number (required, 0..500)
-//   - Optional summary fields (endMs, durationMs, durationSec, driveSec, idleSec, avgSpeed, avgFuel,
-//     title, notes, tag <= 64, odoSource <= 32, createdMs immutable once set, updatedMs, ownerUid immutable once set)
+//   - Optional summary fields (id 0..9999999999999, fuelLiters 0..100000, maxSpeed 0..500,
+//     endMs, durationMs, durationSec, driveSec, idleSec, avgSpeed, avgSpeedKmh, avgFuel, avgFuelL100,
+//     driveFuelL, idleFuelL, maxCoolant, drivingScore, startLat/Lon, endLat/Lon, maxRpm, minVolt, maxVolt,
+//     hardBrakes, hardAccels, maxBoostKpa, elevGainM, startOdoKm, endOdoKm, peakHp, peakNm, coldBoosts,
+//     active, title, notes, startPlace, endPlace, routeSummary, device, tag, odoSource, date, distance_km,
+//     createdMs immutable once set, updatedMs, ownerUid immutable once set)
+//
+// Subcollection: users/{userId}/trip_routes
+// Document ID: {routeId}
+// Fields (strict allowlist, <= 10 keys):
+//   - tripId: int (required, 0..9999999999999)
+//   - count: int (required, 0..100000)
+//   - pointsJson: string (required, <= 700000 chars)
+//   - updatedMs: int (required, epoch ms)
+//   - Optional metadata (startMs, endMs, distanceKm, device, source)
 //
 // Subcollection: users/{userId}/refuels
 // Document ID: {refuelId}
-// Fields (max 60 keys):
-//   - ts: int (required, epoch ms >= 0)
+// Fields (strict allowlist, <= 60 keys):
+//   - ts: int (required, epoch ms)
 //   - odometerKm: number (required, 0..10000000)
 //   - liters: number (required, 0..10000)
 //   - totalCost: number (required, 0..1000000)
-//   - Optional metadata (station, fuelType, notes, pricePerL, pricePerLiter, calcL100, fullTank, updatedMs)
+//   - Optional metadata (id 0..9999999999999, station, fuelType, notes, pricePerL, pricePerLiter, calcL100, fullTank, updatedMs)
 //
 // Subcollection: users/{userId}/expenses
 // Document ID: {expenseId}
-// Fields (max 60 keys):
-//   - ts: int (required, epoch ms >= 0)
+// Fields (strict allowlist, <= 60 keys):
+//   - ts: int (required, epoch ms)
 //   - category: string (required, 1..64 chars)
 //   - title: string (required, 1..200 chars)
 //   - cost: number (required, 0..100000000)
 //   - odometerKm: number (required, 0..10000000)
-//   - Optional metadata (nextDueKm >= 0, photoPath <= 500, notes, place, vendor, updatedMs)
+//   - Optional metadata (id 0..9999999999999, nextDueKm >= 0, photoPath <= 500,
+//     receiptUrl empty or project Firebase Storage HTTPS URL, receiptPath empty or scoped to users/{uid}/...,
+//     notes, place, vendor, updatedMs)
 //
 // Subcollection: users/{userId}/media_index
 // Document ID: {mediaId}
-// Fields (max 60 keys):
+// Fields (strict allowlist, <= 60 keys):
 //   - name: string (required, 1..256 chars)
 //   - slot: string (required, 1..64 chars)
-//   - downloadUrl: string (required, http/https URL, <= 2048 chars)
+//   - downloadUrl: string (required, project Firebase Storage HTTPS URL, <= 2048 chars)
 //   - size: int (required, 0..26214400 [25 MiB])
-//   - updatedMs: int (required, epoch ms >= 0)
-//   - Optional metadata (contentType, mimeType, storagePath, notes, folder <= 128 chars)
+//   - updatedMs: int (required, epoch ms)
+//   - Optional metadata (sizeBytes, ts, contentType, mimeType, storagePath scoped to users/{uid}/..., folder, notes)
 //
 // Subcollection: users/{userId}/crash_logs
 // Document ID: {logId}
-// Fields (max 60 keys):
-//   - ts: int (required, epoch ms >= 0)
+// Fields (strict allowlist, <= 60 keys):
+//   - ts: int (required, epoch ms)
 //   - device: string (required, <= 200 chars)
 //   - message: string (required, <= 4000 chars)
 //   - stackTrace: string (required, <= 65536 chars)
-//   - Optional metadata (appVersion, osVersion, tag, level)
+//   - Optional metadata (buildDate, thread, appVersion, osVersion, tag, level)
 //
 // Subcollection: users/{userId}/commands
 // Document ID: {cmdId}
-// Fields (max 60 keys):
+// Fields (strict allowlist, <= 60 keys):
 //   - action: string (required, 1..100 chars)
 //   - status: string (required, 1..50 chars)
-//   - createdMs: int (required, epoch ms >= 0, immutable on update)
+//   - createdMs: int (required, epoch ms, immutable on update)
 //   - Optional metadata (updatedMs, executedMs, result, error, source, targetDevice,
 //     lat -90..90, lon -180..180, label <= 256 chars, params <= 2000 chars)
 //
 // Subcollection: users/{userId}/settings
 // Document ID: {docId}
-// Fields (max 40 keys):
-//   - updatedMs: int (required, epoch ms >= 0)
-//   - Optional car config & preference fields (currencyCode, currencySymbol, fuelPrice, tankCapacityL,
-//     tankCalOffsetPct, fuelCalFactor, galaEnabled, speedLimitWarnKmh, engineDisplacementL, isDiesel,
-//     obdMac, ttsEnabled, hudEnabled, runningOdoKm, plus legacy theme/units/language/currency)
+// Fields (strict allowlist, <= 40 keys):
+//   - updatedMs: int (required, epoch ms)
+//   - Optional car config & preference fields (createdMs immutable once set, currencyCode, currencySymbol,
+//     fuelPrice, tankCapacityL, tankCalOffsetPct, fuelCalFactor, galaEnabled, speedLimitWarnKmh,
+//     engineDisplacementL, isDiesel, obdMac, ttsEnabled, hudEnabled, runningOdoKm, theme, units,
+//     language, currency, device, deviceName, appVersion)
 //
 // Subcollection: users/{userId}/summary
 // Document ID: {docId}
-// Fields (max 55 keys):
-//   - updatedMs: int (required, epoch ms >= 0)
-//   - Optional aggregated vehicle totals, counters, and JSON summaries
-//     (track*, totalFuelCost, totalServiceCost, refuelCount, expenseCount, totalLiters,
-//     latestOdometerKm, runningOdoKm, avgL100, fuelCostPer100, totalCostPerKm, nextService*,
-//     dpfRegenCount, dpfLastRegen*, obdMilOn, vntStatus, bemSohPct -1..100, bemHistoryJson <= 32768,
-//     best060/best0100/best80120/bestQtr/bestBrakeDistM, stationStatsJson <= 32768, tagTotalsJson <= 5000,
-//     plus legacy totalDistanceKm/totalTrips)
-//
-// Subcollection: users/{userId}/trip_routes
-// Document ID: {routeId}
-// Fields (max 10 keys):
-//   - tripId: int (required, >= 0)
-//   - count: int (required, >= 0)
-//   - pointsJson: string (required, <= 700000 chars)
-//   - updatedMs: int (required, epoch ms >= 0)
-//   - Optional metadata (startMs, endMs, distanceKm, device, source)
+// Fields (strict allowlist, <= 55 keys):
+//   - updatedMs: int (required, epoch ms)
+//   - Optional aggregated vehicle totals, counters, and JSON summaries (createdMs immutable once set)
 //
 // Subcollection: users/{userId}/dtc_history
 // Document ID: {dtcId}
-// Fields (max 20 keys):
-//   - ts: int (required, epoch ms >= 0)
+// Fields (strict allowlist, <= 22 keys):
+//   - ts: int (required, epoch ms)
 //   - code: string (required, 1..64 chars)
 //   - status: string (required, 1..32 chars)
-//   - Optional sensor snapshots (coolantC/rpm -1000..100000, speed, volt, notes, etc.)
+//   - Optional sensor snapshots & metadata (id 0..9999999999999, coolantC, rpm, speed, speedKmh,
+//     volt, odometerKm, updatedMs, clearedMs, description, desc, module, system, notes, note,
+//     freezeFrame, mil, milOn, active)
 //
 // Subcollection: users/{userId}/dpf_regens
 // Document ID: {regenId}
-// Fields (max 20 keys):
-//   - startMs: int (required, epoch ms >= 0)
-//   - endMs: int (required, epoch ms >= 0)
+// Fields (strict allowlist, <= 20 keys):
+//   - startMs: int (required, epoch ms)
+//   - endMs: int (required, epoch ms)
 //   - status: string (required, 1..32 chars)
-//   - Optional regen metrics (peakTempC -1000..2000, sootBefore/After, distanceKm, etc.)
+//   - Optional regen metrics (id 0..9999999999999, peakTempC, sootBefore/After/Start/End,
+//     startOdoKm, endOdoKm, distanceKm, odometerKm, durationMs, durationSec, updatedMs, trigger, reason, notes)
 //
 // Subcollection: users/{userId}/service_items
 // Document ID: {itemId}
-// Fields (max 15 keys):
+// Fields (strict allowlist, <= 15 keys):
 //   - title: string (required, 1..200 chars)
-//   - intervalKm: number (required, >= 0)
-//   - lastOdoKm: number (required, >= 0)
-//   - nextDueKm: number (required, >= 0)
-//   - Optional metadata (category, notes, enabled, intervalDays, lastTs, updatedMs)
+//   - intervalKm: number (required, 0..10000000)
+//   - lastOdoKm: number (required, 0..10000000)
+//   - nextDueKm: number (required, 0..10000000)
+//   - Optional metadata (id 0..9999999999999, kmLeft, dueDate, intervalDays, lastTs, lastDateMs,
+//     nextDueMs, updatedMs, category, notes, enabled)
 //
 // Subcollection: users/{userId}/perf_runs
 // Document ID: {runId}
-// Fields (max 18 keys):
-//   - ts: int (required, epoch ms >= 0)
+// Fields (strict allowlist, <= 21 keys):
+//   - ts: int (required, epoch ms)
 //   - type / runType: string (at least one required, 1..32 chars)
-//   - timeSec: number (required, >= 0)
-//   - Optional run metrics (id, peakSpd, peakRpm, peakBoostBar, launchRpm, lat, lon, meta, updatedMs,
-//     startSpeed, endSpeed, maxSpeed, distanceM, tempC, notes, surface, device)
+//   - timeSec: number (required, 0..1000000)
+//   - Optional run metrics (id 0..9999999999999, peakSpd, peakRpm -1..20000, peakBoostBar,
+//     launchRpm -1..20000, lat, lon, meta, startSpeed, endSpeed, maxSpeed, distanceM, tempC,
+//     updatedMs, notes, surface, device)
 //
 // Subcollection: users/{userId}/geofences
 // Document ID: {zoneId}
-// Fields (max 12 keys):
+// Fields (strict allowlist, <= 16 keys):
 //   - name: string (required, 1..120 chars)
 //   - lat: number (required, -90..90)
 //   - lon: number (required, -180..180)
 //   - radiusM: number (required, 1..100000)
-//   - Optional alert flags & metadata (id, createdTs, createdMs, updatedMs, enabled, active, enterAlert, exitAlert, etc.)
+//   - Optional alert flags & metadata (id 0..9999999999999, enabled, active, enterAlert, exitAlert,
+//     notifyEnter, notifyExit, createdTs immutable once set, createdMs immutable once set, updatedMs, type, notes)
 //
 // Subcollection: users/{userId}/hazards
 // Document ID: {hazardId}
-// Fields (max 12 keys):
+// Fields (strict allowlist, <= 12 keys):
 //   - name: string (required, 1..120 chars)
 //   - lat: number (required, -90..90)
 //   - lon: number (required, -180..180)
 //   - limitKmh: number (required, 0..300)
-//   - Optional metadata (ts, createdTs, updatedMs, id)
+//   - Optional metadata (id 0..9999999999999, ts, createdTs immutable once set, createdMs immutable once set, updatedMs)
 //
 // Subcollection: users/{userId}/drivers
 // Document ID: {driverId}
-// Fields (max 12 keys):
+// Fields (strict allowlist, <= 12 keys):
 //   - mac: string (required, 1..40 chars)
 //   - name: string (required, 1..80 chars)
-//   - Optional metadata (defaultTag <= 64, speedLimitWarnKmh 0..400, ttsEnabled bool, updatedMs, id)
+//   - Optional metadata (id 0..9999999999999, defaultTag <= 64, speedLimitWarnKmh 0..400, ttsEnabled bool, updatedMs)
 //
 // Subcollection: users/{userId}/event_logs
 // Document ID: {logId}
-// Fields (max 10 keys):
-//   - ts: int (required, epoch ms >= 0)
+// Fields (strict allowlist, <= 10 keys):
+//   - ts: int (required, epoch ms)
 //   - level: string (required, 1..16 chars)
 //   - tag: string (required, 1..64 chars)
 //   - msg: string (required, <= 2000 chars)
-//   - Optional metadata (device, source, extra, details, updatedMs)
+//   - Optional metadata (id 0..9999999999999, device, source, extra, details, updatedMs)
 //
 // Collection: shares
-// Document ID: {shareId} (unguessable share token)
-// Fields (max 60 keys):
+// Document ID: {shareId} (high-entropy share token: >= 24 chars required on create)
+// Fields (strict allowlist, <= 60 keys):
 //   - ownerUid: string (required, must equal request.auth.uid on create, immutable on update)
 //   - active: bool (required)
-//   - expiresMs: int (required, epoch ms >= 0)
-//   - Optional snapshot / metadata (createdMs immutable once set, updatedMs, label, GPS/telemetry [speed/speedKmh 0..400],
-//     service/health passport fields: type, year, plate, engineCode, latestOdometerKm, trackDistanceKm,
-//     avgL100 [0..250], dpfRegenCount, expensesCount, milOn, vntStatus, glowHealthSummary,
-//     serviceItemsJson <= 20000 chars, tiresJson <= 5000 chars)
+//   - expiresMs: int (required, epoch ms <= request.time.toMillis() + 31 days)
+//   - Optional snapshot / metadata (createdMs immutable once set, updatedMs, label, title, name,
+//     vehicle, makeModel, GPS/telemetry, service/health passport fields)
 //
 // ============================================================================
 
@@ -232,7 +226,8 @@ service cloud.firestore {
     // Helper Functions (Flat 1-hop CEL helpers to stay well under 1,000 AST ops)
     // ========================================================================
     function isAuthenticated() {
-      return request.auth != null;
+      return request.auth != null &&
+        request.auth.token.firebase.sign_in_provider != 'anonymous';
     }
 
     function isOwner(userId) {
@@ -243,10 +238,16 @@ service cloud.firestore {
       return data.keys().hasAll(fields);
     }
 
-    function isValidUrl(url) {
+    function isValidStorageUrl(url) {
       return url is string &&
         url.size() <= 2048 &&
-        (url.matches('^https://.*') || url.matches('^http://.*'));
+        url.matches('^https://firebasestorage\\.googleapis\\.com/v0/b/passatb7-car-cloud\\.firebasestorage\\.app/o/.*');
+    }
+
+    function isScopedUserPath(path) {
+      return path is string &&
+        path.size() <= 512 &&
+        path.matches('^users/' + request.auth.uid + '/.*');
     }
 
     function okEpoch(v) {
@@ -271,7 +272,11 @@ service cloud.firestore {
     function isValidUserDoc(data) {
       return data is map &&
         data.keys().size() <= 20 &&
-        !data.keys().hasAny(['role', 'roles', 'isAdmin', 'admin', 'permissions']) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'name', 'deviceName', 'deviceModel',
+          'appVersion', 'theme', 'units', 'language', 'currency', 'fuelPrice',
+          'createdMs', 'updatedMs'
+        ]) &&
         (!('uid' in data) || data.uid == request.auth.uid) &&
         okStrMax(data.get('email', ''), 254) &&
         okStrMax(data.get('displayName', ''), 120) &&
@@ -292,6 +297,21 @@ service cloud.firestore {
       return data is map &&
         data.keys().size() >= 1 &&
         data.keys().size() <= 75 &&
+        data.keys().hasOnly([
+          'updatedMs', 'lat', 'lon', 'parkedLat', 'parkedLon', 'speed', 'rpm',
+          'coolantC', 'obdOilTempC', 'volt', 'bestOdoKm', 'doorMask', 'canHandbrake',
+          'bearing', 'dpfTempC', 'boostBar', 'fuelRateLh', 'dpfSootMassG',
+          'dpfSootMeasuredG', 'dpfOilAshL', 'dpfRegenCount', 'tankCapacityL',
+          'tankLitersRemaining', 'obdFuelLevelPct', 'obdFuelPct', 'glowPreHeatMinV',
+          'crankDurationMs', 'valetAlerts', 'dsgOilTempC', 'dsgK1Bar', 'dsgK2Bar',
+          'bemSohPct', 'tpmsDiffPct', 'tripKm', 'totalDistanceKm', 'totalDriveSec',
+          'totalIdleSec', 'totalFuelLiters', 'totalTrips', 'parkedValid',
+          'dpfRegenActive', 'valetActive', 'curbCamEnabled', 'obdMilOn',
+          'shiftHint', 'glowHealthSummary', 'vntStatus', 'dsgHealthSummary',
+          'injDevCsv', 'injBalanceStatus', 'bemSohSummary', 'hazardAlert',
+          'tpmsStatus', 'brakeDragStatus', 'egrSwirlStatus', 'activeDriverName',
+          'activeDriverMac', 'currentCountry', 'borderVignetteAlert', 'error'
+        ]) &&
         hasRequiredFields(data, ['updatedMs']) &&
         okEpoch(data.updatedMs) &&
         okNum(data.get('lat', 0), -90, 90) &&
@@ -313,9 +333,11 @@ service cloud.firestore {
         okNum(data.get('dpfSootMassG', 0), 0, 500) &&
         okNum(data.get('dpfSootMeasuredG', 0), -50, 500) &&
         okNum(data.get('dpfOilAshL', 0), 0, 10) &&
+        okNum(data.get('dpfRegenCount', 0), 0, 1000000) &&
         okNum(data.get('tankCapacityL', 70), 1, 200) &&
         okNum(data.get('tankLitersRemaining', 0), 0, 200) &&
         okNum(data.get('obdFuelLevelPct', 0), 0, 100) &&
+        okNum(data.get('obdFuelPct', 0), -1, 100) &&
         okNum(data.get('glowPreHeatMinV', 0), 0, 30) &&
         okNum(data.get('crankDurationMs', 0), 0, 60000) &&
         okNum(data.get('valetAlerts', 0), 0, 100000) &&
@@ -334,6 +356,7 @@ service cloud.firestore {
         data.get('dpfRegenActive', false) is bool &&
         data.get('valetActive', false) is bool &&
         data.get('curbCamEnabled', false) is bool &&
+        data.get('obdMilOn', false) is bool &&
         okStrMax(data.get('shiftHint', ''), 64) &&
         okStrMax(data.get('glowHealthSummary', ''), 200) &&
         okStrMax(data.get('vntStatus', ''), 200) &&
@@ -346,6 +369,7 @@ service cloud.firestore {
         okStrMax(data.get('brakeDragStatus', ''), 200) &&
         okStrMax(data.get('egrSwirlStatus', ''), 200) &&
         okStrMax(data.get('activeDriverName', ''), 120) &&
+        okStrMax(data.get('activeDriverMac', ''), 40) &&
         okStrMax(data.get('currentCountry', ''), 16) &&
         okStrMax(data.get('borderVignetteAlert', ''), 200) &&
         okStrMax(data.get('error', ''), 512);
@@ -354,13 +378,25 @@ service cloud.firestore {
     function isValidProfileDoc(data) {
       return data is map &&
         data.keys().size() <= 60 &&
+        data.keys().hasOnly([
+          'makeModel', 'year', 'plate', 'vin', 'engineCode', 'color', 'curbWeightKg',
+          'purchaseDate', 'purchasePrice', 'purchaseOdoKm', 'purchasePlace',
+          'firstRegDate', 'regExpiryDate', 'insuranceInfo', 'notes',
+          'activeSet', 'summerKm', 'winterKm', 'summerTreadMm', 'winterTreadMm',
+          'lastSwapMs', 'swapOdoKm', 'winterLawActive', 'winterLawDue', 'winterLawHint',
+          'regExpiry', 'greenCardExpiry', 'vignetteExpiry', 'vignetteCountry',
+          'serviceBookNotes', 'regDaysLeft', 'greenCardDaysLeft', 'vignetteDaysLeft',
+          'updatedMs'
+        ]) &&
         okStrMax(data.get('makeModel', ''), 120) &&
         (!('year' in data) ||
-          (data.year is int && data.year >= 1900 && data.year <= 2100) ||
+          (data.year is int && (data.year == 0 || (data.year >= 1900 && data.year <= 2100))) ||
           okStrMax(data.year, 16)) &&
         okStrMax(data.get('plate', ''), 32) &&
         okStrMax(data.get('vin', ''), 32) &&
-        okStrMax(data.get('engineCode', ''), 32) &&
+        okStrMax(data.get('engineCode', ''), 64) &&
+        okStrMax(data.get('color', ''), 64) &&
+        okNum(data.get('curbWeightKg', 0), 0, 50000) &&
         (!('purchaseDate' in data) ||
           okStrMax(data.purchaseDate, 64) ||
           okEpoch(data.purchaseDate) ||
@@ -368,6 +404,9 @@ service cloud.firestore {
         okNum(data.get('purchasePrice', 0), 0, 100000000) &&
         okNum(data.get('purchaseOdoKm', 0), 0, 10000000) &&
         okStrMax(data.get('purchasePlace', ''), 200) &&
+        okStrMax(data.get('firstRegDate', ''), 64) &&
+        okStrMax(data.get('regExpiryDate', ''), 64) &&
+        okStrMax(data.get('insuranceInfo', ''), 500) &&
         okStrMax(data.get('notes', ''), 5000) &&
         okStrMax(data.get('activeSet', ''), 32) &&
         okNum(data.get('summerKm', 0), 0, 10000000) &&
@@ -376,22 +415,39 @@ service cloud.firestore {
         okNum(data.get('winterTreadMm', 0), 0, 100) &&
         okEpoch(data.get('lastSwapMs', 0)) &&
         okNum(data.get('swapOdoKm', 0), 0, 10000000) &&
+        data.get('winterLawActive', false) is bool &&
+        data.get('winterLawDue', false) is bool &&
+        okStrMax(data.get('winterLawHint', ''), 300) &&
         (!('regExpiry' in data) || okStrMax(data.regExpiry, 64) || okEpoch(data.regExpiry)) &&
         (!('greenCardExpiry' in data) || okStrMax(data.greenCardExpiry, 64) || okEpoch(data.greenCardExpiry)) &&
         (!('vignetteExpiry' in data) || okStrMax(data.vignetteExpiry, 64) || okEpoch(data.vignetteExpiry)) &&
         okStrMax(data.get('vignetteCountry', ''), 64) &&
         okStrMax(data.get('serviceBookNotes', ''), 10000) &&
+        okNum(data.get('regDaysLeft', 0), -100000, 100000) &&
+        okNum(data.get('greenCardDaysLeft', 0), -100000, 100000) &&
+        okNum(data.get('vignetteDaysLeft', 0), -100000, 100000) &&
         okEpoch(data.get('updatedMs', 0));
     }
 
     function isValidTripDoc(data) {
       return data is map &&
         data.keys().size() <= 60 &&
-        hasRequiredFields(data, ['startMs', 'distanceKm', 'fuelLiters', 'maxSpeed']) &&
+        data.keys().hasOnly([
+          'id', 'startMs', 'endMs', 'distanceKm', 'fuelLiters', 'maxSpeed',
+          'avgSpeed', 'avgSpeedKmh', 'avgFuel', 'avgFuelL100', 'durationMs',
+          'durationSec', 'driveSec', 'idleSec', 'driveFuelL', 'idleFuelL',
+          'maxCoolant', 'drivingScore', 'startLat', 'startLon', 'endLat', 'endLon',
+          'maxRpm', 'minVolt', 'maxVolt', 'hardBrakes', 'hardAccels', 'maxBoostKpa',
+          'elevGainM', 'startOdoKm', 'endOdoKm', 'peakHp', 'peakNm', 'coldBoosts',
+          'active', 'title', 'notes', 'startPlace', 'endPlace', 'routeSummary',
+          'device', 'tag', 'odoSource', 'ownerUid', 'createdMs', 'updatedMs',
+          'date', 'distance_km'
+        ]) &&
+        hasRequiredFields(data, ['startMs', 'distanceKm']) &&
         okEpoch(data.startMs) &&
         okNum(data.distanceKm, 0, 1000000) &&
-        okNum(data.fuelLiters, 0, 100000) &&
-        okNum(data.maxSpeed, 0, 500) &&
+        okNum(data.get('fuelLiters', 0), 0, 100000) &&
+        okNum(data.get('maxSpeed', 0), 0, 500) &&
         (!('ownerUid' in data) || data.ownerUid == request.auth.uid) &&
         okEpoch(data.get('createdMs', 0)) &&
         okEpoch(data.get('endMs', 0)) &&
@@ -412,7 +468,8 @@ service cloud.firestore {
         okNum(data.get('startLon', 0), -180, 180) &&
         okNum(data.get('endLat', 0), -90, 90) &&
         okNum(data.get('endLon', 0), -180, 180) &&
-        data.get('id', 0) is number &&
+        okNum(data.get('id', 0), 0, 9999999999999) &&
+        okNum(data.get('distance_km', 0), 0, 1000000) &&
         data.get('maxRpm', 0) is number &&
         data.get('minVolt', 0) is number &&
         data.get('maxVolt', 0) is number &&
@@ -430,20 +487,27 @@ service cloud.firestore {
         okStrMax(data.get('notes', ''), 2000) &&
         okStrMax(data.get('startPlace', ''), 200) &&
         okStrMax(data.get('endPlace', ''), 200) &&
+        okStrMax(data.get('routeSummary', ''), 200) &&
         okStrMax(data.get('device', ''), 200) &&
         okStrMax(data.get('tag', ''), 64) &&
-        okStrMax(data.get('odoSource', ''), 32);
+        okStrMax(data.get('odoSource', ''), 32) &&
+        okStrMax(data.get('date', ''), 64);
     }
 
     function isValidRefuelDoc(data) {
       return data is map &&
         data.keys().size() <= 60 &&
+        data.keys().hasOnly([
+          'id', 'ts', 'odometerKm', 'liters', 'totalCost', 'pricePerL',
+          'pricePerLiter', 'calcL100', 'fullTank', 'station', 'fuelType',
+          'notes', 'updatedMs'
+        ]) &&
         hasRequiredFields(data, ['ts', 'odometerKm', 'liters', 'totalCost']) &&
         okEpoch(data.ts) &&
         okNum(data.odometerKm, 0, 10000000) &&
         okNum(data.liters, 0, 10000) &&
         okNum(data.totalCost, 0, 1000000) &&
-        okNum(data.get('id', 0), 0, 1000000000000) &&
+        okNum(data.get('id', 0), 0, 9999999999999) &&
         okNum(data.get('pricePerL', 0), 0, 10000) &&
         okNum(data.get('pricePerLiter', 0), 0, 10000) &&
         okNum(data.get('calcL100', 0), 0, 500) &&
@@ -457,15 +521,22 @@ service cloud.firestore {
     function isValidExpenseDoc(data) {
       return data is map &&
         data.keys().size() <= 60 &&
+        data.keys().hasOnly([
+          'id', 'ts', 'category', 'title', 'cost', 'odometerKm', 'nextDueKm',
+          'photoPath', 'receiptUrl', 'receiptPath', 'notes', 'place', 'vendor',
+          'updatedMs'
+        ]) &&
         hasRequiredFields(data, ['ts', 'category', 'title', 'cost', 'odometerKm']) &&
         okEpoch(data.ts) &&
         okStr(data.category, 1, 64) &&
         okStr(data.title, 1, 200) &&
         okNum(data.cost, 0, 100000000) &&
         okNum(data.odometerKm, 0, 10000000) &&
-        okNum(data.get('id', 0), 0, 1000000000000) &&
+        okNum(data.get('id', 0), 0, 9999999999999) &&
         okNum(data.get('nextDueKm', 0), 0, 10000000) &&
         okStrMax(data.get('photoPath', ''), 500) &&
+        (!('receiptUrl' in data) || data.receiptUrl == '' || isValidStorageUrl(data.receiptUrl)) &&
+        (!('receiptPath' in data) || data.receiptPath == '' || isScopedUserPath(data.receiptPath)) &&
         okStrMax(data.get('notes', ''), 2000) &&
         okStrMax(data.get('place', ''), 200) &&
         okStrMax(data.get('vendor', ''), 200) &&
@@ -475,15 +546,21 @@ service cloud.firestore {
     function isValidMediaIndexDoc(data) {
       return data is map &&
         data.keys().size() <= 60 &&
+        data.keys().hasOnly([
+          'name', 'slot', 'folder', 'size', 'sizeBytes', 'downloadUrl',
+          'storagePath', 'contentType', 'mimeType', 'notes', 'ts', 'updatedMs'
+        ]) &&
         hasRequiredFields(data, ['name', 'slot', 'downloadUrl', 'size', 'updatedMs']) &&
         okStr(data.name, 1, 256) &&
         okStr(data.slot, 1, 64) &&
-        isValidUrl(data.downloadUrl) &&
+        isValidStorageUrl(data.downloadUrl) &&
         data.size is int && data.size >= 0 && data.size <= 25 * 1024 * 1024 &&
+        okNum(data.get('sizeBytes', 0), 0, 25 * 1024 * 1024) &&
+        okEpoch(data.get('ts', 0)) &&
         okEpoch(data.updatedMs) &&
         okStrMax(data.get('contentType', ''), 128) &&
         okStrMax(data.get('mimeType', ''), 128) &&
-        okStrMax(data.get('storagePath', ''), 512) &&
+        (!('storagePath' in data) || data.storagePath == '' || isScopedUserPath(data.storagePath)) &&
         okStrMax(data.get('folder', ''), 128) &&
         okStrMax(data.get('notes', ''), 1000);
     }
@@ -491,11 +568,17 @@ service cloud.firestore {
     function isValidCrashLogDoc(data) {
       return data is map &&
         data.keys().size() <= 60 &&
+        data.keys().hasOnly([
+          'ts', 'device', 'message', 'stackTrace', 'buildDate', 'thread',
+          'appVersion', 'osVersion', 'tag', 'level'
+        ]) &&
         hasRequiredFields(data, ['ts', 'device', 'message', 'stackTrace']) &&
         okEpoch(data.ts) &&
         okStrMax(data.device, 200) &&
         okStrMax(data.message, 4000) &&
         okStrMax(data.stackTrace, 65536) &&
+        okStrMax(data.get('buildDate', ''), 64) &&
+        okStrMax(data.get('thread', ''), 128) &&
         okStrMax(data.get('appVersion', ''), 64) &&
         okStrMax(data.get('osVersion', ''), 64) &&
         okStrMax(data.get('tag', ''), 128) &&
@@ -505,6 +588,11 @@ service cloud.firestore {
     function isValidCommandDoc(data) {
       return data is map &&
         data.keys().size() <= 60 &&
+        data.keys().hasOnly([
+          'action', 'status', 'createdMs', 'updatedMs', 'executedMs',
+          'result', 'error', 'source', 'targetDevice', 'lat', 'lon',
+          'label', 'params'
+        ]) &&
         hasRequiredFields(data, ['action', 'status', 'createdMs']) &&
         okStr(data.action, 1, 100) &&
         okStr(data.status, 1, 50) &&
@@ -524,6 +612,13 @@ service cloud.firestore {
     function isValidSettingsDoc(data) {
       return data is map &&
         data.keys().size() <= 40 &&
+        data.keys().hasOnly([
+          'updatedMs', 'createdMs', 'currencyCode', 'currencySymbol', 'fuelPrice',
+          'tankCapacityL', 'tankCalOffsetPct', 'fuelCalFactor', 'galaEnabled',
+          'speedLimitWarnKmh', 'engineDisplacementL', 'isDiesel', 'obdMac',
+          'ttsEnabled', 'hudEnabled', 'runningOdoKm', 'theme', 'units',
+          'language', 'currency', 'device', 'deviceName', 'appVersion'
+        ]) &&
         hasRequiredFields(data, ['updatedMs']) &&
         okEpoch(data.updatedMs) &&
         okStrMax(data.get('currencyCode', ''), 16) &&
@@ -553,6 +648,21 @@ service cloud.firestore {
     function isValidSummaryDoc(data) {
       return data is map &&
         data.keys().size() <= 55 &&
+        data.keys().hasOnly([
+          'updatedMs', 'createdMs', 'trackDistanceKm', 'trackFuelLiters',
+          'trackDriveFuelL', 'trackIdleFuelL', 'trackDriveSec', 'trackIdleSec',
+          'trackTrips', 'trackFirstTs', 'trackAvgL100', 'trackKmPerL',
+          'totalFuelCost', 'totalServiceCost', 'refuelCount', 'expenseCount',
+          'totalLiters', 'latestOdometerKm', 'runningOdoKm', 'avgL100',
+          'fuelCostPer100', 'totalCostPerKm', 'nextServiceTitle', 'nextServiceKmLeft',
+          'dpfRegenCount', 'dpfLastRegenMs', 'dpfLastRegenOdoKm', 'lastCrankMinVolt',
+          'obdMilOn', 'vntStatus', 'bemSohPct', 'bemHistoryJson',
+          'best060', 'best0100', 'best80120', 'bestQtr', 'bestBrakeDistM',
+          'stationStatsJson', 'tagTotalsJson', 'totalDistanceKm', 'totalFuelLiters',
+          'totalTrips', 'totalDriveSec', 'totalIdleSec', 'bestOdoKm', 'avgFuelL100',
+          'avgSpeedKmh', 'totalRefuelCost', 'totalExpenseCost', 'lastTripMs',
+          'device', 'source'
+        ]) &&
         hasRequiredFields(data, ['updatedMs']) &&
         okEpoch(data.updatedMs) &&
         data.get('trackDistanceKm', 0) is number &&
@@ -611,9 +721,13 @@ service cloud.firestore {
     function isValidTripRouteDoc(data) {
       return data is map &&
         data.keys().size() <= 10 &&
+        data.keys().hasOnly([
+          'tripId', 'count', 'pointsJson', 'updatedMs', 'startMs',
+          'endMs', 'distanceKm', 'device', 'source'
+        ]) &&
         hasRequiredFields(data, ['tripId', 'count', 'pointsJson', 'updatedMs']) &&
-        data.tripId is int && data.tripId >= 0 &&
-        data.count is int && data.count >= 0 &&
+        data.tripId is int && data.tripId >= 0 && data.tripId <= 9999999999999 &&
+        data.count is int && data.count >= 0 && data.count <= 100000 &&
         okStrMax(data.pointsJson, 700000) &&
         okEpoch(data.updatedMs) &&
         okEpoch(data.get('startMs', 0)) &&
@@ -625,12 +739,17 @@ service cloud.firestore {
 
     function isValidDtcHistoryDoc(data) {
       return data is map &&
-        data.keys().size() <= 20 &&
+        data.keys().size() <= 22 &&
+        data.keys().hasOnly([
+          'id', 'ts', 'code', 'status', 'coolantC', 'rpm', 'speed', 'speedKmh',
+          'volt', 'odometerKm', 'updatedMs', 'clearedMs', 'description', 'desc',
+          'module', 'system', 'notes', 'note', 'freezeFrame', 'mil', 'milOn', 'active'
+        ]) &&
         hasRequiredFields(data, ['ts', 'code', 'status']) &&
         okEpoch(data.ts) &&
         okStr(data.code, 1, 64) &&
         okStr(data.status, 1, 32) &&
-        data.get('id', 0) is number &&
+        okNum(data.get('id', 0), 0, 9999999999999) &&
         data.get('coolantC', 0) is number &&
         data.get('rpm', 0) is number &&
         data.get('speed', 0) is number &&
@@ -654,11 +773,17 @@ service cloud.firestore {
     function isValidDpfRegenDoc(data) {
       return data is map &&
         data.keys().size() <= 20 &&
+        data.keys().hasOnly([
+          'id', 'startMs', 'endMs', 'status', 'peakTempC', 'sootBefore',
+          'sootAfter', 'sootStart', 'sootEnd', 'startOdoKm', 'endOdoKm',
+          'distanceKm', 'odometerKm', 'durationMs', 'durationSec', 'updatedMs',
+          'trigger', 'reason', 'notes'
+        ]) &&
         hasRequiredFields(data, ['startMs', 'endMs', 'status']) &&
         okEpoch(data.startMs) &&
         okEpoch(data.endMs) &&
         okStr(data.status, 1, 32) &&
-        data.get('id', 0) is number &&
+        okNum(data.get('id', 0), 0, 9999999999999) &&
         okNum(data.get('peakTempC', 0), -1000, 2000) &&
         data.get('sootBefore', 0) is number &&
         data.get('sootAfter', 0) is number &&
@@ -679,11 +804,19 @@ service cloud.firestore {
     function isValidServiceItemDoc(data) {
       return data is map &&
         data.keys().size() <= 15 &&
+        data.keys().hasOnly([
+          'id', 'title', 'intervalKm', 'lastOdoKm', 'nextDueKm', 'kmLeft',
+          'dueDate', 'intervalDays', 'lastTs', 'lastDateMs', 'nextDueMs',
+          'updatedMs', 'category', 'notes', 'enabled'
+        ]) &&
         hasRequiredFields(data, ['title', 'intervalKm', 'lastOdoKm', 'nextDueKm']) &&
         okStr(data.title, 1, 200) &&
         okNum(data.intervalKm, 0, 10000000) &&
         okNum(data.lastOdoKm, 0, 10000000) &&
         okNum(data.nextDueKm, 0, 10000000) &&
+        okNum(data.get('id', 0), 0, 9999999999999) &&
+        okNum(data.get('kmLeft', 0), -10000000, 10000000) &&
+        okStrMax(data.get('dueDate', ''), 64) &&
         okNum(data.get('intervalDays', 0), 0, 100000) &&
         okEpoch(data.get('lastTs', 0)) &&
         okEpoch(data.get('lastDateMs', 0)) &&
@@ -696,7 +829,13 @@ service cloud.firestore {
 
     function isValidPerfRunDoc(data) {
       return data is map &&
-        data.keys().size() <= 18 &&
+        data.keys().size() <= 21 &&
+        data.keys().hasOnly([
+          'id', 'ts', 'type', 'runType', 'timeSec', 'peakSpd', 'peakRpm',
+          'peakBoostBar', 'launchRpm', 'lat', 'lon', 'meta', 'startSpeed',
+          'endSpeed', 'maxSpeed', 'distanceM', 'tempC', 'updatedMs', 'notes',
+          'surface', 'device'
+        ]) &&
         hasRequiredFields(data, ['ts', 'timeSec']) &&
         (('type' in data && okStr(data.type, 1, 32)) ||
           ('runType' in data && okStr(data.runType, 1, 32))) &&
@@ -704,11 +843,11 @@ service cloud.firestore {
         okStr(data.get('runType', 'x'), 1, 32) &&
         okEpoch(data.ts) &&
         okNum(data.timeSec, 0, 1000000) &&
-        okNum(data.get('id', 0), 0, 1000000000000) &&
+        okNum(data.get('id', 0), 0, 9999999999999) &&
         okNum(data.get('peakSpd', 0), 0, 500) &&
-        okNum(data.get('peakRpm', 0), 0, 20000) &&
+        okNum(data.get('peakRpm', 0), -1, 20000) &&
         okNum(data.get('peakBoostBar', 0), -5, 20) &&
-        okNum(data.get('launchRpm', 0), 0, 20000) &&
+        okNum(data.get('launchRpm', 0), -1, 20000) &&
         okNum(data.get('lat', 0), -90, 90) &&
         okNum(data.get('lon', 0), -180, 180) &&
         okStrMax(data.get('meta', ''), 1000) &&
@@ -725,13 +864,18 @@ service cloud.firestore {
 
     function isValidGeofenceDoc(data) {
       return data is map &&
-        data.keys().size() <= 12 &&
+        data.keys().size() <= 16 &&
+        data.keys().hasOnly([
+          'id', 'name', 'lat', 'lon', 'radiusM', 'enabled', 'active',
+          'enterAlert', 'exitAlert', 'notifyEnter', 'notifyExit',
+          'createdTs', 'createdMs', 'updatedMs', 'type', 'notes'
+        ]) &&
         hasRequiredFields(data, ['name', 'lat', 'lon', 'radiusM']) &&
         okStr(data.name, 1, 120) &&
         okNum(data.lat, -90, 90) &&
         okNum(data.lon, -180, 180) &&
         okNum(data.radiusM, 1, 100000) &&
-        okNum(data.get('id', 0), 0, 1000000000000) &&
+        okNum(data.get('id', 0), 0, 9999999999999) &&
         data.get('enabled', false) is bool &&
         data.get('active', false) is bool &&
         data.get('enterAlert', false) is bool &&
@@ -748,6 +892,10 @@ service cloud.firestore {
     function isValidHazardDoc(data) {
       return data is map &&
         data.keys().size() <= 12 &&
+        data.keys().hasOnly([
+          'id', 'name', 'lat', 'lon', 'limitKmh', 'ts', 'createdTs',
+          'createdMs', 'updatedMs'
+        ]) &&
         hasRequiredFields(data, ['name', 'lat', 'lon', 'limitKmh']) &&
         okStr(data.name, 1, 120) &&
         okNum(data.lat, -90, 90) &&
@@ -755,13 +903,18 @@ service cloud.firestore {
         okNum(data.limitKmh, 0, 300) &&
         okEpoch(data.get('ts', 0)) &&
         okEpoch(data.get('createdTs', 0)) &&
+        okEpoch(data.get('createdMs', 0)) &&
         okEpoch(data.get('updatedMs', 0)) &&
-        okNum(data.get('id', 0), 0, 1000000000000);
+        okNum(data.get('id', 0), 0, 9999999999999);
     }
 
     function isValidDriverDoc(data) {
       return data is map &&
         data.keys().size() <= 12 &&
+        data.keys().hasOnly([
+          'id', 'mac', 'name', 'defaultTag', 'speedLimitWarnKmh',
+          'ttsEnabled', 'updatedMs'
+        ]) &&
         hasRequiredFields(data, ['mac', 'name']) &&
         okStr(data.mac, 1, 40) &&
         okStr(data.name, 1, 80) &&
@@ -769,17 +922,22 @@ service cloud.firestore {
         okNum(data.get('speedLimitWarnKmh', 0), 0, 400) &&
         data.get('ttsEnabled', false) is bool &&
         okEpoch(data.get('updatedMs', 0)) &&
-        okNum(data.get('id', 0), 0, 1000000000000);
+        okNum(data.get('id', 0), 0, 9999999999999);
     }
 
     function isValidEventLogDoc(data) {
       return data is map &&
         data.keys().size() <= 10 &&
+        data.keys().hasOnly([
+          'id', 'ts', 'level', 'tag', 'msg', 'device', 'source',
+          'extra', 'details', 'updatedMs'
+        ]) &&
         hasRequiredFields(data, ['ts', 'level', 'tag', 'msg']) &&
         okEpoch(data.ts) &&
         okStr(data.level, 1, 16) &&
         okStr(data.tag, 1, 64) &&
         okStrMax(data.msg, 2000) &&
+        okNum(data.get('id', 0), 0, 9999999999999) &&
         okStrMax(data.get('device', ''), 200) &&
         okStrMax(data.get('source', ''), 128) &&
         okStrMax(data.get('extra', ''), 2000) &&
@@ -790,6 +948,14 @@ service cloud.firestore {
     function isValidShareDoc(data) {
       return data is map &&
         data.keys().size() <= 60 &&
+        data.keys().hasOnly([
+          'ownerUid', 'active', 'expiresMs', 'createdMs', 'updatedMs',
+          'label', 'title', 'name', 'vehicle', 'makeModel', 'lat', 'latitude',
+          'lon', 'lng', 'longitude', 'speed', 'speedKmh', 'rpm', 'coolant',
+          'volt', 'type', 'year', 'plate', 'engineCode', 'latestOdometerKm',
+          'trackDistanceKm', 'avgL100', 'dpfRegenCount', 'expensesCount',
+          'milOn', 'vntStatus', 'glowHealthSummary', 'serviceItemsJson', 'tiresJson'
+        ]) &&
         hasRequiredFields(data, ['ownerUid', 'active', 'expiresMs']) &&
         okStr(data.ownerUid, 1, 128) &&
         data.active is bool &&
@@ -812,9 +978,11 @@ service cloud.firestore {
         data.get('coolant', 0) is number &&
         data.get('volt', 0) is number &&
         okStrMax(data.get('type', ''), 32) &&
-        okNum(data.get('year', 2000), 1900, 2100) &&
+        (!('year' in data) ||
+          (data.year is int && data.year >= 1900 && data.year <= 2100) ||
+          okStrMax(data.year, 16)) &&
         okStrMax(data.get('plate', ''), 32) &&
-        okStrMax(data.get('engineCode', ''), 32) &&
+        okStrMax(data.get('engineCode', ''), 64) &&
         okNum(data.get('latestOdometerKm', 0), 0, 10000000) &&
         okNum(data.get('trackDistanceKm', 0), 0, 10000000) &&
         okNum(data.get('avgL100', 0), 0, 250) &&
@@ -888,12 +1056,18 @@ service cloud.firestore {
 
       match /settings/{docId} {
         allow get, list, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId) && isValidSettingsDoc(request.resource.data);
+        allow create: if isOwner(userId) && isValidSettingsDoc(request.resource.data);
+        allow update: if isOwner(userId) &&
+          isValidSettingsDoc(request.resource.data) &&
+          (!('createdMs' in resource.data) || request.resource.data.createdMs == resource.data.createdMs);
       }
 
       match /summary/{docId} {
         allow get, list, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId) && isValidSummaryDoc(request.resource.data);
+        allow create: if isOwner(userId) && isValidSummaryDoc(request.resource.data);
+        allow update: if isOwner(userId) &&
+          isValidSummaryDoc(request.resource.data) &&
+          (!('createdMs' in resource.data) || request.resource.data.createdMs == resource.data.createdMs);
       }
 
       match /trip_routes/{routeId} {
@@ -923,12 +1097,20 @@ service cloud.firestore {
 
       match /geofences/{zoneId} {
         allow get, list, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId) && isValidGeofenceDoc(request.resource.data);
+        allow create: if isOwner(userId) && isValidGeofenceDoc(request.resource.data);
+        allow update: if isOwner(userId) &&
+          isValidGeofenceDoc(request.resource.data) &&
+          (!('createdTs' in resource.data) || request.resource.data.createdTs == resource.data.createdTs) &&
+          (!('createdMs' in resource.data) || request.resource.data.createdMs == resource.data.createdMs);
       }
 
       match /hazards/{hazardId} {
         allow get, list, delete: if isOwner(userId);
-        allow create, update: if isOwner(userId) && isValidHazardDoc(request.resource.data);
+        allow create: if isOwner(userId) && isValidHazardDoc(request.resource.data);
+        allow update: if isOwner(userId) &&
+          isValidHazardDoc(request.resource.data) &&
+          (!('createdTs' in resource.data) || request.resource.data.createdTs == resource.data.createdTs) &&
+          (!('createdMs' in resource.data) || request.resource.data.createdMs == resource.data.createdMs);
       }
 
       match /drivers/{driverId} {
@@ -957,13 +1139,16 @@ service cloud.firestore {
       allow list: if isAuthenticated() && resource.data.ownerUid == request.auth.uid;
 
       allow create: if isAuthenticated() &&
+        shareId.size() >= 24 &&
         isValidShareDoc(request.resource.data) &&
-        request.resource.data.ownerUid == request.auth.uid;
+        request.resource.data.ownerUid == request.auth.uid &&
+        request.resource.data.expiresMs <= request.time.toMillis() + 31 * 86400000;
 
       allow update: if isAuthenticated() &&
         resource.data.ownerUid == request.auth.uid &&
         request.resource.data.ownerUid == resource.data.ownerUid &&
         (!('createdMs' in resource.data) || request.resource.data.createdMs == resource.data.createdMs) &&
+        request.resource.data.expiresMs <= request.time.toMillis() + 31 * 86400000 &&
         isValidShareDoc(request.resource.data);
 
       allow delete: if isAuthenticated() && resource.data.ownerUid == request.auth.uid;

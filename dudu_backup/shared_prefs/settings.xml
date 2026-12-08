@@ -233,7 +233,6 @@
     <int name="SDATA_QP_AUTO_CLOSE_TIME_OUT" value="0" />
     <int name="SDATA_DUDU_AMAP_SET_AIM_LESS_MODE" value="3" />
     <boolean name="SDATA_LAUNCHER_PROMPT_SHOW_DVR_VIEW" value="true" />
-    <long name="LOGIN_USER_ID" value="539002" />
     <string name="SDATA_PIP_SAME_SCREEN_APP">com.vivi.vivimusic</string>
     <boolean name="SDATA_LAUNCHER_PROMPT_SHOW_OBD_SW_VIEW" value="false" />
     <int name="SDATA_HUD_CLB_BLE2_SPEED3" value="0" />
@@ -379,7 +378,6 @@
     <string name="SDATA_BYD_SEND_SPEAK3"></string>
     <boolean name="SDATA_DUDU_AMAP_CRUISE_MUTE" value="false" />
     <boolean name="SDATA_ITEM_ENERGY_FLOW_ANIM_USE_IMG" value="false" />
-    <string name="LOGIN_USER_INFO">{&quot;canUseNio&quot;:1,&quot;developer&quot;:0,&quot;hasHld&quot;:1,&quot;internalTesters&quot;:0,&quot;isChannelBind&quot;:0,&quot;memberNumber&quot;:8720322,&quot;nickname&quot;:&quot;Silvio Suljic&quot;,&quot;remark&quot;:&quot;Silvio &quot;,&quot;token&quot;:&quot;5f176bd2cec4488091951beca1a011e3ce6c383166b240479d&quot;,&quot;userId&quot;:539002,&quot;userPic&quot;:&quot;https://thirdwx.qlogo.cn/mmopen/vi_32/DYAIOgq83epGicQicRumdT9E5p4k8zA5oz5GdQickEozpuE9jY4vKIMzQW9qzeibFGvg3E9svbzF5zISsCZyF9o3lwpNBdWMdBibUX7M4zY0zCCh75Ff4cMl7VA/132&quot;,&quot;vipExpireTime&quot;:21078,&quot;vipType&quot;:1}</string>
     <boolean name="SDATA_DUDU_AMAP_SET_DBYD" value="true" />
     <string name="SDATA_UN_BYD_CAR_CONTROL"></string>
     <int name="SDATA_BAIDIAN_POPUP_ALPHA" value="6" />

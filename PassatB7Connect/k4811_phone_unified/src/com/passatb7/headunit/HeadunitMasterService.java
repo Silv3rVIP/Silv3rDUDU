@@ -236,9 +236,7 @@ public class HeadunitMasterService extends Service implements LocationListener {
                         if (notifBubbles != null) {
                             notifBubbles.onPhoneNotification(pkg, appName, title, text, timeMs);
                         }
-                        if (tripDb != null) {
-                            tripDb.logEvent("INFO", "NOTIF", "[" + appName + "] " + title);
-                        }
+                        logDbAsync("INFO", "NOTIF", "[" + appName + "] " + title);
                     }
                 });
             }
@@ -340,7 +338,7 @@ public class HeadunitMasterService extends Service implements LocationListener {
     @Override
     public void onTaskRemoved(Intent rootIntent) {
         // Never allow swiping/exiting UI to kill background logging & overlays
-        if (tripDb != null) tripDb.logEvent("INFO", "SYS", "UI task closed - keeping background logger & BT phone alive");
+        logDbAsync("INFO", "SYS", "UI task closed - keeping background logger & BT phone alive");
         scheduleWatchdogRestart();
         super.onTaskRemoved(rootIntent);
     }
@@ -358,7 +356,7 @@ public class HeadunitMasterService extends Service implements LocationListener {
             try { locationManager.removeUpdates(this); } catch (Throwable ignored) {}
         }
         if (httpServer != null) httpServer.stop();
-        if (remoteRelay != null) remoteRelay.stop();
+        if (remoteRelay != null) remoteRelay.shutdown();
         if (hudOverlay != null) hudOverlay.hide();
         if (curbOverlay != null) curbOverlay.hide();
         if (ttsAnnouncer != null) ttsAnnouncer.shutdown();
@@ -407,6 +405,8 @@ public class HeadunitMasterService extends Service implements LocationListener {
             if (pm != null && wakeLock == null) {
                 wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PassatB7::MasterLogger");
                 wakeLock.setReferenceCounted(false);
+            }
+            if (wakeLock != null && !wakeLock.isHeld()) {
                 wakeLock.acquire();
             }
         } catch (Throwable ignored) {}
@@ -488,9 +488,9 @@ public class HeadunitMasterService extends Service implements LocationListener {
                 boolean driving = spdNow >= 15f;
                 sensorGuard.updateState(parked, remoteRelay != null && remoteRelay.isSentryLoopActive(), driving);
             }
-            final boolean gpsFixNow = gpsSeenThisTick;
-            gpsSeenThisTick = false;
             if (telemetryBusy.compareAndSet(false, true)) {
+                final boolean gpsFixNow = gpsSeenThisTick;
+                gpsSeenThisTick = false;
                 telemetryExec.execute(new Runnable() {
                     @Override public void run() {
                         try {
@@ -728,8 +728,12 @@ public class HeadunitMasterService extends Service implements LocationListener {
         StringBuilder sb = new StringBuilder();
         double fuelLeft = t.calibratedTankLiters();
         if (fuelLeft > 0) sb.append(String.format(java.util.Locale.US, "Fuel %.0f liters. ", fuelLeft));
-        if (t.canRangeKm > 0) sb.append(String.format(java.util.Locale.US, "Range %d kilometers. ", t.canRangeKm));
-        else if (t.canFuelRemaining > 0) sb.append(String.format(java.util.Locale.US, "Range %.0f kilometers. ", t.canFuelRemaining));
+        if (t.canRangeKm > 0) {
+            sb.append(String.format(java.util.Locale.US, "Range %d kilometers. ", t.canRangeKm));
+        } else if (fuelLeft > 0) {
+            double avgL = (s != null && s.avgFuelL100 > 2.5f && s.avgFuelL100 < 20.0f) ? s.avgFuelL100 : 6.2;
+            sb.append(String.format(java.util.Locale.US, "Estimated range %.0f kilometers. ", (fuelLeft / avgL) * 100.0));
+        }
         float volt = t.effectiveVoltage();
         if (volt > 1f) sb.append(String.format(java.util.Locale.US, "Battery %.1f volts. ", volt));
         if (t.obdOilTempC > -40f) sb.append(String.format(java.util.Locale.US, "Oil %.0f degrees. ", t.obdOilTempC));
@@ -851,12 +855,12 @@ public class HeadunitMasterService extends Service implements LocationListener {
         if ("com.bt.ACTION_BT_HFP_ESTABLISHED".equals(orig)) {
             hfpConnected = true;
             refreshDeviceInfo();
-            if (tripDb != null) tripDb.logEvent("INFO", "BT", "Phone HFP connected: " + deviceName);
+            logDbAsync("INFO", "BT", "Phone HFP connected: " + deviceName);
             if (store.getContacts().isEmpty()) syncContacts();
         } else if ("com.bt.ACTION_BT_HFP_RELEASE".equals(orig)) {
             hfpConnected = false;
             deviceName = "";
-            if (tripDb != null) tripDb.logEvent("INFO", "BT", "Phone HFP disconnected");
+            logDbAsync("INFO", "BT", "Phone HFP disconnected");
             clearCallState();
         } else if ("com.bt.ACTION_BT_CONNECTION_CHANGE".equals(orig)) {
             int ev = intent.getIntExtra("extra_bt_connection_event", -1);
@@ -928,7 +932,7 @@ public class HeadunitMasterService extends Service implements LocationListener {
         long now = System.currentTimeMillis();
         if ("END".equalsIgnoreCase(state)) {
             if (callState == STATE_IDLE || !"Bluetooth Call".equalsIgnoreCase(callAppSource)) {
-                overlay.hide();
+                clearCallState();
             }
             voipTs = 0L;
             lastVoipDebug = "VoIP call ended (" + appName + ")";
@@ -940,10 +944,10 @@ public class HeadunitMasterService extends Service implements LocationListener {
         voipNumber = number == null ? "" : number.trim();
         voipTs = now;
         lastVoipDebug = "Received " + voipApp + ": " + (TextUtils.isEmpty(voipCaller) ? voipNumber : voipCaller);
-        if (tripDb != null && (!lastVoipDebug.equals(lastVoipLogMsg) || (now - lastVoipLogMs) > 20_000L)) {
+        if (!lastVoipDebug.equals(lastVoipLogMsg) || (now - lastVoipLogMs) > 20_000L) {
             lastVoipLogMsg = lastVoipDebug;
             lastVoipLogMs = now;
-            tripDb.logEvent("INFO", "CALL", lastVoipDebug);
+            logDbAsync("INFO", "CALL", lastVoipDebug);
         }
 
         if (!TextUtils.isEmpty(voipCaller)) callName = voipCaller;
@@ -1117,7 +1121,7 @@ public class HeadunitMasterService extends Service implements LocationListener {
         handler.post(new Runnable() {
             @Override public void run() {
                 if (notifBubbles != null) notifBubbles.onPhoneNotification(pkg, appName, title, text, timeMs);
-                if (tripDb != null) tripDb.logEvent("INFO", "NOTIF", "[" + appName + "] " + title);
+                logDbAsync("INFO", "NOTIF", "[" + appName + "] " + title);
             }
         });
     }
@@ -1145,6 +1149,17 @@ public class HeadunitMasterService extends Service implements LocationListener {
     public String getLastVoipDebug() { return lastVoipDebug; }
     public List<PhoneStore.ContactItem> getContacts() { return store.getContacts(); }
 
+    private void logDbAsync(final String level, final String cat, final String msg) {
+        final TripDatabase db = tripDb;
+        if (db == null) return;
+        try {
+            if (!telemetryExec.isShutdown()) {
+                telemetryExec.execute(new Runnable() {
+                    @Override public void run() { db.logEvent(level, cat, msg); }
+                });
+            }
+        } catch (Throwable ignored) {}
+    }
     private void notifyUiChanged() {
         sendBroadcast(new Intent(ACTION_UI_STATE_CHANGED).setPackage(getPackageName()));
     }

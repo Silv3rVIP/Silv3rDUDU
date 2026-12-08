@@ -19,18 +19,16 @@ description: >-
 ## Steps
 
 1. **Compile & Sign APKs**
-   - Build both APKs with `build_tools.py` (`aapt2.exe` + `javac` + `d8` + `zipalign` + `apksigner`).
-   - Verify signatures on both outputs:
-     `apksigner verify --verbose <apk_path>` (confirm v2/v3 signature verification passes).
-   - Copy verified APKs to `K4811_APKs_Mod\phone-release.apk` and `K4811_APKs_Mod\PassatB7_Phone_Assistant.apk`.
+   - Build both APKs with `build_tools.py --all` (`aapt2.exe` + `javac` + `d8` + `zipalign` + `apksigner`), which writes verified outputs directly to `K4811_APKs_Mod\phone-release.apk` and `K4811_APKs_Mod\PassatB7_Phone_Assistant.apk`.
+   - Confirm `apksigner verify --verbose <apk_path>` passes (v1/v2/v3 signatures).
 
 2. **Package & Verify Split Magisk ZIPs**
    - Run `build_split_zips.py` to generate `PassatB7_1_Fresh_Install.zip` and `PassatB7_2_Mod_Update.zip`.
    - Validate both ZIPs with `VerifyMagiskZip` (ensure exit code `0` and expected Magisk `update-binary`, `post-fs-data.sh`, and APK entries).
 
 3. **Deploy Firebase Rules & Web Dashboard**
-   - From `PassatB7Connect/firebase_cloud/`, deploy updated rules and hosting:
-     `firebase deploy --only "firestore:rules,storage,hosting" --project passatb7-car-cloud`
+   - From `PassatB7Connect/firebase_cloud/`, deploy updated rules, Remote Config, and hosting:
+     `firebase deploy --only "firestore:rules,storage,hosting,remoteconfig" --project passatb7-car-cloud`
    - Live hosting URL: `https://passatb7-car-cloud.web.app`.
 
 4. **Upload GitHub Release Assets**

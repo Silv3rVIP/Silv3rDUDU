@@ -256,29 +256,7 @@ public class PhoneStore {
                 }
             }
         }
-        // Fallback direct query to BTService provider if memory cache wasn't populated yet
-        try {
-            Cursor c = ctx.getContentResolver().query(
-                    NWD_PB_URI,
-                    new String[]{"phonebook_name", "phonebook_number"},
-                    null, null, null);
-            if (c != null) {
-                try {
-                    List<String> targetKeys = normalizeKeys(clean);
-                    while (c.moveToNext()) {
-                        String n = c.getString(0);
-                        String num = c.getString(1);
-                        if (!TextUtils.isEmpty(n) && !TextUtils.isEmpty(num)) {
-                            for (String ck : normalizeKeys(num)) {
-                                if (targetKeys.contains(ck)) return n.trim();
-                            }
-                        }
-                    }
-                } finally {
-                    c.close();
-                }
-            }
-        } catch (Throwable ignored) {}
+        // Avoid synchronous ContentResolver IPC on the main Looper; rely on async contact reload.
         return null;
     }
 

@@ -58,6 +58,7 @@ public class CallerSyncNotifService extends NotificationListenerService {
         // 2) Forward regular notifications as floating Car Bubbles over Bluetooth/UDP
         if (!CarDispatcher.isNotifForwardEnabled(this)) return;
         if (IGNORED_PKGS.contains(pkg)) return;
+        if (n.visibility == Notification.VISIBILITY_PRIVATE || n.visibility == Notification.VISIBILITY_SECRET) return;
         if ((n.flags & Notification.FLAG_ONGOING_EVENT) != 0) return;
         if ((n.flags & Notification.FLAG_FOREGROUND_SERVICE) != 0) return;
         if (Notification.CATEGORY_TRANSPORT.equals(n.category)

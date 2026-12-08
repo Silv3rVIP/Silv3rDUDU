@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.nwd.android.phone"
-    android:versionCode="30602"
-    android:versionName="3.6.2">
+    android:versionCode="30603"
+    android:versionName="3.6.3">
 
     <uses-sdk
         android:minSdkVersion="28"
@@ -30,7 +30,7 @@
     <uses-permission android:name="com.nwd.bt.PHONEBOOK_WRITE" />
 
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@drawable/ic_vw_logo"
         android:label="Passat B7"
         android:persistent="true"
@@ -71,7 +71,7 @@
         <service
             android:name="com.passatb7.headunit.HeadunitMasterService"
             android:enabled="true"
-            android:exported="true"
+            android:exported="false"
             android:stopWithTask="false" />
 
         <!-- Combined MFA+ Media + VoIP Caller NotificationListener -->
@@ -122,6 +122,8 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.ACTION_SHUTDOWN" />
+                <action android:name="android.intent.action.QUICKBOOT_POWEROFF" />
                 <action android:name="com.nwd.action.ACTION_MCU_STATE_CHANGE" />
                 <action android:name="com.bt.ACTION_BT_INCOMING_CALL" />
                 <action android:name="com.bt.ACTION_BT_INCOMING_NUMBER" />

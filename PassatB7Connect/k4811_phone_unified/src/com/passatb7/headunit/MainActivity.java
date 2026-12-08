@@ -150,6 +150,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         bgExec.shutdownNow();
+        if (garageView != null) garageView.shutdown();
+        if (healthView != null) healthView.shutdown();
+        if (settingsView != null) settingsView.shutdown();
         super.onDestroy();
     }
 

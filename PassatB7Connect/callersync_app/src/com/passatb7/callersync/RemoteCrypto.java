@@ -1,63 +1,17 @@
 package com.passatb7.callersync;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.SecureRandom;
-import javax.crypto.Cipher;
-import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
+import com.passatb7.shared.SharedCrypto;
 
-/**
- * Matching E2E AES-256-GCM encryption + SHA-256 anonymous topic derivation
- * for Phone Companion remote Mobile 4G/5G Cloud Relay.
- */
 public final class RemoteCrypto {
-    private static final SecureRandom RNG = new SecureRandom();
-
     private RemoteCrypto() {}
 
-    public static String topicPrefix(String secret) {
-        String s = secret == null ? "" : secret.trim();
-        byte[] hash = sha256(("pb7_topic_v1:" + s).getBytes(StandardCharsets.UTF_8));
-        StringBuilder hex = new StringBuilder("pb7/v1/");
-        for (int i = 0; i < 12; i++) {
-            hex.append(String.format("%02x", hash[i] & 0xFF));
-        }
-        return hex.toString();
-    }
-
-    private static SecretKeySpec deriveKey(String secret) {
-        String s = secret == null ? "" : secret.trim();
-        byte[] keyBytes = sha256(("pb7_aes_v1:" + s).getBytes(StandardCharsets.UTF_8));
-        return new SecretKeySpec(keyBytes, "AES");
-    }
-
-    public static byte[] encrypt(String secret, byte[] plain) throws Exception {
-        byte[] iv = new byte[12];
-        RNG.nextBytes(iv);
-        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-        c.init(Cipher.ENCRYPT_MODE, deriveKey(secret), new GCMParameterSpec(128, iv));
-        byte[] enc = c.doFinal(plain);
-        byte[] out = new byte[12 + enc.length];
-        System.arraycopy(iv, 0, out, 0, 12);
-        System.arraycopy(enc, 0, out, 12, enc.length);
-        return out;
-    }
-
-    public static byte[] decrypt(String secret, byte[] blob) throws Exception {
-        if (blob == null || blob.length < 28) return null;
-        byte[] iv = new byte[12];
-        System.arraycopy(blob, 0, iv, 0, 12);
-        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-        c.init(Cipher.DECRYPT_MODE, deriveKey(secret), new GCMParameterSpec(128, iv));
-        return c.doFinal(blob, 12, blob.length - 12);
-    }
-
-    private static byte[] sha256(byte[] in) {
-        try {
-            return MessageDigest.getInstance("SHA-256").digest(in);
-        } catch (Throwable t) {
-            throw new RuntimeException(t);
-        }
-    }
+    public static String generatePairingKey() { return SharedCrypto.generatePairingKey(); }
+    public static String randomHex(int byteLen) { return SharedCrypto.randomHex(byteLen); }
+    public static String topicPrefix(String secret) { return SharedCrypto.topicPrefix(secret); }
+    public static String httpAuthToken(String secret) { return SharedCrypto.httpAuthToken(secret); }
+    public static boolean constantTimeEquals(String a, String b) { return SharedCrypto.constantTimeEquals(a, b); }
+    public static byte[] encrypt(String secret, byte[] plain) throws Exception { return SharedCrypto.encrypt(secret, plain); }
+    public static byte[] encrypt(String secret, String aad, byte[] plain) throws Exception { return SharedCrypto.encrypt(secret, aad, plain); }
+    public static byte[] decrypt(String secret, byte[] blob) throws Exception { return SharedCrypto.decrypt(secret, blob); }
+    public static byte[] decrypt(String secret, String aad, byte[] blob) throws Exception { return SharedCrypto.decrypt(secret, aad, blob); }
 }

@@ -563,7 +563,6 @@ public final class CarTelemetry {
             o.put("mediaTrack", mediaTrack);
             o.put("networkType", networkType);
             o.put("simDbm", simSignalDbm);
-            o.put("remoteKey", remoteKey);
             o.put("remoteEnabled", remoteEnabled);
             o.put("remoteRelayStatus", remoteRelayStatus);
             o.put("perfArmed", perfArmed);

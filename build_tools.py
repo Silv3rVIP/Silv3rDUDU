@@ -211,7 +211,11 @@ def build_apk(proj_dir, out_apk, has_code=True):
         os.makedirs(classes_dir)
         os.makedirs(dex_dir)
         javas = []
-        for root in (os.path.join(proj_dir, "src"), os.path.join(build, "gen")):
+        shared_src = os.path.join(BASE_DIR, "PassatB7Connect", "shared", "src")
+        src_roots = [os.path.join(proj_dir, "src"), os.path.join(build, "gen")]
+        if os.path.isdir(shared_src):
+            src_roots.append(shared_src)
+        for root in src_roots:
             for r, _, fs in os.walk(root):
                 for f in fs:
                     if f.endswith(".java"):
@@ -242,6 +246,8 @@ def build_apk(proj_dir, out_apk, has_code=True):
     aligned = os.path.join(build, "aligned.apk")
     run([sdk_tool(BT, "zipalign"), "-f", "-p", "4", base_apk, aligned])
     os.makedirs(os.path.dirname(os.path.abspath(out_apk)), exist_ok=True)
+    sign_key = os.environ.get("PB7_SIGN_KEY") or os.path.join(KEYS, "testkey.pk8")
+    sign_cert = os.environ.get("PB7_SIGN_CERT") or os.path.join(KEYS, "testkey.x509.pem")
     run(
         [
             sdk_tool(BT, "apksigner", ".bat"),
@@ -253,9 +259,9 @@ def build_apk(proj_dir, out_apk, has_code=True):
             "--v3-signing-enabled",
             "true",
             "--key",
-            os.path.join(KEYS, "testkey.pk8"),
+            sign_key,
             "--cert",
-            os.path.join(KEYS, "testkey.x509.pem"),
+            sign_cert,
             "--out",
             out_apk,
             aligned,

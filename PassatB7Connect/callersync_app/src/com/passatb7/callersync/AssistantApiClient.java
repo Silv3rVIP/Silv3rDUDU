@@ -88,10 +88,21 @@ public final class AssistantApiClient {
         try {
             ConnectivityManager cm = (ConnectivityManager) ctx.getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm == null) return null;
-            for (Network n : cm.getAllNetworks()) {
-                NetworkCapabilities nc = cm.getNetworkCapabilities(n);
-                if (nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                    return n;
+            Network active = cm.getActiveNetwork();
+            if (active != null) {
+                NetworkCapabilities anc = cm.getNetworkCapabilities(active);
+                if (anc != null && anc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                    return active;
+                }
+            }
+            if (Build.VERSION.SDK_INT < 31) {
+                @SuppressWarnings("deprecation")
+                Network[] all = cm.getAllNetworks();
+                for (Network n : all) {
+                    NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+                    if (nc != null && nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                        return n;
+                    }
                 }
             }
         } catch (Throwable ignored) {}
@@ -176,7 +187,11 @@ public final class AssistantApiClient {
             if (wifiNet != null) {
                 try { wifiNet.bindSocket(sock); } catch (Throwable ignored) {}
             }
-            byte[] req = "{\"type\":\"discover\"}\n".getBytes(StandardCharsets.UTF_8);
+            String tok = RemoteCrypto.httpAuthToken(RemoteRelayClient.getPairingKey(ctx));
+            JSONObject disc = new JSONObject();
+            disc.put("type", "discover");
+            if (!TextUtils.isEmpty(tok)) disc.put("token", tok);
+            byte[] req = (disc.toString() + "\n").getBytes(StandardCharsets.UTF_8);
             Set<String> targets = new LinkedHashSet<>();
             targets.add("255.255.255.255");
             targets.add("192.168.43.255");
@@ -224,6 +239,7 @@ public final class AssistantApiClient {
 
     private static List<String> readArpIps() {
         List<String> out = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 29) return out; // Blocked by SELinux on Android 10+
         try (BufferedReader br = new BufferedReader(new InputStreamReader(
                 new java.io.FileInputStream("/proc/net/arp"), StandardCharsets.UTF_8))) {
             String line = br.readLine();
@@ -329,7 +345,7 @@ public final class AssistantApiClient {
     }
 
     public static JSONObject applyCarUpdate(Context ctx, String host) {
-        return exchangeJsonObj(ctx, host, "GET", "/api/update/apply", null, 35000);
+        return exchangeJsonObj(ctx, host, "POST", "/api/update/apply", "{}", 35000);
     }
 
     public static JSONObject fetchServiceChecklist(Context ctx, String host) {
@@ -523,8 +539,22 @@ public final class AssistantApiClient {
         return exchangeJsonObj(ctx, host, "POST", path, payload == null ? null : payload.toString(), 2500);
     }
 
+    private static boolean requiresPost(String path) {
+        if (path == null) return false;
+        int q = path.indexOf('?');
+        String base = q >= 0 ? path.substring(0, q) : path;
+        return "/api/system/adb".equals(base)
+                || "/api/system/reboot".equals(base)
+                || "/api/update/apply".equals(base)
+                || "/api/dtc/clear".equals(base)
+                || "/api/trips/clear".equals(base)
+                || "/api/logs/clear".equals(base)
+                || "/api/backup/restore".equals(base);
+    }
+
     public static JSONObject triggerCommand(Context ctx, String host, String path) {
-        return exchangeJsonObj(ctx, host, "GET", path, null, 2500);
+        String method = requiresPost(path) ? "POST" : "GET";
+        return exchangeJsonObj(ctx, host, method, path, "POST".equals(method) ? "{}" : null, 2500);
     }
 
     /** Fetches raw JPEG snapshot over HTTP (:8555), Bluetooth SPP, or Mobile 4G Cloud Relay (E2E). */
@@ -685,6 +715,8 @@ public final class AssistantApiClient {
             conn.setRequestMethod(method);
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
+            String tok = ctx != null ? RemoteCrypto.httpAuthToken(RemoteRelayClient.getPairingKey(ctx)) : "";
+            if (!TextUtils.isEmpty(tok)) conn.setRequestProperty("X-PB7-Token", tok);
             if ("POST".equals(method) && !TextUtils.isEmpty(body)) {
                 conn.setDoOutput(true);
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
@@ -712,6 +744,8 @@ public final class AssistantApiClient {
             conn = openConnectionForUrl(ctx, urlStr, host);
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
+            String tok = ctx != null ? RemoteCrypto.httpAuthToken(RemoteRelayClient.getPairingKey(ctx)) : "";
+            if (!TextUtils.isEmpty(tok)) conn.setRequestProperty("X-PB7-Token", tok);
             if (conn.getResponseCode() != 200) return null;
             byte[] tmp = new byte[8192];
             java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();

@@ -140,19 +140,40 @@ public final class MjpegStreamView extends ImageView {
         thread.start();
     }
 
+    private static final int MAX_JPEG_BYTES = 2 * 1024 * 1024;
     private volatile HttpURLConnection activeConn;
+    private final java.util.concurrent.atomic.AtomicReference<Bitmap> pendingFrame = new java.util.concurrent.atomic.AtomicReference<>();
+    private final Runnable applyFrameRunnable = new Runnable() {
+        @Override public void run() {
+            Bitmap bmp = pendingFrame.getAndSet(null);
+            if (bmp != null && running) setImageBitmap(bmp);
+        }
+    };
+
+    @Override
+    protected void onDetachedFromWindow() {
+        stopStream();
+        main.removeCallbacksAndMessages(null);
+        pendingFrame.set(null);
+        super.onDetachedFromWindow();
+    }
 
     public synchronized void stopStream() {
         running = false;
-        HttpURLConnection c = activeConn;
+        final HttpURLConnection c = activeConn;
         activeConn = null;
         if (c != null) {
-            try { c.disconnect(); } catch (Throwable ignored) {}
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try { c.disconnect(); } catch (Throwable ignored) {}
+                }
+            }, "Pb7CamClose").start();
         }
         if (thread != null) {
             thread.interrupt();
             thread = null;
         }
+        pendingFrame.set(null);
     }
 
     private void postStatus(final String s) {
@@ -191,17 +212,21 @@ public final class MjpegStreamView extends ImageView {
                                 jpegBuf.write(0xD8);
                             }
                         } else {
-                            jpegBuf.write(b);
-                            if (prev == 0xFF && b == 0xD9) {
+                            if (jpegBuf.size() >= MAX_JPEG_BYTES) {
                                 inJpeg = false;
-                                byte[] frameBytes = jpegBuf.toByteArray();
-                                Bitmap bmpTmp = null;
-                                try { bmpTmp = BitmapFactory.decodeByteArray(frameBytes, 0, frameBytes.length); } catch (OutOfMemoryError ignored) {}
-                                final Bitmap bmp = bmpTmp;
-                                if (bmp != null && running) {
-                                    main.post(new Runnable() {
-                                        @Override public void run() { if (running) setImageBitmap(bmp); }
-                                    });
+                                jpegBuf.reset();
+                            } else {
+                                jpegBuf.write(b);
+                                if (prev == 0xFF && b == 0xD9) {
+                                    inJpeg = false;
+                                    byte[] frameBytes = jpegBuf.toByteArray();
+                                    Bitmap bmpTmp = null;
+                                    try { bmpTmp = BitmapFactory.decodeByteArray(frameBytes, 0, frameBytes.length); } catch (OutOfMemoryError ignored) {}
+                                    if (bmpTmp != null && running) {
+                                        if (pendingFrame.getAndSet(bmpTmp) == null) {
+                                            main.post(applyFrameRunnable);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -213,7 +238,7 @@ public final class MjpegStreamView extends ImageView {
         } catch (Throwable ignored) {
             return false;
         } finally {
-            activeConn = null;
+            if (activeConn == conn) activeConn = null;
             if (conn != null) conn.disconnect();
         }
     }

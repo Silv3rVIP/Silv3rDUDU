@@ -187,6 +187,16 @@ public class MainActivity extends Activity {
     private volatile long lastCloudLiveFetchMs = 0L;
     private volatile long lastTripsPullMs = 0L;
     private volatile long lastGaragePullMs = 0L;
+    private volatile long lastWidgetRefreshMs = 0L;
+    private final java.util.concurrent.atomic.AtomicBoolean liveFetchInFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final java.util.concurrent.ExecutorService ioPool = java.util.concurrent.Executors.newFixedThreadPool(4, new java.util.concurrent.ThreadFactory() {
+        @Override public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "Pb7PhoneIo");
+            t.setDaemon(true);
+            return t;
+        }
+    });
+    private WebView activePrintWeb;
 
     private final SimpleDateFormat dfShort = new SimpleDateFormat("dd MMM HH:mm", Locale.getDefault());
     private final SimpleDateFormat dfDate = new SimpleDateFormat("dd MMM yyyy", Locale.getDefault());
@@ -331,28 +341,47 @@ public class MainActivity extends Activity {
 
     private void fireSentryNotification(String kind, String msg) {
         try {
+            if (Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                return;
+            }
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) return;
+            if (nm == null || !nm.areNotificationsEnabled()) return;
             String ch = "passatb7_sentry";
             if (Build.VERSION.SDK_INT >= 26) {
                 NotificationChannel nc = new NotificationChannel(ch, "Passat B7 Park Guard Alerts", NotificationManager.IMPORTANCE_HIGH);
                 nm.createNotificationChannel(nc);
             }
+            android.app.PendingIntent pi = android.app.PendingIntent.getActivity(
+                    this, 48121, new Intent(this, MainActivity.class),
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
             Notification.Builder b = Build.VERSION.SDK_INT >= 26
                     ? new Notification.Builder(this, ch)
                     : new Notification.Builder(this);
             b.setSmallIcon(android.R.drawable.ic_dialog_alert)
                     .setContentTitle("Passat B7 Park Guard (" + kind + ")")
                     .setContentText(msg)
+                    .setContentIntent(pi)
                     .setAutoCancel(true);
             nm.notify((int) (System.currentTimeMillis() & 0x7FFF), b.build());
         } catch (Throwable ignored) {}
     }
 
     @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 101 && grantResults != null && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            pickHeadunitBtDevice();
+        }
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         polling = true;
+        if (mapWeb != null) { try { mapWeb.onResume(); } catch (Throwable ignored) {} }
+        if (car3dWeb != null) { try { car3dWeb.onResume(); } catch (Throwable ignored) {} }
         RemoteRelayClient.getInstance().ensureStarted(this);
         refreshSyncStatus();
         handler.removeCallbacks(pollTask);
@@ -366,15 +395,35 @@ public class MainActivity extends Activity {
         polling = false;
         handler.removeCallbacks(pollTask);
         if (mjpegView != null) mjpegView.stopStream();
+        if (mapWeb != null) { try { mapWeb.onPause(); } catch (Throwable ignored) {} }
+        if (car3dWeb != null) { try { car3dWeb.onPause(); } catch (Throwable ignored) {} }
         super.onPause();
+    }
+
+    private static void destroyWebViewSafe(WebView wv, String jsInterfaceName) {
+        if (wv == null) return;
+        try {
+            if (jsInterfaceName != null) wv.removeJavascriptInterface(jsInterfaceName);
+            android.view.ViewParent vp = wv.getParent();
+            if (vp instanceof android.view.ViewGroup) ((android.view.ViewGroup) vp).removeView(wv);
+            wv.stopLoading();
+            wv.onPause();
+            wv.destroy();
+        } catch (Throwable ignored) {}
     }
 
     @Override
     protected void onDestroy() {
         polling = false;
+        RemoteRelayClient.getInstance().setEventListener(null);
         handler.removeCallbacksAndMessages(null);
-        if (mapWeb != null) { try { mapWeb.destroy(); } catch (Throwable ignored) {} mapWeb = null; }
-        if (car3dWeb != null) { try { car3dWeb.destroy(); } catch (Throwable ignored) {} car3dWeb = null; }
+        ioPool.shutdownNow();
+        destroyWebViewSafe(mapWeb, "AndroidReplay");
+        mapWeb = null;
+        destroyWebViewSafe(car3dWeb, null);
+        car3dWeb = null;
+        destroyWebViewSafe(activePrintWeb, null);
+        activePrintWeb = null;
         super.onDestroy();
     }
 
@@ -1912,44 +1961,54 @@ public class MainActivity extends Activity {
     }
 
     private void fetchLiveAsync() {
+        if (!liveFetchInFlight.compareAndSet(false, true)) return;
         final String host = AssistantApiClient.getEffectiveHost(this);
-        new Thread(new Runnable() {
+        if (ioPool.isShutdown()) {
+            liveFetchInFlight.set(false);
+            return;
+        }
+        ioPool.execute(new Runnable() {
             @Override
             public void run() {
-                String activeHost = host;
-                JSONObject d = AssistantApiClient.fetchLive(MainActivity.this, activeHost);
-                if (d == null && AssistantApiClient.getTransportMode(MainActivity.this) != AssistantApiClient.MODE_BT_ONLY) {
-                    long now = System.currentTimeMillis();
-                    if (now - lastAutoDiscoverMs >= 15000L) {
-                        lastAutoDiscoverMs = now;
-                        String found = AssistantApiClient.autoDiscoverHost(MainActivity.this);
-                        if (!TextUtils.isEmpty(found) && !found.equals(activeHost)) {
-                            activeHost = found;
-                            d = AssistantApiClient.fetchLive(MainActivity.this, activeHost);
+                try {
+                    String activeHost = host;
+                    JSONObject d = AssistantApiClient.fetchLive(MainActivity.this, activeHost);
+                    if (d == null && AssistantApiClient.getTransportMode(MainActivity.this) != AssistantApiClient.MODE_BT_ONLY) {
+                        long now = System.currentTimeMillis();
+                        if (now - lastAutoDiscoverMs >= 15000L) {
+                            lastAutoDiscoverMs = now;
+                            String found = AssistantApiClient.autoDiscoverHost(MainActivity.this);
+                            if (!TextUtils.isEmpty(found) && !found.equals(activeHost)) {
+                                activeHost = found;
+                                d = AssistantApiClient.fetchLive(MainActivity.this, activeHost);
+                            }
+                        }
+                        if (d == null && FirebaseCloudClient.isSignedIn(MainActivity.this)
+                                && (now - lastCloudLiveFetchMs) >= 15000L) {
+                            lastCloudLiveFetchMs = now;
+                            JSONObject fbLive = FirebaseCloudClient.getUserDoc(MainActivity.this, "telemetry/live");
+                            if (fbLive != null && fbLive.length() > 0) {
+                                try { fbLive.put("_fromCloudLive", true); } catch (Throwable ignored) {}
+                                d = fbLive;
+                            }
                         }
                     }
-                    if (d == null && FirebaseCloudClient.isSignedIn(MainActivity.this)
-                            && (now - lastCloudLiveFetchMs) >= 15000L) {
-                        lastCloudLiveFetchMs = now;
-                        JSONObject fbLive = FirebaseCloudClient.getUserDoc(MainActivity.this, "telemetry/live");
-                        if (fbLive != null && fbLive.length() > 0) {
-                            try { fbLive.put("_fromCloudLive", true); } catch (Throwable ignored) {}
-                            d = fbLive;
+                    final String finalHost = activeHost;
+                    final JSONObject finalData = d;
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            if (isFinishing() || isDestroyed()) return;
+                            if (finalData != null && etHostIp != null && !finalHost.equals(etHostIp.getText().toString().trim())) {
+                                etHostIp.setText(finalHost);
+                            }
+                            applyLiveData(finalHost, finalData);
                         }
-                    }
+                    });
+                } finally {
+                    liveFetchInFlight.set(false);
                 }
-                final String finalHost = activeHost;
-                final JSONObject finalData = d;
-                handler.post(new Runnable() {
-                    @Override public void run() {
-                        if (finalData != null && etHostIp != null && !finalHost.equals(etHostIp.getText().toString().trim())) {
-                            etHostIp.setText(finalHost);
-                        }
-                        applyLiveData(finalHost, finalData);
-                    }
-                });
             }
-        }).start();
+        });
     }
 
     private void restoreCachedOfflineState() {
@@ -1979,10 +2038,25 @@ public class MainActivity extends Activity {
                         boolean ok = false;
                         boolean permanentErr = false;
                         try {
-                            if (op.path != null && op.path.startsWith("fb_patch:")) {
+                            if (op.path != null && op.path.startsWith("fb_patch_mask:")) {
+                                if (fbOn) {
+                                    String rest = op.path.substring(14);
+                                    int sep = rest.indexOf(':');
+                                    if (sep > 0) {
+                                        String[] masks = rest.substring(0, sep).split(",");
+                                        String rel = rest.substring(sep + 1);
+                                        ok = FirebaseCloudClient.patchUserDoc(MainActivity.this, rel, new JSONObject(op.payload), masks);
+                                        int code = FirebaseCloudClient.getLastHttpCode();
+                                        if (!ok && (code == 400 || code == 403)) permanentErr = true;
+                                    } else {
+                                        permanentErr = true;
+                                    }
+                                }
+                            } else if (op.path != null && op.path.startsWith("fb_patch:")) {
                                 if (fbOn) {
                                     ok = FirebaseCloudClient.patchUserDoc(MainActivity.this, op.path.substring(9), new JSONObject(op.payload));
-                                    if (!ok && (FirebaseCloudClient.sLastHttpCode == 400 || FirebaseCloudClient.sLastHttpCode == 403)) permanentErr = true;
+                                    int code = FirebaseCloudClient.getLastHttpCode();
+                                    if (!ok && (code == 400 || code == 403)) permanentErr = true;
                                 }
                             } else if (op.path != null && op.path.startsWith("fb_delete:")) {
                                 if (fbOn) {
@@ -1999,7 +2073,7 @@ public class MainActivity extends Activity {
                         if (ok || permanentErr || op.attempts >= 20) {
                             cacheDb.deletePendingOp(op.id);
                         } else {
-                            cacheDb.bumpPendingAttempt(op.id, "http:" + FirebaseCloudClient.sLastHttpCode);
+                            cacheDb.bumpPendingAttempt(op.id, "http:" + FirebaseCloudClient.getLastHttpCode());
                         }
                     }
 
@@ -2141,7 +2215,12 @@ public class MainActivity extends Activity {
             return;
         }
         if (!fromCache && !d.optBoolean("_fromCloudLive", false)) {
-            cacheDb.putMeta("last_live_json", d.toString());
+            final String liveSnapStr = d.toString();
+            if (!ioPool.isShutdown()) {
+                ioPool.execute(new Runnable() {
+                    @Override public void run() { if (cacheDb != null) cacheDb.putMeta("last_live_json", liveSnapStr); }
+                });
+            }
             if (!wasConnected || (System.currentTimeMillis() - lastSyncTryMs) >= 180_000L) {
                 wasConnected = true;
                 triggerAutoSync(host, false);
@@ -2153,7 +2232,12 @@ public class MainActivity extends Activity {
                     : (AssistantApiClient.sUsingBluetooth ? 0xFF93C5FD : 0xFF6EE7B7);
             setPill(tvHeaderConn, tr, pillBg, pillFg);
         } else if (d.optBoolean("_fromCloudLive", false)) {
-            cacheDb.putMeta("last_live_json", d.toString());
+            final String liveSnapStr = d.toString();
+            if (!ioPool.isShutdown()) {
+                ioPool.execute(new Runnable() {
+                    @Override public void run() { if (cacheDb != null) cacheDb.putMeta("last_live_json", liveSnapStr); }
+                });
+            }
             setPill(tvHeaderConn, "CLOUD LIVE", 0xFF1E3A8A, 0xFF93C5FD);
         } else {
             setPill(tvHeaderConn, "CACHED SNAPSHOT", 0xFF334155, 0xFFE2E8F0);
@@ -2414,7 +2498,14 @@ public class MainActivity extends Activity {
                     bBrk > 0 ? String.format(Locale.US, "%.1fm", bBrk) : "--"));
         }
         if (!fromCache) {
-            PassatWidgetProvider.refreshAll(this);
+            long nowW = System.currentTimeMillis();
+            if (nowW - lastWidgetRefreshMs >= 30_000L && !ioPool.isShutdown()) {
+                lastWidgetRefreshMs = nowW;
+                final Context appCtx = getApplicationContext();
+                ioPool.execute(new Runnable() {
+                    @Override public void run() { PassatWidgetProvider.refreshAll(appCtx); }
+                });
+            }
         }
 
         boolean mil = d.optBoolean("obdMilOn", false);
@@ -4428,6 +4519,7 @@ public class MainActivity extends Activity {
 
     private String buildOfflineReportHtml(boolean mechanicMode) {
         try {
+            SimpleDateFormat dfLocal = new SimpleDateFormat("dd MMM HH:mm", Locale.getDefault());
             JSONObject gar = lastGarageObj != null ? lastGarageObj : (cacheDb != null ? cacheDb.getCachedGarage() : null);
             JSONObject prof = cacheDb != null ? cacheDb.getCachedVehicleProfile() : null;
             JSONArray dtcs = cacheDb != null ? cacheDb.getCachedDtcHistory(40) : new JSONArray();
@@ -4444,7 +4536,7 @@ public class MainActivity extends Activity {
             h.append("<h1>").append(TextUtils.htmlEncode(title)).append("</h1>");
             h.append("<p><b>Vehicle:</b> ").append(TextUtils.htmlEncode(mm)).append(" · <b>Plate:</b> ").append(TextUtils.htmlEncode(plate))
              .append(" · <b>VIN:</b> ").append(TextUtils.htmlEncode(vin)).append(" · <b>Odometer:</b> ").append(String.format(Locale.US, "%.0f km", odo))
-             .append(" · <b>Generated:</b> ").append(TextUtils.htmlEncode(dfShort.format(new Date()))).append("</p>");
+             .append(" · <b>Generated:</b> ").append(TextUtils.htmlEncode(dfLocal.format(new Date()))).append("</p>");
             if (gar != null) {
                 h.append("<div><span class='kpi'><b>Avg Fuel:</b> ").append(String.format(Locale.US, "%.2f L/100km", gar.optDouble("avgL100", 0.0)))
                  .append("</span><span class='kpi'><b>Fuel Spend:</b> ").append(String.format(Locale.US, "%.2f %s", gar.optDouble("totalFuelCost", 0.0), TextUtils.htmlEncode(curSym)))
@@ -4458,7 +4550,7 @@ public class MainActivity extends Activity {
                         JSONObject d = dtcs.optJSONObject(i);
                         if (d == null) continue;
                         String code = d.optString("code");
-                        h.append("<tr><td>").append(TextUtils.htmlEncode(dfShort.format(new Date(d.optLong("ts")))))
+                        h.append("<tr><td>").append(TextUtils.htmlEncode(dfLocal.format(new Date(d.optLong("ts")))))
                          .append("</td><td>").append(TextUtils.htmlEncode(d.optString("status")))
                          .append("</td><td>").append(TextUtils.htmlEncode(code))
                          .append("</td><td>").append(String.format(Locale.US, "%.0f km", d.optDouble("odometerKm")))
@@ -4471,7 +4563,7 @@ public class MainActivity extends Activity {
                     for (int i = 0; i < regs.length(); i++) {
                         JSONObject r = regs.optJSONObject(i);
                         if (r == null) continue;
-                        h.append("<tr><td>").append(TextUtils.htmlEncode(dfShort.format(new Date(r.optLong("startMs")))))
+                        h.append("<tr><td>").append(TextUtils.htmlEncode(dfLocal.format(new Date(r.optLong("startMs")))))
                          .append("</td><td>").append(TextUtils.htmlEncode(r.optString("status")))
                          .append("</td><td>").append(String.format(Locale.US, "%.1f km", r.optDouble("distanceKm")))
                          .append("</td><td>").append(r.optLong("durationSec") / 60L).append(" min")
@@ -4487,7 +4579,7 @@ public class MainActivity extends Activity {
                     for (int i = 0; i < lim; i++) {
                         JSONObject t = trips.optJSONObject(i);
                         if (t == null) continue;
-                        h.append("<tr><td>").append(TextUtils.htmlEncode(dfShort.format(new Date(t.optLong("startMs")))))
+                        h.append("<tr><td>").append(TextUtils.htmlEncode(dfLocal.format(new Date(t.optLong("startMs")))))
                          .append("</td><td>").append(TextUtils.htmlEncode(t.optString("tag", "")))
                          .append("</td><td>").append(String.format(Locale.US, "%.1f km", t.optDouble("distanceKm")))
                          .append("</td><td>").append(String.format(Locale.US, "%.2f L", t.optDouble("fuelLiters")))
@@ -5014,7 +5106,12 @@ public class MainActivity extends Activity {
         }
         BluetoothAdapter a = BluetoothAdapter.getDefaultAdapter();
         if (a == null) return;
-        final List<BluetoothDevice> devs = new ArrayList<>(a.getBondedDevices());
+        java.util.Set<BluetoothDevice> bonded = a.getBondedDevices();
+        if (bonded == null || bonded.isEmpty()) {
+            Toast.makeText(this, "No paired Bluetooth devices found", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final List<BluetoothDevice> devs = new ArrayList<>(bonded);
         String[] labels = new String[devs.size()];
         for (int i = 0; i < devs.size(); i++) labels[i] = devs.get(i).getName() + " (" + devs.get(i).getAddress() + ")";
         new AlertDialog.Builder(this)
@@ -5417,12 +5514,13 @@ public class MainActivity extends Activity {
                         if (phoneNew || userInitiated) {
                             final String pUrl = rel.optString("phoneUrl", "");
                             final String pSha = rel.optString("phoneSha256", "");
+                            final long pSize = rel.optLong("phoneSize", 0L);
                             ab.setPositiveButton(phoneNew ? "Update Phone App" : "Reinstall Phone APK", new DialogInterface.OnClickListener() {
                                 @Override public void onClick(DialogInterface d, int w) {
                                     Toast.makeText(MainActivity.this, "Downloading Phone APK...", Toast.LENGTH_SHORT).show();
                                     new Thread(new Runnable() {
                                         @Override public void run() {
-                                            final String st = GitHubUpdater.downloadAndPromptPhoneInstall(MainActivity.this, pUrl, pSha);
+                                            final String st = GitHubUpdater.downloadAndPromptPhoneInstall(MainActivity.this, pUrl, pSha, pSize);
                                             handler.post(new Runnable() {
                                                 @Override public void run() {
                                                     Toast.makeText(MainActivity.this, st, Toast.LENGTH_LONG).show();
@@ -5707,6 +5805,8 @@ public class MainActivity extends Activity {
                                     t.put("startMs", sms);
                                     t.put("updatedMs", nowMs);
                                     if (!t.has("odoSource")) t.put("odoSource", "Import");
+                                    if (!t.has("fuelLiters")) t.put("fuelLiters", 0.0);
+                                    if (!t.has("maxSpeed")) t.put("maxSpeed", 0.0);
                                     if (FirebaseCloudClient.patchUserDoc(MainActivity.this, "trips/t_" + tid, t)) count++;
                                 }
                             }
@@ -6500,7 +6600,7 @@ public class MainActivity extends Activity {
             @Override public void run() {
                 try {
                     long now = System.currentTimeMillis();
-                    String sid = "pass_" + Long.toString(now, 36);
+                    String sid = "pass_" + RemoteCrypto.randomHex(16);
                     JSONObject g = fetchCloudGarageSnapshot();
                     if (g == null) g = AssistantApiClient.fetchGarage(MainActivity.this, host);
                     if (g == null) g = cacheDb.getCachedGarage();
@@ -6703,7 +6803,7 @@ public class MainActivity extends Activity {
                                         String tPath = "trips/" + docId;
                                         ok = FirebaseCloudClient.patchUserDoc(MainActivity.this, tPath, patch, "tag", "updatedMs");
                                         if (!ok) {
-                                            cacheDb.enqueueOp("fb_patch:" + tPath, patch);
+                                            cacheDb.enqueueOp("fb_patch_mask:tag,updatedMs:" + tPath, patch);
                                             ok = true;
                                         }
                                         pingHeadunitCloudPullAsync();
@@ -6793,14 +6893,18 @@ public class MainActivity extends Activity {
                 final String html = tmpHtml;
                 handler.post(new Runnable() {
                     @Override public void run() {
+                        if (isFinishing() || isDestroyed()) return;
                         if (TextUtils.isEmpty(html)) {
                             Toast.makeText(MainActivity.this, "No vehicle data cached yet to print", Toast.LENGTH_SHORT).show();
                             return;
                         }
                         try {
+                            destroyWebViewSafe(activePrintWeb, null);
                             WebView pw = new WebView(MainActivity.this);
+                            activePrintWeb = pw;
                             pw.setWebViewClient(new android.webkit.WebViewClient() {
                                 @Override public void onPageFinished(WebView view, String url) {
+                                    if (isFinishing() || isDestroyed()) return;
                                     android.print.PrintManager pm = (android.print.PrintManager) getSystemService(Context.PRINT_SERVICE);
                                     if (pm != null) {
                                         pm.print("PassatB7_Monthly_Report", view.createPrintDocumentAdapter("PassatB7_Report"), null);
@@ -6837,6 +6941,7 @@ public class MainActivity extends Activity {
                 final JSONArray arr = tmp;
                 handler.post(new Runnable() {
                     @Override public void run() {
+                        if (isFinishing() || isDestroyed()) return;
                         String[] labels;
                         if (arr != null && arr.length() > 0) {
                             labels = new String[arr.length()];
@@ -6999,6 +7104,7 @@ public class MainActivity extends Activity {
                 final JSONObject live = tmpLive;
                 handler.post(new Runnable() {
                     @Override public void run() {
+                        if (isFinishing() || isDestroyed()) return;
                         LinearLayout box = new LinearLayout(MainActivity.this);
                         box.setOrientation(LinearLayout.VERTICAL);
                         box.setPadding(dp(18), dp(10), dp(18), dp(6));
@@ -7028,8 +7134,8 @@ public class MainActivity extends Activity {
                                         try {
                                             String mac = etMac.getText().toString().trim();
                                             String nm = etNm.getText().toString().trim();
-                                            if (mac.isEmpty() && nm.isEmpty()) {
-                                                Toast.makeText(MainActivity.this, "Enter BT MAC or driver name", Toast.LENGTH_SHORT).show();
+                                            if (mac.isEmpty()) {
+                                                Toast.makeText(MainActivity.this, "Phone BT MAC is required", Toast.LENGTH_SHORT).show();
                                                 return;
                                             }
                                             long nowMs = System.currentTimeMillis();

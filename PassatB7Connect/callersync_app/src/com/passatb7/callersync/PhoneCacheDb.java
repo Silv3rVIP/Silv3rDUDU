@@ -41,7 +41,7 @@ public final class PhoneCacheDb extends SQLiteOpenHelper {
         }
     }
 
-    public PhoneCacheDb(Context context) {
+    private PhoneCacheDb(Context context) {
         super(context.getApplicationContext(), DB_NAME, null, DB_VER);
     }
 

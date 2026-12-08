@@ -5,9 +5,12 @@ import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.os.Handler;
+import android.os.HandlerThread;
 
 /**
  * Accelerometer Park Guard + Driving Incident Detector + Sentry Micro-Vibration Watch.
+ * Runs sensor callbacks on a dedicated HandlerThread so DB/network callbacks never block the UI Looper.
  */
 public final class SensorGuard implements SensorEventListener {
     public interface Listener {
@@ -19,6 +22,8 @@ public final class SensorGuard implements SensorEventListener {
     private final SensorManager sm;
     private final Sensor accel;
     private final Listener listener;
+    private HandlerThread sensorThread;
+    private Handler sensorHandler;
     private volatile boolean registered = false;
     private volatile boolean carParked = true;
     private volatile boolean sentryArmed = false;
@@ -34,15 +39,26 @@ public final class SensorGuard implements SensorEventListener {
         this.accel = sm != null ? sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) : null;
     }
 
+    private void ensureHandler() {
+        if (sensorThread == null) {
+            sensorThread = new HandlerThread("Pb7SensorGuard");
+            sensorThread.start();
+            sensorHandler = new Handler(sensorThread.getLooper());
+        }
+    }
+
     public synchronized void updateState(boolean parked, boolean sentryLoop, boolean driving) {
         if (accel == null || sm == null) return;
         carParked = parked;
         sentryArmed = sentryLoop;
         boolean want = parked || sentryLoop || driving;
         if (want && !registered) {
+            ensureHandler();
             registered = true;
             hasBase = false;
-            try { sm.registerListener(this, accel, SensorManager.SENSOR_DELAY_NORMAL); } catch (Throwable ignored) {}
+            try {
+                sm.registerListener(this, accel, SensorManager.SENSOR_DELAY_NORMAL, sensorHandler);
+            } catch (Throwable ignored) {}
         } else if (!want && registered) {
             registered = false;
             try { sm.unregisterListener(this); } catch (Throwable ignored) {}
@@ -53,6 +69,11 @@ public final class SensorGuard implements SensorEventListener {
         registered = false;
         if (sm != null) {
             try { sm.unregisterListener(this); } catch (Throwable ignored) {}
+        }
+        if (sensorThread != null) {
+            try { sensorThread.quitSafely(); } catch (Throwable ignored) {}
+            sensorThread = null;
+            sensorHandler = null;
         }
     }
 

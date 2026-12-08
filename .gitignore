@@ -11,11 +11,18 @@ dudu_mod_unsigned*
 PassatB7Connect/firebase_cloud/.firebase/
 
 # Packaged release binaries (hosted on GitHub Releases)
+/*.apk
 K4811_APKs_Mod/*.apk
 PassatB7_1_Fresh_Install.zip
 PassatB7_2_Mod_Update.zip
 PassatB7_AVM_*.zip
 PassatB7_Full_Restore_Module*.zip
+
+# Debug screenshots & decompiled APK dumps
+screen_*.png
+passat_screen*.png
+*.jks
+*.keystore
 
 # Keys, certs and dex (keep AOSP testkey/platform under keys/ for build_tools.py)
 platform.*

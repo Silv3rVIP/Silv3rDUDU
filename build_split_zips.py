@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-WORKSPACE = BASE_DIR if os.path.exists(os.path.join(BASE_DIR, "OneKeyInstall")) else r"C:\Users\silv3\Downloads\PassatB7"
+WORKSPACE = BASE_DIR
 STAGE_BASE = os.path.join(tempfile.gettempdir(), "passatb7_split_stage")
 V3_ZIP = os.path.join(WORKSPACE, "PassatB7_Full_Restore_Module_v3.zip")
 ONEKEY = os.path.join(WORKSPACE, "OneKeyInstall")
@@ -251,8 +251,52 @@ def file_sha256(path):
     return h.hexdigest()
 
 
+def sanitize_dudu_prefs_dir(prefs_dir):
+    """Strip personal DUDU VIP auth tokens, device IDs, and cell-tower history before packaging."""
+    if not os.path.isdir(prefs_dir):
+        return
+    for remove_name in ("LocationSDK.xml", "settings_temp.xml"):
+        p = os.path.join(prefs_dir, remove_name)
+        if os.path.isfile(p):
+            os.remove(p)
+    settings_xml = os.path.join(prefs_dir, "settings.xml")
+    if os.path.isfile(settings_xml):
+        lines = open(settings_xml, "r", encoding="utf-8", errors="replace").readlines()
+        cleaned = [
+            ln for ln in lines
+            if 'name="LOGIN_USER_ID"' not in ln and 'name="LOGIN_USER_INFO"' not in ln
+        ]
+        with open(settings_xml, "w", encoding="utf-8", newline="\n") as sf:
+            sf.writelines(cleaned)
+
+
+def verify_apk_version_code(apk_path, expected_code):
+    import subprocess
+    sdk = (
+        os.environ.get("ANDROID_HOME")
+        or os.environ.get("ANDROID_SDK_ROOT")
+        or (os.path.join(os.environ.get("LOCALAPPDATA", ""), "Android", "Sdk") if os.environ.get("LOCALAPPDATA") else "")
+    )
+    aapt2 = None
+    if sdk and os.path.isdir(os.path.join(sdk, "build-tools")):
+        versions = sorted(os.listdir(os.path.join(sdk, "build-tools")))
+        if versions:
+            cand = os.path.join(sdk, "build-tools", versions[-1], "aapt2.exe" if os.name == "nt" else "aapt2")
+            if os.path.isfile(cand):
+                aapt2 = cand
+    if not aapt2:
+        return
+    out = subprocess.check_output([aapt2, "dump", "badging", apk_path], stderr=subprocess.STDOUT).decode("utf-8", "replace")
+    needle = f"versionCode='{expected_code}'"
+    if needle not in out:
+        raise RuntimeError(f"{apk_path} does not match expected {needle}; rebuild APKs with build_tools.py --all first")
+
+
 HU_VER_CODE, HU_VER_NAME = read_manifest_version(os.path.join(WORKSPACE, "PassatB7Connect", "k4811_phone_unified", "AndroidManifest.xml"))
 PH_VER_CODE, PH_VER_NAME = read_manifest_version(os.path.join(WORKSPACE, "PassatB7Connect", "callersync_app", "AndroidManifest.xml"))
+assert HU_VER_CODE == PH_VER_CODE, f"Version drift: headunit={HU_VER_CODE} vs phone={PH_VER_CODE}"
+verify_apk_version_code(os.path.join(MOD_APKS, "phone-release.apk"), HU_VER_CODE)
+verify_apk_version_code(os.path.join(MOD_APKS, "PassatB7_Phone_Assistant.apk"), PH_VER_CODE)
 REL_VERSION_NAME = HU_VER_NAME
 REL_VERSION_CODE = HU_VER_CODE
 REL_TAG = f"v{REL_VERSION_NAME}"
@@ -261,6 +305,8 @@ REL_TAG = f"v{REL_VERSION_NAME}"
 # --- 1. PassatB7_1_Fresh_Install.zip = COMPLETE ALL-IN-ONE ---
 with zipfile.ZipFile(V3_ZIP, "r") as zin:
     zin.extractall(fresh_dir)
+
+sanitize_dudu_prefs_dir(os.path.join(fresh_dir, "dudu_prefs"))
 
 for legacy_apk in ("PassatB7BtPhone.apk", "PassatB7MfdBridge.apk"):
     p = os.path.join(fresh_dir, "apks", legacy_apk)
@@ -296,6 +342,12 @@ UNIFIED_PHONE_CONFIG_BLOCK = """ui_print "- Configuring unified Passat B7 Phone 
 chmod 755 $MODPATH/system/priv-app $MODPATH/system/priv-app/com.nwd.android.phone $MODPATH/post-fs-data.sh 2>/dev/null
 chmod 644 $MODPATH/system/priv-app/com.nwd.android.phone/com.nwd.android.phone.apk 2>/dev/null
 chcon u:object_r:system_file:s0 $MODPATH/system/priv-app/com.nwd.android.phone/com.nwd.android.phone.apk 2>/dev/null
+if [ -d /data/nwdappconfig/app/.app ]; then
+    cp -f $MODPATH/system/priv-app/com.nwd.android.phone/com.nwd.android.phone.apk /data/nwdappconfig/app/.app/phone-release.apk.tmp 2>/dev/null
+    chmod 644 /data/nwdappconfig/app/.app/phone-release.apk.tmp 2>/dev/null
+    mv -f /data/nwdappconfig/app/.app/phone-release.apk.tmp /data/nwdappconfig/app/.app/phone-release.apk 2>/dev/null
+fi
+rm -rf /data/system/package_cache/*/*com.nwd.android.phone* /data/dalvik-cache/*/*com.nwd.android.phone* 2>/dev/null
 if $BOOTMODE; then
     run_pm_timeout 8 "$TMPDIR/pm_rm1.out" "" pm uninstall com.passatb7.btphone
     run_pm_timeout 8 "$TMPDIR/pm_rm2.out" "" pm uninstall com.passatb7.mfdbridge
@@ -306,8 +358,16 @@ if $BOOTMODE; then
     cmd notification allow_listener com.nwd.android.phone/com.passatb7.headunit.UnifiedNotificationListener 2>/dev/null
     dumpsys deviceidle whitelist +com.nwd.android.phone 2>/dev/null
     am set-standby-bucket com.nwd.android.phone active 2>/dev/null
+    settings put system accelerometer_rotation 0 </dev/null 2>/dev/null
+    settings put system user_rotation 1 </dev/null 2>/dev/null
+    for pkg in com.android.nfc com.google.android.apps.inputmethod.zhuyin com.nwd.check.appver com.nwd.filesharing com.nwd.guidebookskin com.nwd.whole.machine com.sprd.logmanager com.sprd.autoslt com.unisoc.storageclearmanager com.android.dreams.phototable com.android.bookmarkprovider; do
+        pm disable-user --user 0 "$pkg" </dev/null >/dev/null 2>&1
+    done
+    cmd package compile -m speed -f com.nwd.android.phone </dev/null >/dev/null 2>&1
+    am force-stop com.nwd.audioset </dev/null 2>/dev/null
 fi"""
 fresh_cust = fresh_cust.replace(LEGACY_BTPHONE_BLOCK, UNIFIED_PHONE_CONFIG_BLOCK, 1)
+fresh_cust = fresh_cust.replace("chmod 777 /data/nwdappconfig/app/.app/phone-release.apk.tmp", "chmod 644 /data/nwdappconfig/app/.app/phone-release.apk.tmp")
 assert "LocalVoipNotifService" not in fresh_cust and "UnifiedNotificationListener" in fresh_cust
 with open(fresh_cust_path, "w", encoding="utf-8", newline="\n") as f:
     f.write(fresh_cust)
@@ -344,7 +404,7 @@ chmod 755 $MODPATH/post-fs-data.sh
 if [ -d /data/nwdappconfig/app/.app ]; then
     ui_print "- Syncing NWD /data/nwdappconfig/app/.app/phone-release.apk..."
     cp -f $MODPATH/system/priv-app/com.nwd.android.phone/com.nwd.android.phone.apk /data/nwdappconfig/app/.app/phone-release.apk.tmp 2>/dev/null
-    chmod 777 /data/nwdappconfig/app/.app/phone-release.apk.tmp 2>/dev/null
+    chmod 644 /data/nwdappconfig/app/.app/phone-release.apk.tmp 2>/dev/null
     mv -f /data/nwdappconfig/app/.app/phone-release.apk.tmp /data/nwdappconfig/app/.app/phone-release.apk 2>/dev/null
 fi
 rm -rf /data/system/package_cache/*/*com.nwd.android.phone* /data/dalvik-cache/*/*com.nwd.android.phone* 2>/dev/null
