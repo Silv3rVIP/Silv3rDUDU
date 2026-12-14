@@ -226,6 +226,15 @@ public final class SettingsDrawerView extends LinearLayout {
                 }
             }
         });
+        addRowBtn(rowD, "Test Voice Alert", true, new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (service != null) {
+                    String st = service.testVoiceAlert();
+                    Toast.makeText(getContext(), "Voice Test: " + st, Toast.LENGTH_LONG).show();
+                    refresh(service);
+                }
+            }
+        });
         body.addView(rowD);
 
         // 4. Vehicle & Fuel Calibration
@@ -310,10 +319,11 @@ public final class SettingsDrawerView extends LinearLayout {
                 : "Not signed in";
         String obdMac = ObdMonitor.getSavedMac(c);
         String obdStr = TextUtils.isEmpty(obdMac) ? t.obdStatus : (t.obdStatus + " (" + obdMac + ")");
+        String ttsSt = (svc != null && svc.getTtsAnnouncer() != null) ? svc.getTtsAnnouncer().getDiagStatus() : "--";
         tvSysSummary.setText(
                 "Software: v" + GitHubUpdater.getInstalledVersionName(c) + "  ·  Cloud: " + fb + "\n"
                 + "OBD2: " + obdStr + "  ·  4G Relay: " + t.remoteRelayStatus + "\n"
-                + "GPS: " + HeadunitMasterService.sLastGpsStatus + "  ·  IP: " + ips[0]);
+                + "GPS: " + HeadunitMasterService.sLastGpsStatus + "  ·  TTS: " + ttsSt + "  ·  IP: " + ips[0]);
 
         tvCalibSummary.setText(String.format(Locale.US,
                 "Engine: %.1fL %s  ·  Tank: %.0fL (Offset %+.1f%%)  ·  Fuel Cal: %.2fx\nDefault Fuel Price: %.2f %s (%s)  ·  Speed Limit Alert: %s",

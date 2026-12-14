@@ -762,8 +762,16 @@ public class HeadunitMasterService extends Service implements LocationListener {
         boolean next = !TtsAnnouncer.isEnabled(this);
         TtsAnnouncer.setEnabled(this, next);
         TELEMETRY.ttsEnabled = next;
-        if (next && ttsAnnouncer != null) ttsAnnouncer.speak("test", "Voice warnings enabled", 1000L);
+        if (next && ttsAnnouncer != null) ttsAnnouncer.speak("test", "Voice warnings enabled", 500L);
         return next;
+    }
+
+    public String testVoiceAlert() {
+        if (ttsAnnouncer == null) return "Not initialized";
+        TELEMETRY.ttsEnabled = true;
+        String st = ttsAnnouncer.testAlertNow();
+        if (tripDb != null) tripDb.logEvent("INFO", "TTS", "Manual voice test (" + st + ")");
+        return st;
     }
 
     public String speakVoiceBrief() {
