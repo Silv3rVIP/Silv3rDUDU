@@ -46,6 +46,8 @@ public class VoipReceiverServer {
     private Thread sppThread;
     private volatile DatagramSocket udpSocket;
     private volatile BluetoothServerSocket sppServer;
+    private volatile OutputStream activeSppOut;
+    private volatile Object activeSppLock;
     private final ThreadPoolExecutor rpcPool = new ThreadPoolExecutor(
             2, 6, 30L, TimeUnit.SECONDS,
             new ArrayBlockingQueue<Runnable>(32),
@@ -207,6 +209,8 @@ public class VoipReceiverServer {
                     new InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8), 16384);
             final OutputStream os = sock.getOutputStream();
             final Object writeLock = new Object();
+            activeSppOut = os;
+            activeSppLock = writeLock;
             String line;
             while ((line = reader.readLine()) != null) {
                 String trimmed = line.trim();
@@ -224,7 +228,38 @@ public class VoipReceiverServer {
             }
         } catch (Throwable ignored) {
         } finally {
+            if (activeSppOut != null) {
+                activeSppOut = null;
+                activeSppLock = null;
+            }
             try { sock.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    /** Pushes a control command (e.g. hangup_call, sync_calllog) over the open BT SPP link to the companion phone. */
+    public boolean sendControlToPhone(final String action) {
+        final OutputStream os = activeSppOut;
+        final Object lock = activeSppLock;
+        if (os == null || lock == null || TextUtils.isEmpty(action) || rpcPool.isShutdown()) return false;
+        try {
+            rpcPool.execute(new Runnable() {
+                @Override public void run() {
+                    try {
+                        JSONObject msg = new JSONObject();
+                        msg.put("type", "ctrl");
+                        msg.put("action", action);
+                        msg.put("ts", System.currentTimeMillis());
+                        byte[] outBytes = (msg.toString() + "\n").getBytes(StandardCharsets.UTF_8);
+                        synchronized (lock) {
+                            os.write(outBytes);
+                            os.flush();
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            });
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 

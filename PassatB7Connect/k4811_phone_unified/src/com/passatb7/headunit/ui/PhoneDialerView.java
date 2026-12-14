@@ -36,6 +36,7 @@ public final class PhoneDialerView extends LinearLayout {
 
     private final Button[] tabBtns = new Button[3];
     private final EditText etSearch;
+    private final TextView tvT9Banner;
     private final ListView listView;
     private final TextView tvDialInput;
     private final TextView tvMatchHint;
@@ -66,16 +67,47 @@ public final class PhoneDialerView extends LinearLayout {
             final int idx = i;
             Button tb = UiKit.makeBtn(ctx, names[i], UiKit.BG_CARD, UiKit.BORDER_SUBTLE);
             tb.setOnClickListener(new OnClickListener() {
-                @Override public void onClick(View v) { currentTab = idx; refresh(service); }
+                @Override public void onClick(View v) {
+                    currentTab = idx;
+                    if (idx == TAB_RECENTS && service != null) {
+                        service.syncRecentsIfStale();
+                    }
+                    refresh(service);
+                }
             });
             LayoutParams tlp = new LayoutParams(0, -1, 1f);
             if (i > 0) tlp.leftMargin = UiKit.dp(ctx, 6);
             tabRow.addView(tb, tlp);
             tabBtns[i] = tb;
         }
+        Button btnSync = UiKit.makeBtn(ctx, "↻", UiKit.BG_CARD_ALT, UiKit.BORDER_SUBTLE);
+        btnSync.setTextSize(16);
+        btnSync.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (service != null) {
+                    service.syncContacts();
+                    service.requestCallLogSync();
+                    Toast.makeText(getContext(), "Syncing contacts & recent calls...", Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        LayoutParams syLp = new LayoutParams(UiKit.dp(ctx, 44), -1);
+        syLp.leftMargin = UiKit.dp(ctx, 6);
+        tabRow.addView(btnSync, syLp);
+
+        tvT9Banner = new TextView(ctx);
+        tvT9Banner.setTextColor(UiKit.ACCENT_CYAN);
+        tvT9Banner.setTextSize(12);
+        tvT9Banner.setTypeface(Typeface.DEFAULT_BOLD);
+        tvT9Banner.setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 5), UiKit.dp(ctx, 10), UiKit.dp(ctx, 5));
+        tvT9Banner.setBackground(UiKit.roundRect(ctx, 0xFF0F2942, 8f, UiKit.ACCENT_CYAN, 1f));
+        tvT9Banner.setVisibility(GONE);
+        LayoutParams t9Lp = new LayoutParams(-1, -2);
+        t9Lp.topMargin = UiKit.dp(ctx, 8);
+        leftCard.addView(tvT9Banner, t9Lp);
 
         etSearch = new EditText(ctx);
-        etSearch.setHint("Search name or number...");
+        etSearch.setHint("Search name, T9 digits (e.g. 7458452) or number...");
         etSearch.setHintTextColor(UiKit.TEXT_MUTED);
         etSearch.setTextColor(UiKit.TEXT_PRIMARY);
         etSearch.setTextSize(14);
@@ -198,7 +230,8 @@ public final class PhoneDialerView extends LinearLayout {
     public void refresh(HeadunitMasterService svc) {
         this.service = svc;
         UiKit.styleTabButtons(getContext(), tabBtns, currentTab);
-        etSearch.setVisibility(currentTab == TAB_CONTACTS ? VISIBLE : GONE);
+        boolean t9Active = dialBuffer.length() > 0;
+        etSearch.setVisibility(!t9Active && currentTab == TAB_CONTACTS ? VISIBLE : GONE);
         updateDialDisplay();
         refreshList();
     }
@@ -206,9 +239,14 @@ public final class PhoneDialerView extends LinearLayout {
     private void updateDialDisplay() {
         String num = dialBuffer.toString();
         tvDialInput.setText(num);
+        boolean t9Active = !TextUtils.isEmpty(num);
+        etSearch.setVisibility(!t9Active && currentTab == TAB_CONTACTS ? VISIBLE : GONE);
         if (service != null) {
-            if (!TextUtils.isEmpty(num)) {
-                List<PhoneStore.ContactItem> hits = service.getStore().searchContacts(num);
+            if (t9Active) {
+                List<PhoneStore.ContactItem> hits = service.getStore().searchContactsT9(num);
+                tvT9Banner.setVisibility(VISIBLE);
+                tvT9Banner.setText("T9 / Number Match (" + num + "): " + hits.size() + " found — tap left to call");
+                refreshList();
                 if (!hits.isEmpty()) {
                     PhoneStore.ContactItem first = hits.get(0);
                     tvMatchHint.setText("Match: " + first.name + " (" + first.number + ") — tap to fill");
@@ -216,6 +254,8 @@ public final class PhoneDialerView extends LinearLayout {
                     return;
                 }
             } else {
+                tvT9Banner.setVisibility(GONE);
+                refreshList();
                 String last = service.getStore().getLastDialed();
                 if (!TextUtils.isEmpty(last)) {
                     String ln = service.getStore().resolveName(last);
@@ -224,6 +264,8 @@ public final class PhoneDialerView extends LinearLayout {
                     return;
                 }
             }
+        } else {
+            tvT9Banner.setVisibility(GONE);
         }
         tvMatchHint.setText("");
         tvMatchHint.setTag(null);
@@ -232,9 +274,16 @@ public final class PhoneDialerView extends LinearLayout {
     private void refreshList() {
         displayedRows.clear();
         if (service != null) {
-            if (currentTab == TAB_FAV) displayedRows.addAll(service.getStore().getFavorites());
-            else if (currentTab == TAB_CONTACTS) displayedRows.addAll(service.getStore().searchContacts(etSearch.getText().toString()));
-            else if (currentTab == TAB_RECENTS) displayedRows.addAll(service.getStore().getRecents());
+            String dial = dialBuffer.toString().trim();
+            if (!TextUtils.isEmpty(dial)) {
+                displayedRows.addAll(service.getStore().searchContactsT9(dial));
+            } else if (currentTab == TAB_FAV) {
+                displayedRows.addAll(service.getStore().getFavorites());
+            } else if (currentTab == TAB_CONTACTS) {
+                displayedRows.addAll(service.getStore().searchContacts(etSearch.getText().toString()));
+            } else if (currentTab == TAB_RECENTS) {
+                displayedRows.addAll(service.getStore().getRecents());
+            }
         }
         adapter.notifyDataSetChanged();
     }
@@ -252,8 +301,9 @@ public final class PhoneDialerView extends LinearLayout {
                 empty.setTextSize(14);
                 empty.setGravity(Gravity.CENTER);
                 empty.setPadding(UiKit.dp(c, 20), UiKit.dp(c, 36), UiKit.dp(c, 20), UiKit.dp(c, 36));
-                empty.setText(currentTab == TAB_FAV ? "No favorite contacts yet.\nOpen Contacts tab and tap ★ to pin."
-                        : (currentTab == TAB_CONTACTS ? "No contacts synced yet.\nOpen Settings -> Hardware & Phone Sync." : "No recent calls yet."));
+                empty.setText(dialBuffer.length() > 0 ? ("No contact or number matching \"" + dialBuffer + "\"")
+                        : (currentTab == TAB_FAV ? "No favorite contacts yet.\nOpen Contacts tab and tap ★ to pin."
+                        : (currentTab == TAB_CONTACTS ? "No contacts synced yet.\nTap ↻ or open Settings -> Hardware & Phone Sync." : "No recent calls yet.\nTap ↻ to sync from paired phone.")));
                 return empty;
             }
             LinearLayout row = new LinearLayout(c);

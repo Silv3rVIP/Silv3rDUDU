@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.nwd.android.phone"
-    android:versionCode="30603"
-    android:versionName="3.6.3">
+    android:versionCode="30604"
+    android:versionName="3.6.4">
 
     <uses-sdk
         android:minSdkVersion="28"
@@ -135,6 +135,7 @@
                 <action android:name="com.bt.ACTION_BT_END_CALL" />
                 <action android:name="com.bt.ACTION_BT_HFP_ESTABLISHED" />
                 <action android:name="com.bt.ACTION_BT_HFP_RELEASE" />
+                <action android:name="com.bt.ACTION_BT_CONNECTION_CHANGE" />
                 <action android:name="com.bt.ACTION_BT_PIM_SYNC_FINISH" />
                 <action android:name="com.bt.ACTION_SOUND_CHANNEL_CHANGE" />
                 <action android:name="com.nwd.ACTION_BT_MIC_MUTE_STATE_CHANGE" />

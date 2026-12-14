@@ -240,6 +240,16 @@ public final class AssistantHttpServer {
                 send(os, 200, "application/json", "{\"ok\":true}");
                 return;
             }
+            if ("/api/phone/recents".equals(path)) {
+                JSONObject b = reqBody.isEmpty() ? new JSONObject() : new JSONObject(reqBody);
+                HeadunitMasterService ms = HeadunitMasterService.sInstance;
+                int merged = 0;
+                if (ms != null) {
+                    merged = ms.mergePhoneRecents(b.optJSONArray("recents"));
+                }
+                send(os, 200, "application/json", "{\"ok\":true,\"merged\":" + merged + "}");
+                return;
+            }
             if ("/api/trips".equals(path)) {
                 send(os, 200, "application/json", tripDb.listTripsJson(5000).toString());
                 return;

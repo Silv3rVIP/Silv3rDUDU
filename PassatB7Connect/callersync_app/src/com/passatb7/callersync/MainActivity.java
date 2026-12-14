@@ -219,10 +219,7 @@ public class MainActivity extends Activity {
         cacheDb = PhoneCacheDb.get(this);
         buildShellUi();
         autoDetectHeadunitBt();
-        if (Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            try { requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4811); } catch (Throwable ignored) {}
-        }
+        requestEssentialPhonePermissions();
         restoreCachedOfflineState();
         initRelayClient();
         if (FirebaseCloudClient.isSignedIn(this)) {
@@ -376,6 +373,24 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void requestEssentialPhonePermissions() {
+        List<String> req = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            req.add(Manifest.permission.POST_NOTIFICATIONS);
+        }
+        if (checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
+            req.add(Manifest.permission.READ_CALL_LOG);
+        }
+        if (Build.VERSION.SDK_INT >= 28
+                && checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) {
+            req.add(Manifest.permission.ANSWER_PHONE_CALLS);
+        }
+        if (!req.isEmpty()) {
+            try { requestPermissions(req.toArray(new String[0]), 4811); } catch (Throwable ignored) {}
+        }
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -383,6 +398,7 @@ public class MainActivity extends Activity {
         if (mapWeb != null) { try { mapWeb.onResume(); } catch (Throwable ignored) {} }
         if (car3dWeb != null) { try { car3dWeb.onResume(); } catch (Throwable ignored) {} }
         RemoteRelayClient.getInstance().ensureStarted(this);
+        CallLogSyncHelper.syncNowAsync(this, false);
         refreshSyncStatus();
         handler.removeCallbacks(pollTask);
         handler.post(pollTask);
@@ -2167,6 +2183,7 @@ public class MainActivity extends Activity {
                             }
                         });
                     } else {
+                        CallLogSyncHelper.syncBlocking(MainActivity.this, showToast);
                         long since = cacheDb.getLastSyncMs();
                         final JSONObject sync = AssistantApiClient.fetchSync(MainActivity.this, host, since);
                         if (sync != null) {

@@ -111,6 +111,13 @@ public class HeadunitMasterService extends Service implements LocationListener {
     private volatile String lastVoipDebug = "BT SPP & UDP :48110 active";
     private volatile String lastVoipLogMsg = "";
     private volatile long lastVoipLogMs = 0L;
+    private volatile long lastDialElapsedMs = 0L;
+    private volatile long callStartedElapsedMs = 0L;
+    private volatile boolean sawNonIdleBtState = false;
+    private volatile int idlePollStreak = 0;
+    private volatile long hangupSeq = 0L;
+    private volatile long lastCallLogSyncMs = 0L;
+    private volatile boolean watchdogScheduled = false;
 
     private int lastCompassSector = -1;
     private boolean gpsSeenThisTick = false;
@@ -135,6 +142,36 @@ public class HeadunitMasterService extends Service implements LocationListener {
         }
     };
 
+    private final Runnable debouncedUiNotify = new Runnable() {
+        @Override public void run() { notifyUiChanged(); }
+    };
+
+    private final Runnable callWatchdogTick = new Runnable() {
+        @Override public void run() {
+            watchdogScheduled = false;
+            if (callState == STATE_IDLE) return;
+            contactIoExec.execute(new Runnable() {
+                @Override public void run() {
+                    int btState = -1;
+                    boolean hfp = hfpConnected;
+                    try {
+                        if (btFeature != null && btFeature.isAlive()) {
+                            hfp = btFeature.isConnectHFP();
+                            btState = btFeature.getCallState();
+                        }
+                    } catch (Throwable ignored) {}
+                    final int fBtState = btState;
+                    final boolean fHfp = hfp;
+                    handler.post(new Runnable() {
+                        @Override public void run() {
+                            onCallWatchdogSample(fHfp, fBtState);
+                        }
+                    });
+                }
+            });
+        }
+    };
+
     private final BTPIMCallback pimCallback = new BTPIMCallback.Stub() {
         @Override
         public void onGetContact(final String name, final String number) {
@@ -147,7 +184,10 @@ public class HeadunitMasterService extends Service implements LocationListener {
             if (type == 0) mapped = PhoneStore.TYPE_INCOMING;
             else if (type == 2) mapped = PhoneStore.TYPE_MISSED;
             String resolved = !TextUtils.isEmpty(name) ? name : store.resolveName(number);
-            store.addRecent(resolved, number, "Bluetooth Call", mapped);
+            long ts = PhoneStore.parseCallLogDateMs(date);
+            store.upsertSyncedRecent(resolved, number, "Bluetooth Call", mapped, ts);
+            handler.removeCallbacks(debouncedUiNotify);
+            handler.postDelayed(debouncedUiNotify, 350L);
         }
 
         @Override public void onGetSMS(String sender, String body, int type) {}
@@ -173,7 +213,11 @@ public class HeadunitMasterService extends Service implements LocationListener {
                     int liveState = btFeature.getCallState();
                     if (liveState == STATE_INCOMING || liveState == STATE_OUTGOING || liveState == STATE_ACTIVE) {
                         callState = liveState;
+                        sawNonIdleBtState = true;
+                        callStartedElapsedMs = SystemClock.elapsedRealtime();
+                        startCallWatchdog();
                     }
+                    requestCallLogSync();
                 }
                 if (tripDb != null) {
                     tripDb.logEvent("INFO", "BT", "Bound BC03 BTService (HFP=" + hfpConnected + " " + deviceName + ")");
@@ -857,6 +901,7 @@ public class HeadunitMasterService extends Service implements LocationListener {
             refreshDeviceInfo();
             logDbAsync("INFO", "BT", "Phone HFP connected: " + deviceName);
             if (store.getContacts().isEmpty()) syncContacts();
+            else requestCallLogSync();
         } else if ("com.bt.ACTION_BT_HFP_RELEASE".equals(orig)) {
             hfpConnected = false;
             deviceName = "";
@@ -868,6 +913,7 @@ public class HeadunitMasterService extends Service implements LocationListener {
             if (ev == 1) {
                 hfpConnected = true;
                 if (!TextUtils.isEmpty(dn)) deviceName = dn;
+                requestCallLogSync();
             } else if (ev == 0) {
                 hfpConnected = false;
                 clearCallState();
@@ -896,6 +942,7 @@ public class HeadunitMasterService extends Service implements LocationListener {
         } else if ("com.bt.ACTION_BT_OUTGOING_CALL".equals(orig)) {
             callState = STATE_OUTGOING;
             callAppSource = "Bluetooth Call";
+            sawNonIdleBtState = true;
             showModalAndSuppressStock();
         } else if ("com.bt.ACTION_BT_OUTGOING_NUMBER".equals(orig)) {
             String num = intent.getStringExtra("extra_phone_number");
@@ -912,12 +959,14 @@ public class HeadunitMasterService extends Service implements LocationListener {
             if (callState != STATE_IDLE) showModalAndSuppressStock();
         } else if ("com.bt.ACTION_BT_BEGIN_CALL_ONLINE".equals(orig)) {
             callState = STATE_ACTIVE;
+            sawNonIdleBtState = true;
             applyFreshVoipIfRelevant();
             resolveBestCallerIdentity();
             showModalAndSuppressStock();
         } else if ("com.bt.ACTION_BT_END_CALL".equals(orig)) {
             recordFinishedCall();
             clearCallState();
+            scheduleCallLogRefresh();
         } else if ("com.nwd.ACTION_BT_MIC_MUTE_STATE_CHANGE".equals(orig)) {
             micMuted = intent.getIntExtra("extra_bt_mic_mute_state", 0) == 1;
             if (callState != STATE_IDLE) showModalAndSuppressStock();
@@ -931,8 +980,14 @@ public class HeadunitMasterService extends Service implements LocationListener {
     private void handleIncomingVoipPush(String appName, String callerName, String number, String state) {
         long now = System.currentTimeMillis();
         if ("END".equalsIgnoreCase(state)) {
-            if (callState == STATE_IDLE || !"Bluetooth Call".equalsIgnoreCase(callAppSource)) {
+            boolean matchesSource = TextUtils.isEmpty(appName)
+                    || appName.equalsIgnoreCase(callAppSource)
+                    || !"Bluetooth Call".equalsIgnoreCase(callAppSource)
+                    || "Phone".equalsIgnoreCase(appName);
+            if (callState == STATE_IDLE || matchesSource) {
+                if (callState != STATE_IDLE) recordFinishedCall();
                 clearCallState();
+                scheduleCallLogRefresh();
             }
             voipTs = 0L;
             lastVoipDebug = "VoIP call ended (" + appName + ")";
@@ -984,7 +1039,58 @@ public class HeadunitMasterService extends Service implements LocationListener {
     }
 
     private void showModalAndSuppressStock() {
+        if (callStartedElapsedMs == 0L) callStartedElapsedMs = SystemClock.elapsedRealtime();
+        idlePollStreak = 0;
         overlay.showOrUpdate(callState, callName, callNumber, callAppSource, phoneAudio, micMuted);
+        startCallWatchdog();
+    }
+
+    private void startCallWatchdog() {
+        if (callState == STATE_IDLE || watchdogScheduled) return;
+        watchdogScheduled = true;
+        handler.postDelayed(callWatchdogTick, 500L);
+    }
+
+    private void onCallWatchdogSample(boolean hfp, int btState) {
+        if (callState == STATE_IDLE) return;
+        hfpConnected = hfp;
+        if (!hfp) {
+            recordFinishedCall();
+            clearCallState();
+            notifyUiChanged();
+            return;
+        }
+        long elapsedNow = SystemClock.elapsedRealtime();
+        if (btState == STATE_INCOMING || btState == STATE_OUTGOING || btState == STATE_ACTIVE) {
+            sawNonIdleBtState = true;
+            idlePollStreak = 0;
+            if (btState == STATE_ACTIVE && callState != STATE_ACTIVE) {
+                callState = STATE_ACTIVE;
+                applyFreshVoipIfRelevant();
+                resolveBestCallerIdentity();
+                showModalAndSuppressStock();
+                notifyUiChanged();
+                return;
+            }
+        } else if (btState == STATE_IDLE) {
+            boolean isHfpCall = "Bluetooth Call".equalsIgnoreCase(callAppSource)
+                    || "Phone".equalsIgnoreCase(callAppSource);
+            boolean pastDialGrace = (elapsedNow - lastDialElapsedMs) > 3200L;
+            boolean voipExpired = !isHfpCall && (elapsedNow - callStartedElapsedMs) > 50_000L;
+            if ((isHfpCall && (sawNonIdleBtState || pastDialGrace))
+                    || (!isHfpCall && sawNonIdleBtState)
+                    || voipExpired) {
+                idlePollStreak++;
+                if (idlePollStreak >= 2) {
+                    recordFinishedCall();
+                    clearCallState();
+                    scheduleCallLogRefresh();
+                    notifyUiChanged();
+                    return;
+                }
+            }
+        }
+        if (callState != STATE_IDLE) startCallWatchdog();
     }
 
     private void recordFinishedCall() {
@@ -1003,6 +1109,11 @@ public class HeadunitMasterService extends Service implements LocationListener {
         callAppSource = "Bluetooth Call";
         phoneAudio = false;
         micMuted = false;
+        callStartedElapsedMs = 0L;
+        sawNonIdleBtState = false;
+        idlePollStreak = 0;
+        watchdogScheduled = false;
+        handler.removeCallbacks(callWatchdogTick);
         overlay.hide();
     }
 
@@ -1020,6 +1131,11 @@ public class HeadunitMasterService extends Service implements LocationListener {
     public void dialNumber(String rawNumber) {
         String clean = PhoneStore.stripNonDialChars(rawNumber);
         if (TextUtils.isEmpty(clean)) return;
+        hangupSeq++;
+        lastDialElapsedMs = SystemClock.elapsedRealtime();
+        callStartedElapsedMs = lastDialElapsedMs;
+        sawNonIdleBtState = false;
+        idlePollStreak = 0;
         store.setLastDialed(clean);
         callNumber = clean;
         String resolved = store.resolveName(clean);
@@ -1038,18 +1154,81 @@ public class HeadunitMasterService extends Service implements LocationListener {
     public void answerCall() {
         try { if (btFeature != null) btFeature.answerCall(); } catch (Throwable ignored) {}
         callState = STATE_ACTIVE;
+        sawNonIdleBtState = true;
         showModalAndSuppressStock();
         notifyUiChanged();
     }
 
     public void hangupCall() {
-        try {
-            sendBroadcast(new Intent("com.nwd.BluetoothEndCall"));
-            if (btFeature != null) btFeature.cancelCall();
-        } catch (Throwable ignored) {}
+        final long seq = ++hangupSeq;
+        final boolean quickHangup = (SystemClock.elapsedRealtime() - lastDialElapsedMs) < 4000L;
         recordFinishedCall();
         clearCallState();
         notifyUiChanged();
+
+        if (voipServer != null) {
+            voipServer.sendControlToPhone("hangup_call");
+        }
+        contactIoExec.execute(new Runnable() {
+            @Override public void run() {
+                int[] delaysMs = quickHangup ? new int[]{0, 300, 450, 650, 900} : new int[]{0, 350, 650};
+                boolean sawActiveOrOutgoing = false;
+                for (int i = 0; i < delaysMs.length; i++) {
+                    if (hangupSeq != seq) break;
+                    if (delaysMs[i] > 0) {
+                        try { Thread.sleep(delaysMs[i]); } catch (InterruptedException ie) { break; }
+                    }
+                    if (hangupSeq != seq) break;
+                    try { sendBroadcast(new Intent("com.nwd.BluetoothEndCall")); } catch (Throwable ignored) {}
+                    try {
+                        if (btFeature != null && btFeature.isAlive()) {
+                            int stBefore = btFeature.getCallState();
+                            if (stBefore != STATE_IDLE) sawActiveOrOutgoing = true;
+                            btFeature.cancelCall();
+                            int stAfter = btFeature.getCallState();
+                            long sinceDial = SystemClock.elapsedRealtime() - lastDialElapsedMs;
+                            if (stAfter == STATE_IDLE && (!quickHangup || sawActiveOrOutgoing || sinceDial >= 2400L)) {
+                                break;
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                handler.post(new Runnable() {
+                    @Override public void run() { scheduleCallLogRefresh(); }
+                });
+            }
+        });
+    }
+
+    private void scheduleCallLogRefresh() {
+        handler.postDelayed(new Runnable() {
+            @Override public void run() { requestCallLogSync(); }
+        }, 1800L);
+    }
+
+    public void requestCallLogSync() {
+        lastCallLogSyncMs = SystemClock.elapsedRealtime();
+        try {
+            if (btFeature != null && btFeature.isAlive() && hfpConnected) {
+                btFeature.getCallLogCB();
+            }
+        } catch (Throwable ignored) {}
+        if (voipServer != null) {
+            voipServer.sendControlToPhone("sync_calllog");
+        }
+    }
+
+    public void syncRecentsIfStale() {
+        if ((SystemClock.elapsedRealtime() - lastCallLogSyncMs) > 15_000L) {
+            requestCallLogSync();
+        }
+    }
+
+    public int mergePhoneRecents(org.json.JSONArray arr) {
+        if (store == null || arr == null) return 0;
+        int n = store.mergeSyncedRecents(arr);
+        if (n > 0) notifyUiChanged();
+        return n;
     }
 
     public void toggleMute() {

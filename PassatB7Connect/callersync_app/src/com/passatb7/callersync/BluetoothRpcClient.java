@@ -35,6 +35,7 @@ public final class BluetoothRpcClient {
     private BluetoothSocket socket;
     private OutputStream outStream;
     private Thread readerThread;
+    private volatile Context appCtx;
     private volatile boolean connected = false;
     private volatile long lastFailMs = 0L;
     public static volatile String sLastError = "";
@@ -60,6 +61,7 @@ public final class BluetoothRpcClient {
     }
 
     private boolean ensureConnected(Context ctx, boolean forceRetry, long cooldownMs) {
+        if (ctx != null) appCtx = ctx.getApplicationContext();
         if (connected && socket != null && outStream != null) return true;
         synchronized (connLock) {
             if (connected && socket != null && outStream != null) return true;
@@ -118,12 +120,20 @@ public final class BluetoothRpcClient {
                 if (line.isEmpty()) continue;
                 try {
                     JSONObject obj = new JSONObject(line);
-                    if ("rpc_resp".equals(obj.optString("type"))) {
+                    String type = obj.optString("type");
+                    if ("rpc_resp".equals(type)) {
                         String id = obj.optString("id");
                         PendingCall p = pending.remove(id);
                         if (p != null) {
                             p.response = obj;
                             p.latch.countDown();
+                        }
+                    } else if ("ctrl".equals(type)) {
+                        String act = obj.optString("action");
+                        if ("hangup_call".equals(act)) {
+                            CallerSyncNotifService.tryEndActiveCall(appCtx);
+                        } else if ("sync_calllog".equals(act)) {
+                            CallLogSyncHelper.syncNowAsync(appCtx, true);
                         }
                     }
                 } catch (Throwable ignored) {}
@@ -153,6 +163,7 @@ public final class BluetoothRpcClient {
 
     /** Sends packet ONLY if SPP is already open (or user explicitly forced BT Only mode) - never spams BC03. */
     public boolean sendPacket(Context ctx, JSONObject obj) {
+        if (ctx != null) appCtx = ctx.getApplicationContext();
         if (!isConnected()) {
             if (AssistantApiClient.getTransportMode(ctx) != AssistantApiClient.MODE_BT_ONLY) {
                 return false;

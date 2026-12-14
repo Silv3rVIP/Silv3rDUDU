@@ -46,12 +46,14 @@ public class PhoneStore {
         public final String number;
         public final String initials;
         public final int badgeColor;
+        public final String t9Digits;
 
         public ContactItem(String name, String number) {
             this.name = TextUtils.isEmpty(name) ? (number == null ? "" : number) : name.trim();
             this.number = number == null ? "" : number.trim();
             this.initials = computeInitials(this.name);
             this.badgeColor = pickBadgeColor(this.name + this.number);
+            this.t9Digits = toT9Digits(this.name);
         }
     }
 
@@ -229,14 +231,64 @@ public class PhoneStore {
         if (TextUtils.isEmpty(query)) return getContacts();
         String q = query.trim().toLowerCase(Locale.ROOT);
         String digits = stripNonDialChars(q);
+        boolean pureDigits = !digits.isEmpty() && digits.equals(q);
+        if (pureDigits && digits.length() >= 2) {
+            return searchContactsT9(digits);
+        }
         List<ContactItem> out = new ArrayList<>();
         for (ContactItem item : contacts) {
-            if (item.name.toLowerCase(Locale.ROOT).contains(q)
+            if (foldLatin(item.name).contains(foldLatin(q))
                     || (!TextUtils.isEmpty(digits) && stripNonDialChars(item.number).contains(digits))
                     || item.number.toLowerCase(Locale.ROOT).contains(q)) {
                 out.add(item);
             }
         }
+        return out;
+    }
+
+    /**
+     * Predictive T9 contact search by keypad digits (e.g. "7458452" -> "Silvija")
+     * combined with phone number digit substring matching, ranked by relevance.
+     */
+    public synchronized List<ContactItem> searchContactsT9(String rawDigits) {
+        String q = stripNonDialChars(rawDigits);
+        if (TextUtils.isEmpty(q)) return getContacts();
+        List<ContactItem> tierWordPrefix = new ArrayList<>();
+        List<ContactItem> tierNameContains = new ArrayList<>();
+        List<ContactItem> tierNumberMatch = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+
+        List<ContactItem> pool = new ArrayList<>(favorites.size() + contacts.size());
+        pool.addAll(favorites);
+        pool.addAll(contacts);
+
+        for (ContactItem item : pool) {
+            String key = primaryKey(item.number) + "|" + item.name.toLowerCase(Locale.ROOT);
+            if (!seen.add(key)) continue;
+
+            String t9 = item.t9Digits;
+            int rank = 0;
+            if (!TextUtils.isEmpty(t9)) {
+                if (t9.startsWith(q) || t9.contains(" " + q)) {
+                    rank = 1;
+                } else {
+                    String compact = t9.replace(" ", "");
+                    if (compact.startsWith(q)) rank = 1;
+                    else if (compact.contains(q)) rank = 2;
+                }
+            }
+            if (rank == 0 && stripNonDialChars(item.number).contains(q)) {
+                rank = 3;
+            }
+            if (rank == 1) tierWordPrefix.add(item);
+            else if (rank == 2) tierNameContains.add(item);
+            else if (rank == 3) tierNumberMatch.add(item);
+        }
+
+        List<ContactItem> out = new ArrayList<>(tierWordPrefix.size() + tierNameContains.size() + tierNumberMatch.size());
+        out.addAll(tierWordPrefix);
+        out.addAll(tierNameContains);
+        out.addAll(tierNumberMatch);
         return out;
     }
 
@@ -320,21 +372,105 @@ public class PhoneStore {
     }
 
     public synchronized void addRecent(String name, String number, String appSource, int callType) {
-        long now = System.currentTimeMillis();
-        if (!recents.isEmpty()) {
-            RecentItem top = recents.get(0);
-            if (now - top.timestampMs < 4000
-                    && TextUtils.equals(top.number, number == null ? "" : number)
-                    && TextUtils.equals(top.name, name == null ? "" : name)
-                    && top.callType == callType) {
+        upsertRecentInternal(name, number, appSource, callType, System.currentTimeMillis(), true);
+        saveRecents();
+    }
+
+    public synchronized void upsertSyncedRecent(String name, String number, String appSource, int callType, long timestampMs) {
+        long ts = timestampMs > 0L ? timestampMs : System.currentTimeMillis();
+        upsertRecentInternal(name, number, appSource, callType, ts, false);
+        saveRecents();
+    }
+
+    public synchronized int mergeSyncedRecents(JSONArray arr) {
+        if (arr == null || arr.length() == 0) return 0;
+        int merged = 0;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue;
+            String num = o.optString("number", "").trim();
+            String nm = o.optString("name", "").trim();
+            String app = o.optString("app", "Phone");
+            int type = o.optInt("type", TYPE_INCOMING);
+            long ts = o.optLong("ts", 0L);
+            if (TextUtils.isEmpty(num) && TextUtils.isEmpty(nm)) continue;
+            if (TextUtils.isEmpty(nm) || nm.equals(num)) {
+                String res = resolveName(num);
+                if (!TextUtils.isEmpty(res)) nm = res;
+            }
+            upsertRecentInternal(nm, num, app, type, ts > 0L ? ts : System.currentTimeMillis(), false);
+            merged++;
+        }
+        sortAndTrimRecents();
+        saveRecents();
+        return merged;
+    }
+
+    private void upsertRecentInternal(String name, String number, String appSource, int callType, long ts, boolean preferNewerInsert) {
+        String cleanNum = number == null ? "" : number.trim();
+        String cleanName = name == null ? "" : name.trim();
+        if (TextUtils.isEmpty(cleanName) && !TextUtils.isEmpty(cleanNum)) {
+            String resolved = resolveName(cleanNum);
+            cleanName = !TextUtils.isEmpty(resolved) ? resolved : cleanNum;
+        }
+        String key = primaryKey(cleanNum);
+        for (int i = 0; i < recents.size(); i++) {
+            RecentItem cur = recents.get(i);
+            String curKey = primaryKey(cur.number);
+            boolean sameNum = (!TextUtils.isEmpty(key) && key.equals(curKey))
+                    || (TextUtils.isEmpty(key) && TextUtils.equals(cleanName, cur.name));
+            if (sameNum && cur.callType == callType && Math.abs(cur.timestampMs - ts) < 120_000L) {
+                String bestName = (!TextUtils.isEmpty(cleanName) && !cleanName.equals(cleanNum)) ? cleanName : cur.name;
+                String bestNum = !TextUtils.isEmpty(cleanNum) ? cleanNum : cur.number;
+                long bestTs = Math.max(cur.timestampMs, ts);
+                String bestApp = !"Bluetooth Call".equalsIgnoreCase(cur.appSource) ? cur.appSource : appSource;
+                recents.set(i, new RecentItem(bestName, bestNum, bestApp, callType, bestTs));
+                sortAndTrimRecents();
                 return;
             }
         }
-        recents.add(0, new RecentItem(name, number, appSource, callType, now));
+        RecentItem item = new RecentItem(cleanName, cleanNum, appSource, callType, ts);
+        if (preferNewerInsert) recents.add(0, item);
+        else recents.add(item);
+        sortAndTrimRecents();
+    }
+
+    private void sortAndTrimRecents() {
+        Collections.sort(recents, new Comparator<RecentItem>() {
+            @Override public int compare(RecentItem a, RecentItem b) {
+                return Long.compare(b.timestampMs, a.timestampMs);
+            }
+        });
         while (recents.size() > MAX_RECENTS) {
             recents.remove(recents.size() - 1);
         }
-        saveRecents();
+    }
+
+    public static long parseCallLogDateMs(String raw) {
+        if (TextUtils.isEmpty(raw)) return System.currentTimeMillis();
+        String s = raw.trim();
+        if (s.matches("^\\d{10,13}$")) {
+            try {
+                long v = Long.parseLong(s);
+                return s.length() <= 10 ? v * 1000L : v;
+            } catch (Throwable ignored) {}
+        }
+        String[] fmts = {
+                "yyyyMMdd'T'HHmmss",
+                "yyyy-MM-dd HH:mm:ss",
+                "yyyy/MM/dd HH:mm:ss",
+                "dd.MM.yyyy HH:mm:ss",
+                "dd.MM.yyyy HH:mm",
+                "yyyyMMddHHmmss"
+        };
+        for (String f : fmts) {
+            try {
+                java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat(f, Locale.US);
+                java.util.Date d = sdf.parse(s);
+                if (d != null) return d.getTime();
+            } catch (Throwable ignored) {}
+        }
+        return System.currentTimeMillis();
     }
 
     public synchronized List<RecentItem> getRecents() {
@@ -438,6 +574,57 @@ public class PhoneStore {
             return ("" + parts[0].charAt(0) + parts[1].charAt(0)).toUpperCase(Locale.ROOT);
         }
         return trimmed.substring(0, Math.min(2, trimmed.length())).toUpperCase(Locale.ROOT);
+    }
+
+    private static String foldLatin(String s) {
+        if (s == null) return "";
+        String lower = s.toLowerCase(Locale.ROOT);
+        StringBuilder sb = new StringBuilder(lower.length());
+        for (int i = 0; i < lower.length(); i++) {
+            char c = lower.charAt(i);
+            switch (c) {
+                case 'č': case 'ć': case 'ç': sb.append('c'); break;
+                case 'đ': sb.append('d'); break;
+                case 'š': sb.append('s'); break;
+                case 'ž': sb.append('z'); break;
+                case 'á': case 'à': case 'ä': case 'â': sb.append('a'); break;
+                case 'é': case 'è': case 'ë': case 'ê': sb.append('e'); break;
+                case 'í': case 'ì': case 'ï': case 'î': sb.append('i'); break;
+                case 'ó': case 'ò': case 'ö': case 'ô': sb.append('o'); break;
+                case 'ú': case 'ù': case 'ü': case 'û': sb.append('u'); break;
+                case 'ñ': sb.append('n'); break;
+                default: sb.append(c); break;
+            }
+        }
+        return sb.toString();
+    }
+
+    public static String toT9Digits(String text) {
+        if (TextUtils.isEmpty(text)) return "";
+        String folded = foldLatin(text);
+        StringBuilder sb = new StringBuilder(folded.length());
+        boolean lastSpace = true;
+        for (int i = 0; i < folded.length(); i++) {
+            char c = folded.charAt(i);
+            char d = 0;
+            if (c >= '0' && c <= '9') d = c;
+            else if (c >= 'a' && c <= 'c') d = '2';
+            else if (c >= 'd' && c <= 'f') d = '3';
+            else if (c >= 'g' && c <= 'i') d = '4';
+            else if (c >= 'j' && c <= 'l') d = '5';
+            else if (c >= 'm' && c <= 'o') d = '6';
+            else if (c >= 'p' && c <= 's') d = '7';
+            else if (c >= 't' && c <= 'v') d = '8';
+            else if (c >= 'w' && c <= 'z') d = '9';
+            if (d != 0) {
+                sb.append(d);
+                lastSpace = false;
+            } else if (Character.isWhitespace(c) && !lastSpace) {
+                sb.append(' ');
+                lastSpace = true;
+            }
+        }
+        return sb.toString().trim();
     }
 
     private static int pickBadgeColor(String seed) {
