@@ -1832,22 +1832,84 @@
       });
     }
 
+    async function fetchNearestFuelStations(hintLat, hintLon) {
+      let lat = Number(hintLat || 0), lon = Number(hintLon || 0);
+      const valid = (la, lo) => (Math.abs(la) > 0.005 || Math.abs(lo) > 0.005) && Math.abs(la) <= 90 && Math.abs(lo) <= 180;
+      if (!valid(lat, lon) && navigator.geolocation) {
+        await new Promise((resolve) => {
+          navigator.geolocation.getCurrentPosition((pos) => {
+            lat = pos.coords.latitude; lon = pos.coords.longitude; resolve();
+          }, () => resolve(), { enableHighAccuracy: true, timeout: 4500, maximumAge: 60000 });
+        });
+      }
+      const hist = [];
+      const seenH = new Set();
+      for (const r of refCache) {
+        const st = (r.station || '').trim();
+        if (!st || /^auto-detected$/i.test(st)) continue;
+        const k = st.toLowerCase();
+        if (!seenH.has(k)) { seenH.add(k); hist.push({ name: st, distM: -1, fromMap: false }); if (hist.length >= 4) break; }
+      }
+      if (!valid(lat, lon)) return { stations: hist, hasCoords: false };
+      const ql = `[out:json][timeout:6];(node["amenity"="fuel"](around:3000,${lat.toFixed(6)},${lon.toFixed(6)});way["amenity"="fuel"](around:3000,${lat.toFixed(6)},${lon.toFixed(6)}););out center tags 18;`;
+      const hav = (la1, lo1, la2, lo2) => {
+        const R = 6371000, dLa = (la2 - la1) * Math.PI / 180, dLo = (lo2 - lo1) * Math.PI / 180;
+        const a = Math.sin(dLa / 2) ** 2 + Math.cos(la1 * Math.PI / 180) * Math.cos(la2 * Math.PI / 180) * Math.sin(dLo / 2) ** 2;
+        return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      };
+      let mapSt = [];
+      for (const ep of ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter']) {
+        try {
+          const resp = await fetch(ep, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' }, body: 'data=' + encodeURIComponent(ql) });
+          if (!resp.ok) continue;
+          const j = await resp.json();
+          const els = Array.isArray(j.elements) ? j.elements : [];
+          mapSt = els.map(el => {
+            const la = valid(el.lat, el.lon) ? el.lat : el.center?.lat;
+            const lo = valid(el.lat, el.lon) ? el.lon : el.center?.lon;
+            if (!valid(la, lo)) return null;
+            const t = el.tags || {};
+            let name = (t.name || '').trim();
+            const brand = (t.brand || '').trim(), op = (t.operator || '').trim(), st = (t['addr:street'] || '').trim();
+            if (name && brand && !name.toLowerCase().includes(brand.toLowerCase())) name = `${brand} · ${name}`;
+            else if (!name) name = brand ? (st ? `${brand} (${st})` : brand) : (op || (st ? `Pump · ${st}` : 'Gas Station'));
+            return { name: name.slice(0, 64), distM: hav(lat, lon, la, lo), fromMap: true };
+          }).filter(Boolean).sort((a, b) => a.distM - b.distM);
+          break;
+        } catch (_) {}
+      }
+      const out = [], seen = new Set();
+      for (const s of [...mapSt, ...hist]) {
+        const k = s.name.toLowerCase().replace(/[^a-z0-9čćžšđ]+/g, ' ').trim();
+        if (k && !seen.has(k)) { seen.add(k); out.push(s); if (out.length >= 6) break; }
+      }
+      return { stations: out, hasCoords: true };
+    }
+
     function openRefuelModal(existing = null) {
       const nowMs = Date.now();
       const initDate = existing?.ts ? toIsoDateKey(existing.ts) : (selectedDayKey || toIsoDateKey(nowMs));
-      const initOdo = (existing?.odometerKm || 0) > 0 ? existing.odometerKm : calcOdoForDateKey(initDate);
+      const fallbackOdo = Math.round(Math.max(liveDoc?.bestOdoKm || 0, totData?.runningOdoKm || 0, totData?.latestOdometerKm || 0, refCache[0]?.odometerKm || 0));
+      const initOdo = (existing?.odometerKm || 0) > 0 ? existing.odometerKm : (calcOdoForDateKey(initDate) || fallbackOdo);
+      const lastPrice = refCache.find(r => (r.pricePerL || 0) > 0.2)?.pricePerL || cfgData?.fuelPrice || 2.45;
+      const initStation = existing && !/^auto-detected$/i.test(existing.station || '') ? (existing.station || '') : '';
+      const curSym = cfgData?.currencySymbol || 'KM';
       openCrudDlg(existing ? 'Edit Refuel' : 'Log Refuel', [
         { name: 'date', label: 'Date', type: 'date', value: initDate },
         { name: 'odometerKm', label: 'Odometer (km · auto from day if 0)', type: 'number', value: initOdo || '' },
-        { name: 'liters', label: 'Liters', type: 'number', value: existing?.liters || '' },
-        { name: 'pricePerL', label: `Price / Liter (${cfgData?.currencySymbol || 'KM'})`, type: 'number', value: existing?.pricePerL || cfgData?.fuelPrice || 2.45 },
-        { name: 'station', label: 'Station', value: existing?.station || '' },
+        { name: 'liters', label: 'Liters (auto if Price & Total entered)', type: 'number', value: existing?.liters || '' },
+        { name: 'pricePerL', label: `Price / Liter (${curSym})`, type: 'number', value: existing?.pricePerL || lastPrice },
+        { name: 'totalCost', label: `Total Cost (${curSym} · auto if Liters & Price entered)`, type: 'number', value: existing?.totalCost ? Number(existing.totalCost).toFixed(2) : '' },
+        { name: 'station', label: 'Station', value: initStation },
         { name: 'fullTank', label: 'Full Tank Fill-Up', type: 'checkbox', value: existing ? !!existing.fullTank : true }
       ], async (v) => {
-        if (numOr(v.liters) <= 0 && numOr(v.odometerKm) <= 0) throw new Error('Enter liters or odometer');
+        let lit = numOr(v.liters), ppl = numOr(v.pricePerL), tot = numOr(v.totalCost);
+        if (lit <= 0 && tot > 0 && ppl > 0) lit = tot / ppl;
+        else if (tot <= 0 && lit > 0 && ppl > 0) tot = lit * ppl;
+        else if (ppl <= 0 && lit > 0 && tot > 0) ppl = tot / lit;
+        if (lit <= 0 && numOr(v.odometerKm) <= 0 && tot <= 0) throw new Error('Enter liters, total cost, or odometer');
         const ts = (existing?.ts && v.date === toIsoDateKey(existing.ts)) ? existing.ts : (Date.parse(v.date + 'T12:00:00') || existing?.ts || nowMs);
-        const lit = numOr(v.liters), ppl = numOr(v.pricePerL);
-        const odo = numOr(v.odometerKm) > 0 ? numOr(v.odometerKm) : calcOdoForDateKey(v.date);
+        const odo = numOr(v.odometerKm) > 0 ? numOr(v.odometerKm) : (calcOdoForDateKey(v.date) || fallbackOdo);
         const docId = existing?._id || ('r_' + ts);
         let calcL100 = existing?.calcL100 || 0;
         if (v.fullTank && odo > 0 && lit > 0) {
@@ -1859,10 +1921,111 @@
         }
         await setDoc(doc(db, 'users', uid, 'refuels', docId), {
           id: existing?.id || ts, ts, odometerKm: odo, liters: lit, pricePerL: ppl,
-          totalCost: lit * ppl, fullTank: v.fullTank, fuelType: 'Diesel', station: v.station, calcL100, updatedMs: Date.now()
+          totalCost: tot > 0 ? tot : (lit * ppl), fullTank: v.fullTank, fuelType: 'Diesel', station: v.station, calcL100, updatedMs: Date.now()
         }, { merge: true });
         showToast(existing ? 'Refuel updated' : 'Refuel saved');
-      }, (controls) => bindDateAutoOdo(controls, (existing?.odometerKm || 0) > 0));
+      }, (controls) => {
+        bindDateAutoOdo(controls, (existing?.odometerKm || 0) > 0);
+        const odoInp = controls.get('odometerKm'), litInp = controls.get('liters'),
+              pplInp = controls.get('pricePerL'), totInp = controls.get('totalCost'),
+              stInp = controls.get('station'), fullChk = controls.get('fullTank');
+        const prevBox = document.createElement('div');
+        prevBox.style.cssText = 'font-size:12px;font-weight:600;color:#34d399;margin-top:4px';
+        totInp.parentElement.insertAdjacentElement('afterend', prevBox);
+
+        let lastM = Number(pplInp.value) > 0 ? 'pricePerL' : null, prevM = Number(litInp.value) > 0 ? 'liters' : null, autoF = null;
+        if (lastM && prevM && !(Number(totInp.value) > 0)) {
+          totInp.value = (Number(litInp.value) * Number(pplInp.value)).toFixed(2);
+          autoF = 'totalCost';
+        }
+        const mapInps = { liters: litInp, pricePerL: pplInp, totalCost: totInp };
+        const fmtP = (p) => (Math.round(p * 1000) % 10 !== 0) ? p.toFixed(3) : p.toFixed(2);
+        const updatePrev = () => {
+          let l = Number(litInp.value) || 0, p = Number(pplInp.value) || 0, t = Number(totInp.value) || 0;
+          if (l <= 0 && t > 0 && p > 0) l = t / p;
+          else if (t <= 0 && l > 0 && p > 0) t = l * p;
+          else if (p <= 0 && l > 0 && t > 0) p = t / l;
+          if (l <= 0 && t <= 0) { prevBox.style.color = '#94a3b8'; prevBox.textContent = 'Enter any 2 of: Liters, Price/L, Total — 3rd calculates live'; return; }
+          let txt = `${l.toFixed(2)} L × ${fmtP(p)} ${curSym} = ${t.toFixed(2)} ${curSym}`;
+          const curO = Number(odoInp.value) || 0;
+          const prevFull = refCache.find(r => r._id !== existing?._id && r.fullTank !== false && (r.odometerKm || 0) > 0 && r.odometerKm < curO);
+          if (fullChk.checked && prevFull && curO > prevFull.odometerKm + 10 && l > 0.5) {
+            const dk = curO - prevFull.odometerKm;
+            txt += ` · ${((l / dk) * 100).toFixed(2)} L/100 (+${Math.round(dk)} km)`;
+          }
+          prevBox.style.color = '#34d399';
+          prevBox.textContent = txt;
+        };
+        const onEdit = (f) => {
+          mapInps[f].style.color = '';
+          if (autoF === f) autoF = null;
+          if (lastM !== f) { prevM = lastM; lastM = f; }
+          if (!(Number(mapInps[f].value) > 0)) {
+            if (autoF) { mapInps[autoF].value = ''; mapInps[autoF].style.color = ''; autoF = null; }
+            updatePrev(); return;
+          }
+          let partner = prevM;
+          if (!partner || partner === f || !(Number(mapInps[partner].value) > 0)) {
+            partner = ['pricePerL', 'liters', 'totalCost'].find(k => k !== f && k !== autoF && Number(mapInps[k].value) > 0);
+          }
+          if (partner) {
+            const target = ['liters', 'pricePerL', 'totalCost'].find(k => k !== f && k !== partner);
+            const l = Number(litInp.value) || 0, p = Number(pplInp.value) || 0, t = Number(totInp.value) || 0;
+            let val = null;
+            if (target === 'liters' && t > 0 && p > 0) val = (t / p).toFixed(2);
+            else if (target === 'totalCost' && l > 0 && p > 0) val = (l * p).toFixed(2);
+            else if (target === 'pricePerL' && t > 0 && l > 0) val = fmtP(t / l);
+            if (val !== null) {
+              mapInps[target].value = val;
+              mapInps[target].style.color = '#34d399';
+              autoF = target;
+            }
+          }
+          updatePrev();
+        };
+        litInp.addEventListener('input', () => onEdit('liters'));
+        pplInp.addEventListener('input', () => onEdit('pricePerL'));
+        totInp.addEventListener('input', () => onEdit('totalCost'));
+        odoInp.addEventListener('input', updatePrev);
+        fullChk.addEventListener('change', updatePrev);
+        updatePrev();
+
+        const stWrap = document.createElement('div');
+        stWrap.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px';
+        const btnNearest = document.createElement('button');
+        btnNearest.type = 'button';
+        btnNearest.className = 'sec';
+        btnNearest.style.cssText = 'padding:4px 9px;font-size:11px';
+        btnNearest.textContent = '📍 Nearest Station';
+        const chipsHost = document.createElement('div');
+        chipsHost.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px';
+        stWrap.append(btnNearest, chipsHost);
+        stInp.parentElement.insertAdjacentElement('afterend', stWrap);
+
+        const runLookup = async (autoFill) => {
+          btnNearest.textContent = '⏳ Finding...';
+          const hintLat = liveDoc?.lat || tripsCache[0]?.endLat || 0;
+          const hintLon = liveDoc?.lon || tripsCache[0]?.endLon || 0;
+          const res = await fetchNearestFuelStations(hintLat, hintLon);
+          btnNearest.textContent = '📍 Nearest Station';
+          chipsHost.innerHTML = '';
+          res.stations.forEach((s, idx) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'sec';
+            b.style.cssText = 'padding:4px 8px;font-size:11px;' + (s.fromMap && idx === 0 ? 'border-color:#10b981;color:#34d399;' : '');
+            const distTxt = s.fromMap ? (s.distM < 950 ? ` (${Math.round(s.distM)}m)` : ` (${(s.distM / 1000).toFixed(1)}km)`) : '';
+            b.textContent = s.name + distTxt;
+            b.onclick = () => { stInp.value = s.name; };
+            chipsHost.appendChild(b);
+          });
+          if (autoFill && !stInp.value.trim() && res.stations[0]?.fromMap && res.stations[0].distM <= 2000) {
+            stInp.value = res.stations[0].name;
+          }
+        };
+        btnNearest.onclick = () => runLookup(true);
+        runLookup(!initStation);
+      });
     }
 
     function openExpenseModal(existing = null) {

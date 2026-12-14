@@ -15,6 +15,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -24,8 +25,11 @@ import com.passatb7.headunit.DrivingCalendarView;
 import com.passatb7.headunit.HeadunitMasterService;
 import com.passatb7.headunit.TripDatabase;
 import com.passatb7.headunit.UiKit;
+import com.passatb7.shared.FuelCalcBinder;
+import com.passatb7.shared.SharedFuelStationFinder;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -549,19 +553,127 @@ public final class GarageHubView extends LinearLayout {
     // ---- Structured Modals ----
 
     private void showRefuelModal(final TripDatabase db, final CarTelemetry t, final JSONObject existing) {
-        Context c = getContext();
+        final Context c = getContext();
         LinearLayout box = makeModalCol(c);
-        double curOdo = Math.max(t.canTotalMileageKm, db.getGarageSummary(t).latestOdometerKm);
-        final EditText etOdo = addField(box, "Odometer (km)", existing != null ? String.valueOf(Math.round(existing.optDouble("odometerKm"))) : String.valueOf(Math.round(curOdo)), InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        final EditText etLit = addField(box, "Liters", existing != null ? String.format(Locale.US, "%.2f", existing.optDouble("liters")) : "", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        final EditText etPpl = addField(box, "Price / L (" + t.currencySymbol + ")", existing != null && existing.optDouble("pricePerL") > 0 ? String.format(Locale.US, "%.2f", existing.optDouble("pricePerL")) : String.format(Locale.US, "%.2f", t.defaultFuelPrice), InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        final EditText etTot = addField(box, "Total Cost (leave blank to auto-calc)", "", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        final EditText etStation = addField(box, "Station (e.g. Petrol, INA, Nestro)", existing != null && !"Auto-Detected".equals(existing.optString("station")) ? existing.optString("station") : "", InputType.TYPE_CLASS_TEXT);
+        final JSONObject gar = db.getGarageJson(t);
+        final JSONArray refsHist = gar != null ? gar.optJSONArray("refuels") : new JSONArray();
+        TripDatabase.ActiveTripSummary aSum = db.getSummary(t);
+        double curOdo = Math.max(t.canTotalMileageKm, Math.max(db.getGarageSummary(t).latestOdometerKm, aSum != null ? aSum.bestOdoKm : 0.0));
+        double initOdo = existing != null && existing.optDouble("odometerKm", 0.0) > 0
+                ? existing.optDouble("odometerKm") : curOdo;
+        String initLit = existing != null && existing.optDouble("liters", 0.0) > 0
+                ? String.format(Locale.US, "%.2f", existing.optDouble("liters")) : "";
+        String initPpl = existing != null && existing.optDouble("pricePerL", 0.0) > 0
+                ? String.format(Locale.US, "%.3f", existing.optDouble("pricePerL"))
+                : String.format(Locale.US, "%.2f", t.defaultFuelPrice);
+        String initTot = existing != null && existing.optDouble("totalCost", 0.0) > 0
+                ? String.format(Locale.US, "%.2f", existing.optDouble("totalCost")) : "";
+        String initStation = existing != null && !"Auto-Detected".equalsIgnoreCase(existing.optString("station"))
+                ? existing.optString("station") : "";
+
+        final EditText etOdo = addField(box, "Odometer (km)", initOdo > 0 ? String.valueOf(Math.round(initOdo)) : "", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        final EditText etLit = addField(box, "Liters (auto if Price & Total entered)", initLit, InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        final EditText etPpl = addField(box, "Price / L (" + t.currencySymbol + ")", initPpl, InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        final EditText etTot = addField(box, "Total Cost (" + t.currencySymbol + " — auto if Liters & Price entered)", initTot, InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+
+        TextView tvPreview = new TextView(c);
+        tvPreview.setTextSize(12);
+        tvPreview.setTypeface(Typeface.DEFAULT_BOLD);
+        tvPreview.setPadding(0, UiKit.dp(c, 6), 0, UiKit.dp(c, 4));
+        box.addView(tvPreview);
+
+        LinearLayout stRow = new LinearLayout(c);
+        stRow.setOrientation(HORIZONTAL);
+        stRow.setGravity(Gravity.BOTTOM);
+        final EditText etStation = new EditText(c);
+        etStation.setHint("Station (auto-detect or tap chip)");
+        etStation.setText(initStation);
+        etStation.setInputType(InputType.TYPE_CLASS_TEXT);
+        etStation.setSingleLine(true);
+        stRow.addView(etStation, new LayoutParams(0, -2, 1f));
+        Button btnNearest = UiKit.makeBtn(c, "📍 Nearest", 0xFF1E3A8A, UiKit.ACCENT_CYAN);
+        LayoutParams bnLp = new LayoutParams(-2, UiKit.dp(c, 40));
+        bnLp.leftMargin = UiKit.dp(c, 8);
+        stRow.addView(btnNearest, bnLp);
+        box.addView(stRow);
+
+        final TextView tvStHint = new TextView(c);
+        tvStHint.setTextColor(UiKit.TEXT_SECONDARY);
+        tvStHint.setTextSize(11);
+        tvStHint.setPadding(0, UiKit.dp(c, 4), 0, UiKit.dp(c, 4));
+        box.addView(tvStHint);
+
+        HorizontalScrollView chipScroll = new HorizontalScrollView(c);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        final LinearLayout chipsRow = new LinearLayout(c);
+        chipsRow.setOrientation(HORIZONTAL);
+        chipScroll.addView(chipsRow);
+        box.addView(chipScroll, new LayoutParams(-1, -2));
+
         final EditText etNotes = addField(box, "Notes", existing != null ? existing.optString("notes") : "", InputType.TYPE_CLASS_TEXT);
         final CheckBox cbFull = new CheckBox(c);
         cbFull.setText("Full Tank Fill");
         cbFull.setChecked(existing == null || existing.optBoolean("fullTank", true));
         box.addView(cbFull);
+
+        double prevFullOdo = 0.0;
+        long exId = existing != null ? existing.optLong("id", -1L) : -1L;
+        if (refsHist != null) {
+            for (int i = 0; i < refsHist.length(); i++) {
+                JSONObject r = refsHist.optJSONObject(i);
+                if (r == null || (exId > 0 && r.optLong("id", -1L) == exId)) continue;
+                if (r.optBoolean("fullTank", true) && r.optDouble("odometerKm", 0.0) > prevFullOdo) {
+                    prevFullOdo = r.optDouble("odometerKm", 0.0);
+                }
+            }
+        }
+        FuelCalcBinder.attach(etLit, etPpl, etTot, etOdo, cbFull, tvPreview,
+                t.currencySymbol, prevFullOdo, etLit.getCurrentTextColor(), UiKit.ACCENT_GREEN);
+
+        final Runnable runStationLookup = new Runnable() {
+            @Override public void run() {
+                tvStHint.setText("Finding nearest gas station...");
+                SharedFuelStationFinder.findStationsAsync(c, t.lat, t.lon, refsHist, false,
+                        new SharedFuelStationFinder.Callback() {
+                            @Override public void onResult(SharedFuelStationFinder.LookupResult res) {
+                                chipsRow.removeAllViews();
+                                List<SharedFuelStationFinder.StationCandidate> items = res.stations;
+                                for (int i = 0; i < items.size(); i++) {
+                                    final SharedFuelStationFinder.StationCandidate sc = items.get(i);
+                                    Button b = UiKit.makeBtn(c, sc.displayChip(),
+                                            sc.fromMap && i == 0 ? 0xFF065F46 : 0xFF1E293B, UiKit.BORDER_SUBTLE);
+                                    b.setTextSize(11);
+                                    b.setOnClickListener(new OnClickListener() {
+                                        @Override public void onClick(View v) {
+                                            etStation.setText(sc.name);
+                                            etStation.setSelection(sc.name.length());
+                                        }
+                                    });
+                                    LayoutParams lp = new LayoutParams(-2, UiKit.dp(c, 34));
+                                    if (i > 0) lp.leftMargin = UiKit.dp(c, 6);
+                                    chipsRow.addView(b, lp);
+                                }
+                                String curSt = etStation.getText().toString().trim();
+                                SharedFuelStationFinder.StationCandidate top = items.isEmpty() ? null : items.get(0);
+                                if ((curSt.isEmpty() || "Auto-Detected".equalsIgnoreCase(curSt))
+                                        && top != null && top.fromMap && top.distanceM <= 2000.0) {
+                                    etStation.setText(top.name);
+                                    tvStHint.setText("Auto-selected nearest: " + top.displayChip());
+                                } else if (top != null && top.fromMap) {
+                                    tvStHint.setText("Nearest: " + top.displayChip() + " · tap chip to fill");
+                                } else if (!items.isEmpty()) {
+                                    tvStHint.setText("Recent stations — tap chip to fill");
+                                } else {
+                                    tvStHint.setText("Waiting for GPS or enter station name");
+                                }
+                            }
+                        });
+            }
+        };
+        btnNearest.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) { runStationLookup.run(); }
+        });
+        runStationLookup.run();
 
         ScrollView sv = new ScrollView(c);
         sv.addView(box);
@@ -571,10 +683,16 @@ public final class GarageHubView extends LinearLayout {
                 .setPositiveButton("Save", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
                         double odo = parseD(etOdo.getText().toString(), 0);
-                        double lit = parseD(etLit.getText().toString(), 0);
-                        double ppl = parseD(etPpl.getText().toString(), 0);
-                        double tot = parseD(etTot.getText().toString(), 0);
-                        if (lit <= 0.1) { Toast.makeText(getContext(), "Enter valid liters", Toast.LENGTH_SHORT).show(); return; }
+                        double[] resolved = FuelCalcBinder.resolveRefuelTriple(
+                                parseD(etLit.getText().toString(), 0),
+                                parseD(etPpl.getText().toString(), 0),
+                                parseD(etTot.getText().toString(), 0));
+                        double lit = resolved[0], ppl = resolved[1], tot = resolved[2];
+                        if (lit <= 0.1 && tot <= 0.1) {
+                            Toast.makeText(getContext(), "Enter liters or total cost", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        if (ppl > 0.2) t.defaultFuelPrice = (float) ppl;
                         if (existing != null) db.deleteRefuel(existing.optLong("id"));
                         long ts = existing != null && existing.optLong("ts") > 0 ? existing.optLong("ts") : System.currentTimeMillis();
                         db.addRefuelAt(ts, odo, lit, ppl, tot, cbFull.isChecked(), "Diesel",

@@ -7,6 +7,7 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.text.TextUtils;
+import com.passatb7.shared.FuelCalcBinder;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
@@ -2464,18 +2465,18 @@ public final class TripDatabase extends SQLiteOpenHelper {
     public synchronized long addRefuelAt(long tsMs, double odoKm, double liters, double pricePerL, double totalCost,
                                          boolean fullTank, String fuelType, String station, String notes) {
         long cleanTs = tsMs > 0 ? tsMs : System.currentTimeMillis();
+        double[] resolved = FuelCalcBinder.resolveRefuelTriple(liters, pricePerL, totalCost);
+        double lit = resolved[0], p = resolved[1], tot = resolved[2];
         SQLiteDatabase db = getWritableDatabase();
         try (Cursor dup = db.rawQuery(
                 "SELECT id FROM refuels WHERE CAST(ts/60000 AS INTEGER)=CAST(? AS INTEGER) AND CAST(ROUND(liters*100) AS INTEGER)=CAST(? AS INTEGER) LIMIT 1",
-                new String[]{String.valueOf(cleanTs / 60000L), String.valueOf(Math.round(liters * 100.0))})) {
+                new String[]{String.valueOf(cleanTs / 60000L), String.valueOf(Math.round(lit * 100.0))})) {
             if (dup.moveToFirst()) return dup.getLong(0);
         } catch (Throwable ignored) {}
         ContentValues cv = new ContentValues();
         cv.put("ts", cleanTs);
         cv.put("odometer_km", odoKm);
-        cv.put("liters", liters);
-        double p = pricePerL > 0 ? pricePerL : (liters > 0 && totalCost > 0 ? totalCost / liters : 0);
-        double tot = totalCost > 0 ? totalCost : (liters * p);
+        cv.put("liters", lit);
         cv.put("price_per_liter", p);
         cv.put("total_cost", tot);
         cv.put("full_tank", fullTank ? 1 : 0);
@@ -2484,11 +2485,15 @@ public final class TripDatabase extends SQLiteOpenHelper {
         cv.put("notes", notes == null ? "" : notes);
         cv.put("updated_ms", System.currentTimeMillis());
         long id = db.insert("refuels", null, cv);
+        if (p > 0.2 && !"Auto-Detected".equalsIgnoreCase(station)) {
+            ctx.getSharedPreferences("passatb7_car_cfg", Context.MODE_PRIVATE)
+                    .edit().putFloat("fuel_price", (float) p).apply();
+        }
         if (odoKm > runningOdoKm) {
             runningOdoKm = odoKm;
             persistRunningOdo();
         }
-        logEvent("INFO", "FUEL", String.format("Refuel %.1f L @ %.0f km (%.2f)", liters, odoKm, tot));
+        logEvent("INFO", "FUEL", String.format("Refuel %.1f L @ %.0f km (%.2f)", lit, odoKm, tot));
         FirebaseCloudClient.requestCloudSyncSoon(ctx, null, this);
         return id;
     }

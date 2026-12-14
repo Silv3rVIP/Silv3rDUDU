@@ -45,6 +45,8 @@ import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
+import com.passatb7.shared.FuelCalcBinder;
+import com.passatb7.shared.SharedFuelStationFinder;
 import java.io.File;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -111,8 +113,15 @@ public class MainActivity extends Activity {
     private Button btnFormFuelTab, btnFormServiceTab;
     private int activeServiceForm = 1; // 0=collapsed, 1=fuel, 2=service/notes
     private LinearLayout inlineFuelFormBox, inlineServiceFormBox;
-    private EditText etInlineFuelOdo, etInlineFuelLit, etInlineFuelPrice, etInlineFuelStation;
+    private EditText etInlineFuelOdo, etInlineFuelLit, etInlineFuelPrice, etInlineFuelTot, etInlineFuelStation;
+    private TextView tvInlineFuelCalc, tvInlineFuelStationHint;
+    private LinearLayout inlineFuelStationsRow;
+    private FuelCalcBinder inlineFuelCalcBinder;
     private CheckBox cbInlineFuelFull;
+    private EditText pendingStationTarget = null;
+    private TextView pendingStationHintTarget = null;
+    private LinearLayout pendingStationChipsTarget = null;
+    private JSONArray pendingStationRefsHistory = null;
     private Spinner spInlineSvcCat;
     private EditText etInlineSvcDate, etInlineSvcTitle, etInlineSvcCost, etInlineSvcOdo, etInlineSvcDue, etInlineSvcNotes;
     private String inlineReceiptPath = "";
@@ -124,6 +133,7 @@ public class MainActivity extends Activity {
     private static final int REQ_HISTORY_IMPORT = 303;
     private static final int REQ_CAR_PHOTO_UPLOAD = 304;
     private static final int REQ_CAR_3D_MODEL = 305;
+    private static final int REQ_PERM_FUEL_LOC = 4812;
 
     private String pendingReceiptPath = "";
     private TextView tvPendingReceiptLbl;
@@ -217,6 +227,8 @@ public class MainActivity extends Activity {
         FirebaseCloudClient.installCrashHandler(this, "phone", com.passatb7.BuildStamp.BUILD_DATE);
         CloudAlertJobService.schedule(this);
         cacheDb = PhoneCacheDb.get(this);
+        double cachedFp = parseD(cacheDb.getMeta("last_fuel_price", ""), 0.0);
+        if (cachedFp > 0.2) curFuelPrice = cachedFp;
         buildShellUi();
         autoDetectHeadunitBt();
         requestEssentialPhonePermissions();
@@ -370,6 +382,12 @@ public class MainActivity extends Activity {
         if (requestCode == 101 && grantResults != null && grantResults.length > 0
                 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
             pickHeadunitBtDevice();
+        } else if (requestCode == REQ_PERM_FUEL_LOC && grantResults != null && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            if (pendingStationTarget != null) {
+                lookupStationsInto(pendingStationTarget, pendingStationHintTarget, pendingStationChipsTarget,
+                        pendingStationRefsHistory, false, true);
+            }
         }
     }
 
@@ -1171,8 +1189,45 @@ public class MainActivity extends Activity {
         LinearLayout fRow2 = row2();
         etInlineFuelPrice = inlineField(fRow2, "Price / Liter (" + curSym + ")", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL,
                 String.format(Locale.US, "%.2f", curFuelPrice), 0);
-        etInlineFuelStation = inlineField(fRow2, "Station", InputType.TYPE_CLASS_TEXT, "", dp(8));
+        etInlineFuelTot = inlineField(fRow2, "Total Cost (" + curSym + ")", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, "", dp(8));
         inlineFuelFormBox.addView(fRow2, cardLp(dp(8)));
+
+        tvInlineFuelCalc = new TextView(this);
+        tvInlineFuelCalc.setText("Enter any 2 of: Liters, Price/L, Total — 3rd calculates live");
+        tvInlineFuelCalc.setTextColor(TEXT_MUTED);
+        tvInlineFuelCalc.setTextSize(11);
+        tvInlineFuelCalc.setTypeface(Typeface.DEFAULT_BOLD);
+        tvInlineFuelCalc.setPadding(dp(4), dp(8), dp(4), dp(2));
+        inlineFuelFormBox.addView(tvInlineFuelCalc);
+
+        LinearLayout stRow = new LinearLayout(this);
+        stRow.setOrientation(LinearLayout.HORIZONTAL);
+        stRow.setGravity(Gravity.BOTTOM);
+        etInlineFuelStation = inlineField(stRow, "Station (auto-detect or tap chip)", InputType.TYPE_CLASS_TEXT, "", 0);
+        Button btnFindSt = chipBtn("📍 Nearest", 0xFF1E3A8A, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                JSONArray refsHist = getCachedRefuelsArray();
+                lookupStationsInto(etInlineFuelStation, tvInlineFuelStationHint, inlineFuelStationsRow, refsHist, true, true);
+            }
+        });
+        LinearLayout.LayoutParams bsLp = new LinearLayout.LayoutParams(-2, dp(44));
+        bsLp.leftMargin = dp(8);
+        stRow.addView(btnFindSt, bsLp);
+        inlineFuelFormBox.addView(stRow, cardLp(dp(6)));
+
+        tvInlineFuelStationHint = new TextView(this);
+        tvInlineFuelStationHint.setText("Tap 📍 Nearest or start typing to auto-detect station & odometer");
+        tvInlineFuelStationHint.setTextColor(TEXT_MUTED);
+        tvInlineFuelStationHint.setTextSize(10);
+        tvInlineFuelStationHint.setPadding(dp(2), dp(6), dp(2), dp(4));
+        inlineFuelFormBox.addView(tvInlineFuelStationHint);
+
+        HorizontalScrollView stChipScroll = new HorizontalScrollView(this);
+        stChipScroll.setHorizontalScrollBarEnabled(false);
+        inlineFuelStationsRow = new LinearLayout(this);
+        inlineFuelStationsRow.setOrientation(LinearLayout.HORIZONTAL);
+        stChipScroll.addView(inlineFuelStationsRow);
+        inlineFuelFormBox.addView(stChipScroll, new LinearLayout.LayoutParams(-1, -2));
 
         cbInlineFuelFull = new CheckBox(this);
         cbInlineFuelFull.setText("Full Tank Fill-Up (calculates L/100km)");
@@ -1184,6 +1239,22 @@ public class MainActivity extends Activity {
         }
         cbInlineFuelFull.setPadding(dp(4), dp(10), 0, dp(10));
         inlineFuelFormBox.addView(cbInlineFuelFull);
+
+        inlineFuelCalcBinder = FuelCalcBinder.attach(
+                etInlineFuelLit, etInlineFuelPrice, etInlineFuelTot,
+                etInlineFuelOdo, cbInlineFuelFull, tvInlineFuelCalc,
+                curSym, getLastFullRefuelOdoKm(null), 0xFFF8FAFC, ACCENT_GREEN);
+
+        View.OnFocusChangeListener fuelFocusPrep = new View.OnFocusChangeListener() {
+            @Override public void onFocusChange(View v, boolean hasFocus) {
+                if (hasFocus) ensureInlineFuelDefaults(TextUtils.isEmpty(etInlineFuelStation.getText().toString().trim()));
+            }
+        };
+        etInlineFuelOdo.setOnFocusChangeListener(fuelFocusPrep);
+        etInlineFuelLit.setOnFocusChangeListener(fuelFocusPrep);
+        etInlineFuelPrice.setOnFocusChangeListener(fuelFocusPrep);
+        etInlineFuelTot.setOnFocusChangeListener(fuelFocusPrep);
+        etInlineFuelStation.setOnFocusChangeListener(fuelFocusPrep);
 
         inlineFuelFormBox.addView(actionBtn("Save Fuel Fill-Up", ACCENT_GREEN, new View.OnClickListener() {
             @Override public void onClick(View v) { submitInlineFuelForm(); }
@@ -1543,6 +1614,9 @@ public class MainActivity extends Activity {
             btnFormServiceTab.setBackground(bg);
             btnFormServiceTab.setTextColor(mode == 2 ? Color.WHITE : 0xFFCBD5E1);
         }
+        if (mode == 1) {
+            ensureInlineFuelDefaults(true);
+        }
     }
 
     private EditText inlineField(LinearLayout parentRow, String label, int inputType, String def, int leftMarginPx) {
@@ -1586,25 +1660,202 @@ public class MainActivity extends Activity {
     private void submitInlineFuelForm() {
         try {
             double odo = parseD(etInlineFuelOdo.getText().toString(), 0);
-            if (odo <= 0 && latestOdometerKm > 0) odo = latestOdometerKm;
-            double lit = parseD(etInlineFuelLit.getText().toString(), 0);
-            double ppl = parseD(etInlineFuelPrice.getText().toString(), curFuelPrice);
-            if (lit <= 0 && odo <= 0) {
-                Toast.makeText(this, "Enter fuel liters or odometer km", Toast.LENGTH_SHORT).show();
+            if (odo <= 0) odo = getBestCurrentOdometerKm();
+            double rawLit = parseD(etInlineFuelLit.getText().toString(), 0);
+            double rawPpl = parseD(etInlineFuelPrice.getText().toString(), curFuelPrice);
+            double rawTot = etInlineFuelTot != null ? parseD(etInlineFuelTot.getText().toString(), 0) : 0.0;
+            double[] resolved = FuelCalcBinder.resolveRefuelTriple(rawLit, rawPpl, rawTot);
+            double lit = resolved[0], ppl = resolved[1], tot = resolved[2];
+            if (lit <= 0 && odo <= 0 && tot <= 0) {
+                Toast.makeText(this, "Enter liters or total cost", Toast.LENGTH_SHORT).show();
                 return;
+            }
+            if (ppl > 0.2) {
+                curFuelPrice = ppl;
+                if (cacheDb != null) cacheDb.putMeta("last_fuel_price", String.valueOf(ppl));
             }
             JSONObject payload = new JSONObject();
             payload.put("odometerKm", odo);
             payload.put("liters", lit);
             payload.put("pricePerL", ppl);
-            payload.put("totalCost", lit * ppl);
+            payload.put("totalCost", tot > 0 ? tot : (lit * ppl));
             payload.put("fullTank", cbInlineFuelFull != null && cbInlineFuelFull.isChecked());
             payload.put("fuelType", "Diesel");
             payload.put("station", etInlineFuelStation.getText().toString().trim());
             postGarageCmd("/api/refuel/add", payload, "Fuel fill-up saved!");
-            etInlineFuelLit.setText("");
+            if (inlineFuelCalcBinder != null) {
+                inlineFuelCalcBinder.resetManualState(curFuelPrice);
+            } else {
+                etInlineFuelLit.setText("");
+                if (etInlineFuelTot != null) etInlineFuelTot.setText("");
+            }
             etInlineFuelStation.setText("");
+            ensureInlineFuelDefaults(false);
         } catch (Throwable ignored) {}
+    }
+
+    private double getBestCurrentOdometerKm() {
+        double best = latestOdometerKm;
+        if (drivingCalendar != null && drivingCalendar.getTotalCalcOdoKm() > best) {
+            best = drivingCalendar.getTotalCalcOdoKm();
+        }
+        JSONObject g = lastGarageObj != null ? lastGarageObj : (cacheDb != null ? cacheDb.getCachedGarage() : null);
+        if (g != null) {
+            best = Math.max(best, Math.max(g.optDouble("latestOdometerKm", 0.0), g.optDouble("runningOdoKm", 0.0)));
+            JSONArray refs = g.optJSONArray("refuels");
+            if (refs != null) {
+                for (int i = 0; i < refs.length(); i++) {
+                    JSONObject r = refs.optJSONObject(i);
+                    if (r != null) best = Math.max(best, r.optDouble("odometerKm", 0.0));
+                }
+            }
+        }
+        if (lastTripsArr != null) {
+            for (int i = 0; i < Math.min(20, lastTripsArr.length()); i++) {
+                JSONObject tr = lastTripsArr.optJSONObject(i);
+                if (tr != null) {
+                    best = Math.max(best, Math.max(tr.optDouble("endOdoKm", 0.0), tr.optDouble("startOdoKm", 0.0)));
+                }
+            }
+        }
+        return best > 0.0 ? Math.round(best) : 0.0;
+    }
+
+    private JSONArray getCachedRefuelsArray() {
+        JSONObject g = lastGarageObj != null ? lastGarageObj : (cacheDb != null ? cacheDb.getCachedGarage() : null);
+        return g != null ? g.optJSONArray("refuels") : new JSONArray();
+    }
+
+    private double getLastFullRefuelOdoKm(JSONObject excluding) {
+        JSONArray refs = getCachedRefuelsArray();
+        if (refs == null) return 0.0;
+        long exId = excluding != null ? excluding.optLong("id", -1L) : -1L;
+        String exDoc = excluding != null ? excluding.optString("_docId", "") : "";
+        double best = 0.0;
+        for (int i = 0; i < refs.length(); i++) {
+            JSONObject r = refs.optJSONObject(i);
+            if (r == null) continue;
+            if (exId > 0 && r.optLong("id", -1L) == exId) continue;
+            if (!exDoc.isEmpty() && exDoc.equals(r.optString("_docId", ""))) continue;
+            if (r.optBoolean("fullTank", true) && r.optDouble("odometerKm", 0.0) > best) {
+                best = r.optDouble("odometerKm", 0.0);
+            }
+        }
+        return best;
+    }
+
+    private double[] getBestFuelCoords() {
+        if (SharedFuelStationFinder.isValidCoords(lastCarLat, lastCarLon)) {
+            return new double[]{lastCarLat, lastCarLon};
+        }
+        if (SharedFuelStationFinder.isValidCoords(lastParkedLat, lastParkedLon)) {
+            return new double[]{lastParkedLat, lastParkedLon};
+        }
+        if (lastTripsArr != null && lastTripsArr.length() > 0) {
+            JSONObject latest = lastTripsArr.optJSONObject(0);
+            if (latest != null) {
+                double eLat = latest.optDouble("endLat", 0.0), eLon = latest.optDouble("endLon", 0.0);
+                if (SharedFuelStationFinder.isValidCoords(eLat, eLon)) return new double[]{eLat, eLon};
+                double sLat = latest.optDouble("startLat", 0.0), sLon = latest.optDouble("startLon", 0.0);
+                if (SharedFuelStationFinder.isValidCoords(sLat, sLon)) return new double[]{sLat, sLon};
+            }
+        }
+        return new double[]{0.0, 0.0};
+    }
+
+    private void ensureInlineFuelDefaults(boolean refreshStations) {
+        double bestOdo = getBestCurrentOdometerKm();
+        if (bestOdo > 0 && etInlineFuelOdo != null && TextUtils.isEmpty(etInlineFuelOdo.getText().toString().trim())) {
+            etInlineFuelOdo.setText(String.format(Locale.US, "%.0f", bestOdo));
+        }
+        if (etInlineFuelPrice != null && TextUtils.isEmpty(etInlineFuelPrice.getText().toString().trim()) && curFuelPrice > 0.2) {
+            etInlineFuelPrice.setText(String.format(Locale.US, "%.2f", curFuelPrice));
+        }
+        if (inlineFuelCalcBinder != null) {
+            inlineFuelCalcBinder.updateContext(getLastFullRefuelOdoKm(null), curSym);
+        }
+        if (refreshStations && etInlineFuelStation != null) {
+            lookupStationsInto(etInlineFuelStation, tvInlineFuelStationHint, inlineFuelStationsRow,
+                    getCachedRefuelsArray(), false, true);
+        }
+    }
+
+    private void lookupStationsInto(final EditText etStation, final TextView tvHint,
+                                    final LinearLayout chipsRow, final JSONArray refsHistory,
+                                    final boolean forceRefresh, final boolean autoFillIfBlank) {
+        if (etStation == null || chipsRow == null) return;
+        double[] hintCoords = getBestFuelCoords();
+        double[] resolved = SharedFuelStationFinder.resolveCoordinates(this, hintCoords[0], hintCoords[1]);
+        if (forceRefresh && !SharedFuelStationFinder.isValidCoords(resolved[0], resolved[1])
+                && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED
+                && checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            pendingStationTarget = etStation;
+            pendingStationHintTarget = tvHint;
+            pendingStationChipsTarget = chipsRow;
+            pendingStationRefsHistory = refsHistory;
+            try {
+                requestPermissions(new String[]{
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                }, REQ_PERM_FUEL_LOC);
+            } catch (Throwable ignored) {}
+        }
+
+        populateStationChips(chipsRow, etStation,
+                SharedFuelStationFinder.extractRecentStations(refsHistory, 4));
+        if (tvHint != null) {
+            tvHint.setText(SharedFuelStationFinder.isValidCoords(resolved[0], resolved[1])
+                    ? "Looking up nearest gas station to your location..."
+                    : "Showing recent stations (connect to car or allow GPS for nearest pump)");
+        }
+
+        SharedFuelStationFinder.findStationsAsync(this, hintCoords[0], hintCoords[1], refsHistory, forceRefresh,
+                new SharedFuelStationFinder.Callback() {
+                    @Override public void onResult(SharedFuelStationFinder.LookupResult res) {
+                        if (isFinishing() || isDestroyed()) return;
+                        populateStationChips(chipsRow, etStation, res.stations);
+                        String curSt = etStation.getText().toString().trim();
+                        boolean blankOrAuto = curSt.isEmpty() || "Auto-Detected".equalsIgnoreCase(curSt);
+                        SharedFuelStationFinder.StationCandidate top = res.stations.isEmpty() ? null : res.stations.get(0);
+                        if (autoFillIfBlank && blankOrAuto && top != null && top.fromMap && top.distanceM <= 2000.0) {
+                            etStation.setText(top.name);
+                            if (tvHint != null) {
+                                tvHint.setText("Auto-selected nearest: " + top.displayChip());
+                            }
+                        } else if (tvHint != null) {
+                            if (top != null && top.fromMap) {
+                                tvHint.setText("Nearest: " + top.displayChip() + " · tap any chip below");
+                            } else if (!res.stations.isEmpty()) {
+                                tvHint.setText("Recent stations — tap to fill");
+                            } else if (!res.hasCoords) {
+                                tvHint.setText("No GPS fix yet — tap 📍 Nearest to enable location or type station");
+                            } else {
+                                tvHint.setText("No mapped stations nearby — type station name");
+                            }
+                        }
+                    }
+                });
+    }
+
+    private void populateStationChips(LinearLayout chipsRow, final EditText target,
+                                      List<SharedFuelStationFinder.StationCandidate> items) {
+        if (chipsRow == null || target == null) return;
+        chipsRow.removeAllViews();
+        if (items == null) return;
+        for (int i = 0; i < items.size(); i++) {
+            final SharedFuelStationFinder.StationCandidate sc = items.get(i);
+            Button chip = chipBtn(sc.displayChip(), sc.fromMap && i == 0 ? 0xFF065F46 : 0xFF1E293B,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            target.setText(sc.name);
+                            target.setSelection(sc.name.length());
+                        }
+                    });
+            chip.setTextSize(11);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, dp(32));
+            if (i > 0) lp.leftMargin = dp(6);
+            chipsRow.addView(chip, lp);
+        }
     }
 
     private void submitInlineServiceForm() {
@@ -1968,7 +2219,10 @@ public class MainActivity extends Activity {
         } else if (mjpegView != null) {
             mjpegView.stopStream();
         }
-        if (idx == TAB_SERVICE) refreshGarageAsync();
+        if (idx == TAB_SERVICE) {
+            refreshGarageAsync();
+            if (activeServiceForm == 1) ensureInlineFuelDefaults(true);
+        }
         if (idx == TAB_DIAGNOSTICS) refreshCloudDiagnosticsAsync();
         if (idx == TAB_SYNC) {
             refreshSyncStatus();
@@ -2380,6 +2634,9 @@ public class MainActivity extends Activity {
             }
             if (etInlineSvcOdo != null && TextUtils.isEmpty(etInlineSvcOdo.getText().toString().trim())) {
                 etInlineSvcOdo.setText(odoStr);
+            }
+            if (inlineFuelCalcBinder != null) {
+                inlineFuelCalcBinder.updateContext(getLastFullRefuelOdoKm(null), curSym);
             }
         }
 
@@ -3132,6 +3389,9 @@ public class MainActivity extends Activity {
             if (etInlineSvcOdo != null && TextUtils.isEmpty(etInlineSvcOdo.getText().toString().trim())) {
                 etInlineSvcOdo.setText(odoStr);
             }
+            if (inlineFuelCalcBinder != null) {
+                inlineFuelCalcBinder.updateContext(getLastFullRefuelOdoKm(null), curSym);
+            }
         }
         String nextTitle = g.optString("nextServiceTitle", "");
         double nextKm = g.optDouble("nextServiceKmLeft", -1.0);
@@ -3337,36 +3597,93 @@ public class MainActivity extends Activity {
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(dp(18), dp(12), dp(18), dp(4));
 
+        double bestOdo = getBestCurrentOdometerKm();
         String odoInit = isEdit
-                ? (existing.optDouble("odometerKm", 0.0) > 0 ? String.format(Locale.US, "%.0f", existing.optDouble("odometerKm")) : "")
-                : (latestOdometerKm > 0 ? String.format(Locale.US, "%.0f", latestOdometerKm) : "");
+                ? (existing.optDouble("odometerKm", 0.0) > 0 ? String.format(Locale.US, "%.0f", existing.optDouble("odometerKm")) : (bestOdo > 0 ? String.format(Locale.US, "%.0f", bestOdo) : ""))
+                : (bestOdo > 0 ? String.format(Locale.US, "%.0f", bestOdo) : "");
         String litInit = isEdit && existing.optDouble("liters", 0.0) > 0 ? String.format(Locale.US, "%.2f", existing.optDouble("liters")) : "";
         String pplInit = isEdit && existing.optDouble("pricePerL", 0.0) > 0
                 ? String.format(Locale.US, "%.3f", existing.optDouble("pricePerL"))
                 : String.format(Locale.US, "%.2f", curFuelPrice);
-        String stInit = isEdit ? existing.optString("station", "") : "";
+        String totInit = isEdit && existing.optDouble("totalCost", 0.0) > 0
+                ? String.format(Locale.US, "%.2f", existing.optDouble("totalCost")) : "";
+        String stInit = isEdit && !"Auto-Detected".equalsIgnoreCase(existing.optString("station", ""))
+                ? existing.optString("station", "") : "";
 
         final EditText etOdo = dlgField(form, "Odometer (km)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, odoInit);
-        final EditText etLit = dlgField(form, "Liters (e.g. 52.4)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, litInit);
-        final EditText etPrice = dlgField(form, "Price per Liter (" + curSym + "/L, e.g. 2.45)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, pplInit);
-        final EditText etStation = dlgField(form, "Station (Energopetrol, INA, Petrol, Gazprom...)", InputType.TYPE_CLASS_TEXT, stInit);
+        final EditText etLit = dlgField(form, "Liters (auto if Price & Total entered)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, litInit);
+        final EditText etPrice = dlgField(form, "Price per Liter (" + curSym + "/L)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, pplInit);
+        final EditText etTot = dlgField(form, "Total Cost (" + curSym + " — auto if Liters & Price entered)", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL, totInit);
+
+        TextView tvPreview = new TextView(this);
+        tvPreview.setTextSize(12);
+        tvPreview.setTypeface(Typeface.DEFAULT_BOLD);
+        tvPreview.setPadding(dp(2), dp(6), dp(2), dp(4));
+        form.addView(tvPreview);
+
+        LinearLayout stRow = new LinearLayout(this);
+        stRow.setOrientation(LinearLayout.HORIZONTAL);
+        stRow.setGravity(Gravity.BOTTOM);
+        LinearLayout stBox = new LinearLayout(this);
+        stBox.setOrientation(LinearLayout.VERTICAL);
+        final EditText etStation = dlgField(stBox, "Station", InputType.TYPE_CLASS_TEXT, stInit);
+        stRow.addView(stBox, new LinearLayout.LayoutParams(0, -2, 1f));
+        Button btnDlgSt = chipBtn("📍 Nearest", 0xFF1E3A8A, null);
+        LinearLayout.LayoutParams bdLp = new LinearLayout.LayoutParams(-2, dp(40));
+        bdLp.leftMargin = dp(8);
+        stRow.addView(btnDlgSt, bdLp);
+        form.addView(stRow);
+
+        final TextView tvStHint = new TextView(this);
+        tvStHint.setTextColor(0xFF64748B);
+        tvStHint.setTextSize(11);
+        tvStHint.setPadding(dp(2), dp(4), dp(2), dp(4));
+        form.addView(tvStHint);
+
+        HorizontalScrollView chipsScroll = new HorizontalScrollView(this);
+        chipsScroll.setHorizontalScrollBarEnabled(false);
+        final LinearLayout chipsRow = new LinearLayout(this);
+        chipsRow.setOrientation(LinearLayout.HORIZONTAL);
+        chipsScroll.addView(chipsRow);
+        form.addView(chipsScroll, new LinearLayout.LayoutParams(-1, -2));
+
+        final JSONArray refsHist = getCachedRefuelsArray();
+        btnDlgSt.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                lookupStationsInto(etStation, tvStHint, chipsRow, refsHist, true, true);
+            }
+        });
+
         final CheckBox cbFull = new CheckBox(this);
         cbFull.setText("Full Tank Fill-Up");
         cbFull.setChecked(!isEdit || existing.optBoolean("fullTank", true));
         form.addView(cbFull);
 
+        FuelCalcBinder.attach(etLit, etPrice, etTot, etOdo, cbFull, tvPreview,
+                curSym, getLastFullRefuelOdoKm(existing), etLit.getCurrentTextColor(), ACCENT_GREEN);
+        lookupStationsInto(etStation, tvStHint, chipsRow, refsHist, false, TextUtils.isEmpty(stInit));
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(form);
         new AlertDialog.Builder(this)
                 .setTitle(isEdit ? "Edit Refuel (Diesel)" : "Log Refuel (Diesel)")
-                .setView(form)
+                .setView(sv)
                 .setPositiveButton(isEdit ? "Update Refuel" : "Save Refuel", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
                         try {
                             double odo = parseD(etOdo.getText().toString(), 0);
-                            double lit = parseD(etLit.getText().toString(), 0);
-                            double ppl = parseD(etPrice.getText().toString(), 0);
-                            if (lit <= 0 && odo <= 0) {
-                                Toast.makeText(MainActivity.this, "Enter liters or odometer km", Toast.LENGTH_SHORT).show();
+                            double[] resolved = FuelCalcBinder.resolveRefuelTriple(
+                                    parseD(etLit.getText().toString(), 0),
+                                    parseD(etPrice.getText().toString(), 0),
+                                    parseD(etTot.getText().toString(), 0));
+                            double lit = resolved[0], ppl = resolved[1], tot = resolved[2];
+                            if (lit <= 0 && odo <= 0 && tot <= 0) {
+                                Toast.makeText(MainActivity.this, "Enter liters or total cost", Toast.LENGTH_SHORT).show();
                                 return;
+                            }
+                            if (ppl > 0.2) {
+                                curFuelPrice = ppl;
+                                if (cacheDb != null) cacheDb.putMeta("last_fuel_price", String.valueOf(ppl));
                             }
                             final JSONObject payload = new JSONObject();
                             if (isEdit) {
@@ -3378,7 +3695,7 @@ public class MainActivity extends Activity {
                             payload.put("odometerKm", odo);
                             payload.put("liters", lit);
                             payload.put("pricePerL", ppl);
-                            payload.put("totalCost", lit * ppl);
+                            payload.put("totalCost", tot > 0 ? tot : (lit * ppl));
                             payload.put("fullTank", cbFull.isChecked());
                             payload.put("fuelType", isEdit ? existing.optString("fuelType", "Diesel") : "Diesel");
                             payload.put("station", etStation.getText().toString().trim());
@@ -5310,7 +5627,7 @@ public class MainActivity extends Activity {
     }
 
     private static double parseD(String s, double def) {
-        try { return Double.parseDouble(s.trim()); } catch (Throwable ignored) { return def; }
+        return FuelCalcBinder.parseDecimal(s, def);
     }
 
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
