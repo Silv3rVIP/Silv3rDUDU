@@ -51,6 +51,11 @@ OFFICIAL_UPDATE_BINARY = (
 
 POST_FS_DATA_SH = """#!/system/bin/sh
 MODDIR=${0%/*}
+if [ -f /data/adb/.pb7_ota_pending ]; then
+    rm -rf /data/system/package_cache/*/*com.nwd.android.phone* 2>/dev/null
+    rm -rf /data/dalvik-cache/*/*com.nwd.android.phone* 2>/dev/null
+    rm -f /data/adb/.pb7_ota_pending 2>/dev/null
+fi
 MARKER="$MODDIR/.phone_sig_reset_v3"
 [ -f "$MARKER" ] && exit 0
 

@@ -1301,7 +1301,7 @@
       liveDoc = d;
       scheduleOverview();
       const spd = Math.round(d.speed || 0);
-      const gear = d.shiftHint || 'P';
+      const gear = d.estGear > 0 ? ('D' + d.estGear) : (d.shiftHint || 'P');
       $('sSpeed').textContent = `${spd} km/h · ${gear}`;
       $('sSpeedSub').textContent = (d.rpm > 0 ? `${d.rpm} RPM` : 'Engine Off') + (d.activeDriverName ? ` · ${d.activeDriverName}` : '');
 

@@ -517,48 +517,18 @@ public class MainActivity extends Activity {
 
     private void showOtaRebootDialog() {
         final String buildInfo = "Installed Version: v" + GitHubUpdater.getInstalledVersionName(this)
-                + " · " + com.passatb7.BuildStamp.BUILD_DATE;
+                + " (" + GitHubUpdater.getInstalledVersionCode(this) + ") · " + com.passatb7.BuildStamp.BUILD_DATE;
         final TextView tv = new TextView(this);
         tv.setTextColor(0xFFE2E8F0);
+        tv.setBackgroundColor(0xFF0F1623);
         tv.setTextSize(14);
-        tv.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 12), UiKit.dp(this, 18), UiKit.dp(this, 12));
+        tv.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 14), UiKit.dp(this, 18), UiKit.dp(this, 14));
         tv.setText(buildInfo + "\nChecking for software updates...");
 
-        new AlertDialog.Builder(this)
+        final AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle("Headunit Software Updates")
                 .setView(tv)
-                .setPositiveButton("Install Update", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) {
-                        Toast.makeText(MainActivity.this, "Downloading update...", Toast.LENGTH_SHORT).show();
-                        bgExec.execute(new Runnable() {
-                            @Override public void run() {
-                                final JSONObject res = GitHubUpdater.downloadAndInstall(
-                                        MainActivity.this, service != null ? service.getTripDb() : null);
-                                uiHandler.post(new Runnable() {
-                                    @Override public void run() {
-                                        if (res != null && res.optBoolean("ok")) {
-                                            new AlertDialog.Builder(MainActivity.this)
-                                                    .setTitle("Update Ready")
-                                                    .setMessage(res.optString("method", "Update ready to install.") + "\n\nRestart the headunit now to finish updating?")
-                                                    .setPositiveButton("Restart Now", new DialogInterface.OnClickListener() {
-                                                        @Override public void onClick(DialogInterface d2, int w2) {
-                                                            GitHubUpdater.rebootHeadunitDelayed();
-                                                        }
-                                                    })
-                                                    .setNegativeButton("Later", null)
-                                                    .show();
-                                        } else {
-                                            Toast.makeText(MainActivity.this,
-                                                    "Update failed: " + (res != null ? res.optString("error") : "error"),
-                                                    Toast.LENGTH_LONG).show();
-                                        }
-                                        refreshActiveUi();
-                                    }
-                                });
-                            }
-                        });
-                    }
-                })
+                .setPositiveButton("Install Update", null)
                 .setNeutralButton("Restart Unit", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
                         if (service != null && service.getTripDb() != null) {
@@ -569,13 +539,56 @@ public class MainActivity extends Activity {
                     }
                 })
                 .setNegativeButton("Close", null)
-                .show();
+                .create();
+        dlg.show();
+
+        final Button posBtn = dlg.getButton(DialogInterface.BUTTON_POSITIVE);
+        posBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                posBtn.setEnabled(false);
+                posBtn.setText("Updating...");
+                tv.setText(buildInfo + "\nDownloading, verifying SHA-256 & staging update...\nPlease wait (do not turn off ignition)...");
+                bgExec.execute(new Runnable() {
+                    @Override public void run() {
+                        final JSONObject res = GitHubUpdater.downloadAndInstall(
+                                MainActivity.this, service != null ? service.getTripDb() : null);
+                        uiHandler.post(new Runnable() {
+                            @Override public void run() {
+                                if (!dlg.isShowing()) return;
+                                if (res != null && res.optBoolean("ok")) {
+                                    tv.setText(buildInfo
+                                            + "\n\nUpdate staged: v" + res.optString("remoteVersion", "--")
+                                            + " (" + (res.optLong("bytes", 0L) / 1024L) + " KB)"
+                                            + "\n" + res.optString("method", "Ready")
+                                            + "\n\nTap 'Restart Now' to apply the update.");
+                                    posBtn.setText("Restart Now");
+                                    posBtn.setEnabled(true);
+                                    posBtn.setOnClickListener(new View.OnClickListener() {
+                                        @Override public void onClick(View v2) {
+                                            Toast.makeText(MainActivity.this, "Restarting headunit...", Toast.LENGTH_LONG).show();
+                                            GitHubUpdater.rebootHeadunitDelayed();
+                                        }
+                                    });
+                                } else {
+                                    String err = res != null ? res.optString("error", "Unknown error") : "Error";
+                                    tv.setText(buildInfo + "\n\nUpdate failed:\n" + err);
+                                    posBtn.setText("Retry Install");
+                                    posBtn.setEnabled(true);
+                                }
+                                refreshActiveUi();
+                            }
+                        });
+                    }
+                });
+            }
+        });
 
         bgExec.execute(new Runnable() {
             @Override public void run() {
                 final JSONObject chk = GitHubUpdater.checkForUpdate(MainActivity.this);
                 uiHandler.post(new Runnable() {
                     @Override public void run() {
+                        if (!dlg.isShowing()) return;
                         if (chk != null && chk.optBoolean("ok")) {
                             boolean avail = chk.optBoolean("updateAvailable", false);
                             boolean staged = chk.optBoolean("stagedPendingReboot", false);
@@ -586,6 +599,15 @@ public class MainActivity extends Activity {
                             tv.setText(buildInfo
                                     + "\nLatest Release: v" + rVer + " (" + (chk.optLong("size", 0L) / 1024L) + " KB)"
                                     + "\nStatus: " + statusLine);
+                            if (staged) {
+                                posBtn.setText("Restart Now");
+                                posBtn.setOnClickListener(new View.OnClickListener() {
+                                    @Override public void onClick(View v2) {
+                                        Toast.makeText(MainActivity.this, "Restarting headunit...", Toast.LENGTH_LONG).show();
+                                        GitHubUpdater.rebootHeadunitDelayed();
+                                    }
+                                });
+                            }
                         } else {
                             tv.setText(buildInfo + "\nUpdate check: " + (chk != null ? chk.optString("error") : "Offline"));
                         }

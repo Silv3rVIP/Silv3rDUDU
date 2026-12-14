@@ -51,6 +51,7 @@ public final class CarTelemetry {
     public volatile int canCarCheckMile = -1;
     public volatile int canCarCheckDay = -1;
     public volatile byte canGear = -1;
+    private volatile int lastEstGear = 0;
     public volatile boolean canLowBeam = false;
     public volatile boolean canHighBeam = false;
     public volatile int doorMask = 0;
@@ -376,32 +377,55 @@ public final class CarTelemetry {
     }
 
     /**
-     * VW Passat B7 2.0 TDI 130kW (CFGC) DQ250 6-Speed Wet DSG gear & ratio calculator.
+     * VW Passat B7 2.0 TDI 130kW (CFGC) DQ250 (02E) 6-Speed Wet DSG gear & ratio calculator.
+     * Uses synchronous CAN (or OBD2) RPM+Speed pairing to avoid GPS lag, dual final-drive
+     * diesel thresholds (FD1=4.059 gears 1-4, FD2=3.136/3.043 gears 5-6), and hysteresis.
      * Returns [gearNumber(1..6,0=P/R/N), rpmPerKmh, dsgGearRatio, shiftHint].
      */
     public Object[] computeGearTelemetry() {
-        int rpm = effectiveRpm();
-        float spd = effectiveSpeedKmh();
-        if (rpm < 350 || spd < 5f) {
+        if (canGear == 1) {
+            lastEstGear = 0;
+            return new Object[]{0, 0f, 0f, "R"};
+        }
+        if (canGear == 2) {
+            lastEstGear = 0;
+            return new Object[]{0, 0f, 0f, "N"};
+        }
+
+        long now = System.currentTimeMillis();
+        int rpm;
+        float spd;
+        if (canConnected && (now - canUpdateMs) < 3000L && canRpm >= 350 && canSpeedKmh >= 4) {
+            rpm = canRpm;
+            spd = (float) canSpeedKmh;
+        } else if (obdConnected && (now - obdUpdateMs) < 3000L && obdRpm >= 350 && obdSpeedKmh >= 4) {
+            rpm = obdRpm;
+            spd = (float) obdSpeedKmh;
+        } else {
+            rpm = effectiveRpm();
+            spd = effectiveSpeedKmh();
+        }
+
+        if (rpm < 350 || spd < 4f) {
+            lastEstGear = 0;
             String gStr = canGear == 1 ? "R" : (canGear == 2 ? "N" : "P");
             return new Object[]{0, 0f, 0f, gStr};
         }
+
         float rpmPerKmh = rpm / spd;
-        // DQ250 6-speed TDI 130kW thresholds (RPM per km/h)
-        int estGear;
+        // Raw VW Passat B7 2.0 TDI DQ250 thresholds (RPM per km/h):
+        // D1 ~115 | D2 ~68.5 | D3 ~43.5 | D4 ~30.2 | D5 ~23.3 | D6 ~19.1
+        int estGear = classifyDq250Gear(rpmPerKmh, lastEstGear);
+        lastEstGear = estGear;
+
         float ratio;
-        if (rpmPerKmh >= 58.0f) {
-            estGear = 1; ratio = 3.46f;
-        } else if (rpmPerKmh >= 38.0f) {
-            estGear = 2; ratio = 2.15f;
-        } else if (rpmPerKmh >= 27.0f) {
-            estGear = 3; ratio = 1.46f;
-        } else if (rpmPerKmh >= 20.5f) {
-            estGear = 4; ratio = 1.08f;
-        } else if (rpmPerKmh >= 16.8f) {
-            estGear = 5; ratio = 0.84f;
-        } else {
-            estGear = 6; ratio = 0.68f;
+        switch (estGear) {
+            case 1: ratio = 3.46f; break;
+            case 2: ratio = 2.05f; break;
+            case 3: ratio = 1.30f; break;
+            case 4: ratio = 0.90f; break;
+            case 5: ratio = 0.91f; break;
+            default: ratio = 0.76f; break;
         }
 
         String hint;
@@ -410,6 +434,48 @@ public final class CarTelemetry {
         else if (rpm >= 1400 && rpm <= 2200) hint = "TDI Sweet Spot";
         else hint = "Optimal";
         return new Object[]{estGear, rpmPerKmh, ratio, hint};
+    }
+
+    private static int classifyDq250Gear(float rpmPerKmh, int prevGear) {
+        final float t12 = 90.0f;
+        final float t23 = 57.0f;
+        final float t34 = 36.5f;
+        final float t45 = 26.6f;
+        final float t56 = 21.0f;
+
+        if (prevGear >= 1 && prevGear <= 6) {
+            if (prevGear == 1) return rpmPerKmh < (t12 - 1.5f) ? classifyDq250Gear(rpmPerKmh, 0) : 1;
+            if (prevGear == 2) {
+                if (rpmPerKmh >= (t12 + 1.5f)) return 1;
+                if (rpmPerKmh < (t23 - 1.2f)) return classifyDq250Gear(rpmPerKmh, 0);
+                return 2;
+            }
+            if (prevGear == 3) {
+                if (rpmPerKmh >= (t23 + 1.2f)) return 2;
+                if (rpmPerKmh < (t34 - 0.9f)) return classifyDq250Gear(rpmPerKmh, 0);
+                return 3;
+            }
+            if (prevGear == 4) {
+                if (rpmPerKmh >= (t34 + 0.9f)) return 3;
+                if (rpmPerKmh < (t45 - 0.7f)) return classifyDq250Gear(rpmPerKmh, 0);
+                return 4;
+            }
+            if (prevGear == 5) {
+                if (rpmPerKmh >= (t45 + 0.7f)) return 4;
+                if (rpmPerKmh < (t56 - 0.6f)) return 6;
+                return 5;
+            }
+            // prevGear == 6
+            if (rpmPerKmh >= (t56 + 0.6f)) return classifyDq250Gear(rpmPerKmh, 0);
+            return 6;
+        }
+
+        if (rpmPerKmh >= t12) return 1;
+        if (rpmPerKmh >= t23) return 2;
+        if (rpmPerKmh >= t34) return 3;
+        if (rpmPerKmh >= t45) return 4;
+        if (rpmPerKmh >= t56) return 5;
+        return 6;
     }
 
     public JSONObject toJson(TripDatabase.ActiveTripSummary trip, TripDatabase.GarageSummary garage,

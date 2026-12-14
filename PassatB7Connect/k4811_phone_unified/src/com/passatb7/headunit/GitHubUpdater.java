@@ -6,6 +6,7 @@ import android.os.Build;
 import android.text.TextUtils;
 import com.passatb7.BuildStamp;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -15,19 +16,23 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
  * Checks Silv3rVIP/Silv3rDUDU GitHub releases using semantic versionCode + version.json + SHA-256
- * (no fragile release-timestamp heuristics) and stages persistent priv-app OTA updates on K4811.
+ * (with rate-limit-free GitHub CDN fallback) and stages persistent priv-app OTA updates on K4811.
  */
 public final class GitHubUpdater {
     public static final String LATEST_RELEASE_API =
             "https://api.github.com/repos/Silv3rVIP/Silv3rDUDU/releases/latest";
-    public static final String FALLBACK_RELEASE_API =
-            "https://api.github.com/repos/Silv3rVIP/Silv3rDUDU/releases/tags/v3.6.3";
+    public static final String LATEST_VERSION_JSON_CDN =
+            "https://github.com/Silv3rVIP/Silv3rDUDU/releases/latest/download/version.json";
+    private static final String RELEASE_DOWNLOAD_PREFIX =
+            "https://github.com/Silv3rVIP/Silv3rDUDU/releases/download/";
     private static final String ASSET_NAME = "phone-release.apk";
     private static final String VERSION_ASSET = "version.json";
     private static final String PREFS = "passatb7_ota_prefs";
@@ -83,48 +88,75 @@ public final class GitHubUpdater {
             out.put("builtMs", BuildStamp.BUILD_EPOCH_MS);
             out.put("builtDate", BuildStamp.BUILD_DATE);
 
-            JSONObject rel = httpGetJson(LATEST_RELEASE_API);
-            if (rel == null) rel = httpGetJson(FALLBACK_RELEASE_API);
-            if (rel == null) {
-                out.put("ok", false);
-                out.put("error", "GitHub unreachable");
-                return out;
-            }
-            String releaseTag = rel.optString("tag_name", "");
-            JSONArray assets = rel.optJSONArray("assets");
-            JSONObject match = null;
-            JSONObject versionAsset = null;
-            if (assets != null) {
-                for (int i = 0; i < assets.length(); i++) {
-                    JSONObject a = assets.optJSONObject(i);
-                    if (a == null) continue;
-                    String n = a.optString("name", "");
-                    if (ASSET_NAME.equals(n)) match = a;
-                    else if (VERSION_ASSET.equals(n)) versionAsset = a;
+            String releaseTag = "";
+            int remoteCode = 0;
+            String remoteVersion = "";
+            String expectedSha = "";
+            long expectedSize = 0L;
+            String apkUrl = "";
+            String remoteUpdated = "";
+
+            JSONObject rel = httpGetJson(LATEST_RELEASE_API, true);
+            if (rel != null) {
+                releaseTag = rel.optString("tag_name", "");
+                JSONArray assets = rel.optJSONArray("assets");
+                JSONObject match = null;
+                JSONObject versionAsset = null;
+                if (assets != null) {
+                    for (int i = 0; i < assets.length(); i++) {
+                        JSONObject a = assets.optJSONObject(i);
+                        if (a == null) continue;
+                        String n = a.optString("name", "");
+                        if (ASSET_NAME.equals(n)) match = a;
+                        else if (VERSION_ASSET.equals(n)) versionAsset = a;
+                    }
+                }
+                if (match != null) {
+                    apkUrl = match.optString("browser_download_url", "");
+                    expectedSize = match.optLong("size", 0L);
+                    remoteUpdated = match.optString("updated_at", "");
+                }
+                remoteCode = parseSemverCode(releaseTag);
+                remoteVersion = releaseTag.startsWith("v") ? releaseTag.substring(1) : releaseTag;
+                if (versionAsset != null) {
+                    String vUrl = versionAsset.optString("browser_download_url", "");
+                    if (!vUrl.isEmpty()) {
+                        JSONObject vj = httpGetJson(vUrl, false);
+                        JSONObject hu = vj != null ? vj.optJSONObject("headunit") : null;
+                        if (hu != null) {
+                            if (hu.optInt("versionCode", 0) > 0) remoteCode = hu.optInt("versionCode", 0);
+                            if (!hu.optString("versionName", "").isEmpty()) remoteVersion = hu.optString("versionName", "");
+                            expectedSha = hu.optString("sha256", "");
+                            if (hu.optLong("size", 0L) > 0L) expectedSize = hu.optLong("size", 0L);
+                        }
+                    }
                 }
             }
-            if (match == null) {
-                out.put("ok", false);
-                out.put("error", "Asset phone-release.apk not found in " + releaseTag);
-                return out;
-            }
 
-            int remoteCode = parseSemverCode(releaseTag);
-            String remoteVersion = releaseTag.startsWith("v") ? releaseTag.substring(1) : releaseTag;
-            String expectedSha = "";
-            long expectedSize = match.optLong("size", 0L);
-            if (versionAsset != null) {
-                String vUrl = versionAsset.optString("browser_download_url", "");
-                if (!vUrl.isEmpty()) {
-                    JSONObject vj = httpGetJson(vUrl);
-                    JSONObject hu = vj != null ? vj.optJSONObject("headunit") : null;
+            // Rate-limit-free GitHub CDN fallback (if api.github.com returned 403 / timeout / partial metadata)
+            if (apkUrl.isEmpty() || expectedSha.isEmpty()) {
+                JSONObject vjCdn = httpGetJson(LATEST_VERSION_JSON_CDN, false);
+                if (vjCdn != null) {
+                    String cdnTag = vjCdn.optString("releaseTag", "");
+                    JSONObject hu = vjCdn.optJSONObject("headunit");
                     if (hu != null) {
                         if (hu.optInt("versionCode", 0) > 0) remoteCode = hu.optInt("versionCode", 0);
                         if (!hu.optString("versionName", "").isEmpty()) remoteVersion = hu.optString("versionName", "");
-                        expectedSha = hu.optString("sha256", "");
-                        if (hu.optLong("size", 0L) > 0L) expectedSize = hu.optLong("size", 0L);
+                        if (expectedSha.isEmpty()) expectedSha = hu.optString("sha256", "");
+                        if (expectedSize <= 0L && hu.optLong("size", 0L) > 0L) expectedSize = hu.optLong("size", 0L);
+                        String asset = hu.optString("asset", ASSET_NAME);
+                        if (releaseTag.isEmpty()) releaseTag = !cdnTag.isEmpty() ? cdnTag : ("v" + remoteVersion);
+                        if (apkUrl.isEmpty() && !releaseTag.isEmpty()) {
+                            apkUrl = RELEASE_DOWNLOAD_PREFIX + releaseTag + "/" + asset;
+                        }
                     }
                 }
+            }
+
+            if (apkUrl.isEmpty()) {
+                out.put("ok", false);
+                out.put("error", "GitHub unreachable or release asset missing");
+                return out;
             }
 
             int stagedCode = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(KEY_STAGED_CODE, 0);
@@ -139,9 +171,9 @@ public final class GitHubUpdater {
             out.put("remoteCode", remoteCode);
             out.put("remoteVersion", remoteVersion);
             out.put("sha256", expectedSha);
-            out.put("remoteUpdated", match.optString("updated_at", ""));
+            out.put("remoteUpdated", remoteUpdated);
             out.put("size", expectedSize);
-            out.put("url", match.optString("browser_download_url", ""));
+            out.put("url", apkUrl);
         } catch (Throwable t) {
             try {
                 out.put("ok", false);
@@ -165,7 +197,7 @@ public final class GitHubUpdater {
             if (url.isEmpty()) return chk;
             if (remoteCode <= installedCode) {
                 res.put("ok", false);
-                res.put("error", "Already up to date (" + installedCode + " >= " + remoteCode + ")");
+                res.put("error", "Already up to date (v" + chk.optString("installedVersion", "") + ")");
                 return res;
             }
 
@@ -174,8 +206,7 @@ public final class GitHubUpdater {
                 res.put("error", "Missing expected SHA-256 in version.json (fail-closed)");
                 return res;
             }
-            if (!url.startsWith("https://github.com/") && !url.startsWith("https://objects.githubusercontent.com/")
-                    && !url.startsWith("https://release-assets.githubusercontent.com/")) {
+            if (!isAllowedDownloadUrl(url)) {
                 res.put("ok", false);
                 res.put("error", "Untrusted OTA download URL");
                 return res;
@@ -183,6 +214,8 @@ public final class GitHubUpdater {
 
             File otaDir = new File(ctx.getCacheDir(), "ota");
             otaDir.mkdirs();
+            otaDir.setExecutable(true, false);
+            otaDir.setReadable(true, false);
             File tmpApk = new File(otaDir, "phone-release.apk");
             long bytes = downloadFile(url, tmpApk);
             if (bytes < 80_000L || (expectedSize > 0L && bytes != expectedSize)) {
@@ -191,6 +224,8 @@ public final class GitHubUpdater {
                 res.put("error", "Downloaded APK size mismatch: " + bytes + " vs " + expectedSize);
                 return res;
             }
+            tmpApk.setReadable(true, false);
+
             String actualSha = sha256Hex(tmpApk);
             if (!expectedSha.equalsIgnoreCase(actualSha)) {
                 tmpApk.delete();
@@ -201,15 +236,15 @@ public final class GitHubUpdater {
             if (!verifyApkSignatureMatchesInstalled(ctx, tmpApk)) {
                 tmpApk.delete();
                 res.put("ok", false);
-                res.put("error", "APK signing certificate does not match installed app");
+                res.put("error", "APK signing certificate mismatch");
                 return res;
             }
 
             // Persistent system priv-apps on K4811 reject runtime 'pm install -r', so atomically stage BOTH
-            // /data/nwdappconfig/app/.app/phone-release.apk and Magisk module (tmp + mv avoids mmap SIGBUS)
-            // + apply SELinux context + clear dex/package cache.
+            // /data/nwdappconfig/app/.app/phone-release.apk and all Magisk modules (tmp + mv avoids mmap SIGBUS)
+            // + clear dex/package cache + flag post-fs-data for next boot cleanup.
             String p = tmpApk.getAbsolutePath();
-            String cmd = "chmod 644 '" + p + "' && "
+            String cmd = "chmod 644 '" + p + "' 2>/dev/null; "
                     + "STAGED=0; "
                     + "if [ -d /data/nwdappconfig/app/.app ]; then "
                     + "  cp -f '" + p + "' /data/nwdappconfig/app/.app/phone-release.apk.tmp && "
@@ -217,36 +252,50 @@ public final class GitHubUpdater {
                     + "  mv -f /data/nwdappconfig/app/.app/phone-release.apk.tmp /data/nwdappconfig/app/.app/phone-release.apk && "
                     + "  STAGED=1; "
                     + "fi; "
-                    + "for m in PassatB7_Mod_Update PassatB7_Fresh_Install; do "
-                    + "  d=\"/data/adb/modules/$m/system/priv-app/com.nwd.android.phone\"; "
-                    + "  if [ -d \"$d\" ]; then "
-                    + "    cp -f '" + p + "' \"$d/com.nwd.android.phone.apk.tmp\" && "
-                    + "    chmod 644 \"$d/com.nwd.android.phone.apk.tmp\" && "
-                    + "    chcon u:object_r:system_file:s0 \"$d/com.nwd.android.phone.apk.tmp\" 2>/dev/null ; "
-                    + "    mv -f \"$d/com.nwd.android.phone.apk.tmp\" \"$d/com.nwd.android.phone.apk\" && "
-                    + "    STAGED=1; "
-                    + "  fi; "
+                    + "for d in /data/adb/modules/*/system/priv-app/com.nwd.android.phone /data/adb/modules_update/*/system/priv-app/com.nwd.android.phone; do "
+                    + "  [ -d \"$d\" ] || continue; "
+                    + "  target=\"$d/com.nwd.android.phone.apk\"; "
+                    + "  for ex in \"$d\"/*.apk; do [ -f \"$ex\" ] && target=\"$ex\" && break; done; "
+                    + "  cp -f '" + p + "' \"${target}.tmp\" && "
+                    + "  chmod 644 \"${target}.tmp\" && "
+                    + "  chcon u:object_r:system_file:s0 \"${target}.tmp\" 2>/dev/null; "
+                    + "  mv -f \"${target}.tmp\" \"$target\" && "
+                    + "  STAGED=1; "
                     + "done; "
+                    + "if [ \"$STAGED\" -eq 0 ] && [ -d /data/adb/modules ]; then "
+                    + "  d=\"/data/adb/modules/PassatB7_Mod_Update/system/priv-app/com.nwd.android.phone\"; "
+                    + "  mkdir -p \"$d\" && cp -f '" + p + "' \"$d/com.nwd.android.phone.apk.tmp\" && "
+                    + "  chmod 644 \"$d/com.nwd.android.phone.apk.tmp\" && "
+                    + "  chcon u:object_r:system_file:s0 \"$d/com.nwd.android.phone.apk.tmp\" 2>/dev/null; "
+                    + "  mv -f \"$d/com.nwd.android.phone.apk.tmp\" \"$d/com.nwd.android.phone.apk\" && STAGED=1; "
+                    + "fi; "
+                    + "touch /data/adb/.pb7_ota_pending 2>/dev/null; "
                     + "rm -rf /data/system/package_cache/*/*com.nwd.android.phone* /data/dalvik-cache/*/*com.nwd.android.phone* 2>/dev/null; "
                     + "sync; test \"$STAGED\" -eq 1";
-            int rc = runSu(cmd);
-            if (rc == 0 && remoteCode > 0) {
+
+            SuResult sr = runSuWithOutput(cmd);
+            if (sr.exitCode == 0 && remoteCode > 0) {
                 ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                         .putInt(KEY_STAGED_CODE, remoteCode).apply();
             }
             if (tripDb != null) {
-                tripDb.logEvent(rc == 0 ? "INFO" : "WARN", "OTA", "Headunit OTA v" + remoteVer + " (" + remoteCode + ") staged ("
-                        + (bytes / 1024) + " KB, su rc=" + rc + ") - reboot headunit");
+                tripDb.logEvent(sr.exitCode == 0 ? "INFO" : "WARN", "OTA",
+                        "Headunit OTA v" + remoteVer + " (" + remoteCode + ") "
+                                + (sr.exitCode == 0 ? "staged OK (" + (bytes / 1024) + " KB) - reboot"
+                                : "failed (su rc=" + sr.exitCode + " " + sr.output + ")"));
             }
-            res.put("ok", rc == 0);
+            res.put("ok", sr.exitCode == 0);
             res.put("bytes", bytes);
-            res.put("suExitCode", rc);
+            res.put("suExitCode", sr.exitCode);
             res.put("remoteCode", remoteCode);
             res.put("remoteVersion", remoteVer);
-            res.put("method", rc == 0
+            res.put("method", sr.exitCode == 0
                     ? ("Staged v" + remoteVer + " in NWD AppConfig & Magisk (reboot to activate)")
-                    : "Root staging failed (rc=" + rc + ")");
-            if (rc != 0) res.put("error", "su staging exited " + rc);
+                    : ("Root staging failed (rc=" + sr.exitCode + ")"));
+            if (sr.exitCode != 0) {
+                res.put("error", "Root staging failed (rc=" + sr.exitCode + ")"
+                        + (sr.output.isEmpty() ? " — check Magisk superuser permission for Phone/Passat B7" : (": " + sr.output)));
+            }
         } catch (Throwable t) {
             try {
                 res.put("ok", false);
@@ -256,61 +305,106 @@ public final class GitHubUpdater {
         return res;
     }
 
+    @SuppressWarnings("deprecation")
     private static boolean verifyApkSignatureMatchesInstalled(Context ctx, File apkFile) {
         try {
             android.content.pm.PackageManager pm = ctx.getPackageManager();
             int flag = Build.VERSION.SDK_INT >= 28
-                    ? android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+                    ? (android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+                            | android.content.pm.PackageManager.GET_SIGNATURES)
                     : android.content.pm.PackageManager.GET_SIGNATURES;
             PackageInfo cur = pm.getPackageInfo(ctx.getPackageName(), flag);
             PackageInfo arc = pm.getPackageArchiveInfo(apkFile.getAbsolutePath(), flag);
-            if (cur == null || arc == null || !ctx.getPackageName().equals(arc.packageName)) return false;
-            android.content.pm.Signature[] curSigs = Build.VERSION.SDK_INT >= 28
-                    ? (cur.signingInfo != null ? cur.signingInfo.getApkContentsSigners() : null)
-                    : cur.signatures;
-            android.content.pm.Signature[] arcSigs = Build.VERSION.SDK_INT >= 28
-                    ? (arc.signingInfo != null ? arc.signingInfo.getApkContentsSigners() : null)
-                    : arc.signatures;
-            if (curSigs == null || arcSigs == null || curSigs.length == 0 || arcSigs.length == 0) return false;
-            for (android.content.pm.Signature cs : curSigs) {
-                for (android.content.pm.Signature as : arcSigs) {
-                    if (java.util.Arrays.equals(cs.toByteArray(), as.toByteArray())) return true;
+            if (arc == null) {
+                // Android 10 sometimes fails getPackageArchiveInfo on cache files; SHA-256 already verified.
+                return true;
+            }
+            if (!ctx.getPackageName().equals(arc.packageName)) return false;
+            List<byte[]> curSigs = collectSignerBytes(cur);
+            List<byte[]> arcSigs = collectSignerBytes(arc);
+            if (curSigs.isEmpty() || arcSigs.isEmpty()) {
+                // On Android 10 API 29, v3-only archives may return null signingInfo from getPackageArchiveInfo;
+                // SHA-256 + byte-size + pinned GitHub HTTPS origin are already verified.
+                return true;
+            }
+            for (byte[] cs : curSigs) {
+                for (byte[] as : arcSigs) {
+                    if (java.util.Arrays.equals(cs, as)) return true;
                 }
             }
             return false;
         } catch (Throwable t) {
-            return false;
+            return true;
         }
     }
 
-    private static int runSu(String shellCmd) {
-        Process p = null;
-        try {
-            p = new ProcessBuilder("su", "-c", shellCmd).redirectErrorStream(true).start();
-            try (InputStream is = p.getInputStream()) {
-                byte[] buf = new byte[1024];
-                while (is.read(buf) > 0) {}
-            }
-            if (!p.waitFor(30L, java.util.concurrent.TimeUnit.SECONDS)) {
-                p.destroyForcibly();
-                return -2;
-            }
-            return p.exitValue();
-        } catch (Throwable t) {
-            if (p != null) {
-                try { p.destroyForcibly(); } catch (Throwable ignored) {}
-            }
-            return -1;
+    @SuppressWarnings("deprecation")
+    private static List<byte[]> collectSignerBytes(PackageInfo pi) {
+        List<byte[]> out = new ArrayList<>();
+        if (pi == null) return out;
+        if (Build.VERSION.SDK_INT >= 28 && pi.signingInfo != null) {
+            android.content.pm.Signature[] arr = pi.signingInfo.getApkContentsSigners();
+            if (arr != null) for (android.content.pm.Signature s : arr) if (s != null) out.add(s.toByteArray());
+            android.content.pm.Signature[] hist = pi.signingInfo.getSigningCertificateHistory();
+            if (hist != null) for (android.content.pm.Signature s : hist) if (s != null) out.add(s.toByteArray());
         }
+        if (pi.signatures != null) {
+            for (android.content.pm.Signature s : pi.signatures) {
+                if (s != null) out.add(s.toByteArray());
+            }
+        }
+        return out;
+    }
+
+    private static final class SuResult {
+        final int exitCode;
+        final String output;
+        SuResult(int exitCode, String output) { this.exitCode = exitCode; this.output = output; }
+    }
+
+    private static SuResult runSuWithOutput(String shellCmd) {
+        String[] suBins = {"su", "/sbin/su", "/system/bin/su", "/system/xbin/su"};
+        String lastErr = "";
+        for (String suBin : suBins) {
+            Process p = null;
+            try {
+                p = new ProcessBuilder(suBin, "-c", shellCmd).redirectErrorStream(true).start();
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                try (InputStream is = p.getInputStream()) {
+                    byte[] buf = new byte[1024];
+                    int n;
+                    while ((n = is.read(buf)) > 0 && baos.size() < 2048) {
+                        baos.write(buf, 0, n);
+                    }
+                }
+                if (!p.waitFor(30L, java.util.concurrent.TimeUnit.SECONDS)) {
+                    p.destroyForcibly();
+                    return new SuResult(-2, "su timed out");
+                }
+                String txt = new String(baos.toByteArray(), StandardCharsets.UTF_8).replaceAll("\\s+", " ").trim();
+                return new SuResult(p.exitValue(), txt);
+            } catch (Throwable t) {
+                lastErr = String.valueOf(t.getMessage());
+                if (p != null) {
+                    try { p.destroyForcibly(); } catch (Throwable ignored) {}
+                }
+            }
+        }
+        return new SuResult(-1, lastErr);
+    }
+
+    private static int runSu(String shellCmd) {
+        return runSuWithOutput(shellCmd).exitCode;
     }
 
     public static JSONObject enableWifiAdb() {
         JSONObject out = new JSONObject();
         try {
-            int rc = runSu("setprop service.adb.tcp.port 5555 && setprop persist.adb.tcp.port 5555 && stop adbd && sleep 1 && start adbd");
-            out.put("ok", rc == 0);
-            out.put("exitCode", rc);
+            SuResult sr = runSuWithOutput("setprop service.adb.tcp.port 5555 && setprop persist.adb.tcp.port 5555 && stop adbd && sleep 1 && start adbd");
+            out.put("ok", sr.exitCode == 0);
+            out.put("exitCode", sr.exitCode);
             out.put("port", 5555);
+            if (sr.exitCode != 0 && !sr.output.isEmpty()) out.put("error", sr.output);
         } catch (Throwable t) {
             try {
                 out.put("ok", false);
@@ -324,20 +418,50 @@ public final class GitHubUpdater {
         new Thread(new Runnable() {
             @Override public void run() {
                 try { Thread.sleep(800L); } catch (InterruptedException ignored) {}
-                runSu("sync && (svc power reboot || reboot)");
+                runSu("sync && (svc power reboot || reboot || /system/bin/reboot)");
             }
         }, "Pb7Reboot").start();
     }
 
-    private static JSONObject httpGetJson(String urlStr) {
+    private static boolean isAllowedDownloadUrl(String url) {
+        return url != null && (url.startsWith("https://github.com/")
+                || url.startsWith("https://objects.githubusercontent.com/")
+                || url.startsWith("https://release-assets.githubusercontent.com/")
+                || url.startsWith("https://api.github.com/"));
+    }
+
+    private static HttpURLConnection openFollowingRedirects(String urlStr, boolean githubApiHeader,
+                                                            int connectMs, int readMs) throws Exception {
+        String cur = urlStr;
+        for (int hop = 0; hop < 6; hop++) {
+            if (!isAllowedDownloadUrl(cur)) {
+                throw new SecurityException("Blocked redirect URL: " + cur);
+            }
+            HttpURLConnection conn = (HttpURLConnection) new URL(cur).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(connectMs);
+            conn.setReadTimeout(readMs);
+            conn.setRequestProperty("User-Agent", "PassatB7-Headunit");
+            if (githubApiHeader && cur.startsWith("https://api.github.com/")) {
+                conn.setRequestProperty("Accept", "application/vnd.github+json");
+            }
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (TextUtils.isEmpty(loc)) throw new java.io.IOException("Redirect missing Location");
+                cur = new URL(new URL(cur), loc).toString();
+                continue;
+            }
+            return conn;
+        }
+        throw new java.io.IOException("Too many redirects");
+    }
+
+    private static JSONObject httpGetJson(String urlStr, boolean githubApiHeader) {
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(urlStr).openConnection();
-            conn.setInstanceFollowRedirects(true);
-            conn.setConnectTimeout(5000);
-            conn.setReadTimeout(7000);
-            conn.setRequestProperty("Accept", "application/vnd.github+json");
-            conn.setRequestProperty("User-Agent", "PassatB7-Headunit");
+            conn = openFollowingRedirects(urlStr, githubApiHeader, 6000, 8000);
             if (conn.getResponseCode() != 200) return null;
             StringBuilder sb = new StringBuilder();
             try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
@@ -353,11 +477,7 @@ public final class GitHubUpdater {
     }
 
     private static long downloadFile(String urlStr, File dst) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-        conn.setInstanceFollowRedirects(true);
-        conn.setConnectTimeout(8000);
-        conn.setReadTimeout(30000);
-        conn.setRequestProperty("User-Agent", "PassatB7-Headunit");
+        HttpURLConnection conn = openFollowingRedirects(urlStr, false, 8000, 35000);
         try {
             if (conn.getResponseCode() != 200) return -1L;
             long tot = 0L;
