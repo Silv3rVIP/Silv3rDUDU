@@ -211,11 +211,14 @@ def sync_common_mods(dst_dir, include_avm=False):
         os.path.join(ov_mount, "PassatB7_SystemUIPlugin_Overlay.apk"),
     )
 
-    for sub in ("dsp", "configs"):
+    for sub in ("configs",):
         target = os.path.join(dst_dir, sub)
         if os.path.exists(target):
             shutil.rmtree(target)
         shutil.copytree(os.path.join(ONEKEY, sub), target)
+    dsp_dir = os.path.join(dst_dir, "dsp")
+    if os.path.exists(dsp_dir):
+        shutil.rmtree(dsp_dir)
 
     os.makedirs(os.path.join(dst_dir, "scripts"), exist_ok=True)
     shutil.copy2(
@@ -328,7 +331,7 @@ with open(os.path.join(fresh_dir, "module.prop"), "w", encoding="utf-8", newline
         f"version={REL_TAG}\n"
         f"versionCode={REL_VERSION_CODE}\n"
         "author=PassatB7_Mod\n"
-        "description=Complete restore + unified systemless BT Phone & Assistant (com.nwd.android.phone), DUDU Launcher, ViVi Music, Radarbot, ViPER4Android FX, SystemUI Dark Glass + Hotspot, 360 RTSP opt-in & DSP.\n"
+        "description=Complete restore + unified systemless BT Phone & Assistant (com.nwd.android.phone), DUDU Launcher, ViVi Music, Radarbot, ViPER4Android FX, SystemUI Dark Glass + Hotspot & 360 RTSP opt-in (preserves custom headunit DSP).\n"
     )
 
 fresh_cust_path = os.path.join(fresh_dir, "customize.sh")
@@ -369,11 +372,22 @@ if $BOOTMODE; then
         pm disable-user --user 0 "$pkg" </dev/null >/dev/null 2>&1
     done
     cmd package compile -m speed -f com.nwd.android.phone </dev/null >/dev/null 2>&1
-    am force-stop com.nwd.audioset </dev/null 2>/dev/null
 fi"""
+LEGACY_DSP_BLOCK = """ui_print "- Restoring Passat B7 DSP 32-band EQ presets & Time Alignment..."
+mkdir -p /data/nwdappconfig/app/eq3
+cp -rf $MODPATH/dsp/eq3/* /data/nwdappconfig/app/eq3/ 2>/dev/null
+cp -f $MODPATH/dsp/DspDefault.ini /data/nwdappconfig/app/DspDefault.ini 2>/dev/null
+chmod 777 /data/nwdappconfig/app/eq3 /data/nwdappconfig/app/eq3/* /data/nwdappconfig/app/DspDefault.ini 2>/dev/null
+mkdir -p /data/data/com.nwd.audioset/shared_prefs
+cp -f $MODPATH/dsp/DspData.xml /data/data/com.nwd.audioset/shared_prefs/DspData.xml 2>/dev/null
+chmod 660 /data/data/com.nwd.audioset/shared_prefs/DspData.xml 2>/dev/null"""
+fresh_cust = fresh_cust.replace("\r\n", "\n")
 fresh_cust = fresh_cust.replace(LEGACY_BTPHONE_BLOCK, UNIFIED_PHONE_CONFIG_BLOCK, 1)
+assert LEGACY_DSP_BLOCK in fresh_cust, "Expected legacy DSP block in V3 customize.sh"
+fresh_cust = fresh_cust.replace(LEGACY_DSP_BLOCK, 'ui_print "- Preserving existing headunit DSP presets & EQ..."', 1)
 fresh_cust = fresh_cust.replace("chmod 777 /data/nwdappconfig/app/.app/phone-release.apk.tmp", "chmod 644 /data/nwdappconfig/app/.app/phone-release.apk.tmp")
 assert "LocalVoipNotifService" not in fresh_cust and "UnifiedNotificationListener" in fresh_cust
+assert "DspData.xml" not in fresh_cust and "DspDefault.ini" not in fresh_cust and "/eq3" not in fresh_cust and "com.nwd.audioset" not in fresh_cust
 with open(fresh_cust_path, "w", encoding="utf-8", newline="\n") as f:
     f.write(fresh_cust)
 
@@ -388,7 +402,7 @@ with open(os.path.join(mod_dir, "module.prop"), "w", encoding="utf-8", newline="
         f"version={REL_TAG}\n"
         f"versionCode={REL_VERSION_CODE}\n"
         "author=PassatB7_Mod\n"
-        "description=Replaces OEM BT Phone with unified persistent Passat B7 Phone & Assistant (Offline Trips/Logs, 2.0 TDI 130kW DQ250, Garage, Notification Bubbles, BT SPP RPC), SystemUI Dark Glass + Hotspot & DSP.\n"
+        "description=Replaces OEM BT Phone with unified persistent Passat B7 Phone & Assistant (Offline Trips/Logs, 2.0 TDI 130kW DQ250, Garage, Notification Bubbles, BT SPP RPC) & SystemUI Dark Glass + Hotspot (preserves custom headunit DSP).\n"
     )
 
 # Preserve full OneKeyInstall/scripts/99-headunit-tweaks.sh (PiP smallwindowlist, .install_apks_on_boot, DUDU/ViVi/Radarbot/V4A policies)
@@ -459,15 +473,7 @@ if $BOOTMODE; then
     cmd package compile -m speed -f com.nwd.android.phone </dev/null >/dev/null 2>&1
 fi
 
-ui_print "- Applying Passat B7 DSP 32-band EQ presets & Time Alignment..."
-mkdir -p /data/nwdappconfig/app/eq3
-cp -rf $MODPATH/dsp/eq3/* /data/nwdappconfig/app/eq3/ 2>/dev/null
-cp -f $MODPATH/dsp/DspDefault.ini /data/nwdappconfig/app/DspDefault.ini 2>/dev/null
-chmod 777 /data/nwdappconfig/app/eq3 /data/nwdappconfig/app/eq3/* /data/nwdappconfig/app/DspDefault.ini 2>/dev/null
-$BOOTMODE && am force-stop com.nwd.audioset </dev/null 2>/dev/null
-mkdir -p /data/data/com.nwd.audioset/shared_prefs
-cp -f $MODPATH/dsp/DspData.xml /data/data/com.nwd.audioset/shared_prefs/DspData.xml 2>/dev/null
-chmod 660 /data/data/com.nwd.audioset/shared_prefs/DspData.xml 2>/dev/null
+ui_print "- Preserving existing headunit DSP presets & EQ..."
 
 chmod 644 $MODPATH/system/vendor/overlay/*.apk 2>/dev/null
 
