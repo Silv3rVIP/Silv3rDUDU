@@ -23,8 +23,10 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -90,10 +92,12 @@ public final class SmartDockOverlayController {
     private volatile boolean lastIgnitionLocked = false;
     private volatile CarTelemetry lastTelemetry;
     private volatile boolean collapsed = false;
+    private volatile boolean destroyed = false;
 
     private View barRoot;
     private View dotRoot;
     private View volRoot;
+    private AlertDialog activeDialog;
     private TextView tvDotMain;
     private WindowManager.LayoutParams dotLp;
 
@@ -182,11 +186,15 @@ public final class SmartDockOverlayController {
         setSizePreset(ctx, size);
         ui.post(new Runnable() {
             @Override public void run() {
+                dismissActiveDialog();
                 detachBar();
                 detachDot();
                 hideVolumePopover();
                 resetDirtyCache();
                 syncVisibilityOnUi();
+                if (lastTelemetry != null && (barRoot != null || dotRoot != null)) {
+                    bindLiveData(lastTelemetry);
+                }
             }
         });
     }
@@ -211,8 +219,10 @@ public final class SmartDockOverlayController {
     }
 
     public void hide() {
+        destroyed = true;
         ui.post(new Runnable() {
             @Override public void run() {
+                dismissActiveDialog();
                 detachBar();
                 detachDot();
                 hideVolumePopover();
@@ -237,6 +247,7 @@ public final class SmartDockOverlayController {
         boolean shouldShow = OemOverlayState.shouldShowDock(
                 isEnabled(ctx), hostActivityVisible, lastCallShowing, gear, lastIgnitionLocked);
         if (!shouldShow || !Settings.canDrawOverlays(ctx)) {
+            dismissActiveDialog();
             detachBar();
             detachDot();
             hideVolumePopover();
@@ -275,8 +286,13 @@ public final class SmartDockOverlayController {
                 @Override public boolean onLongClick(View v) { showQuickDockMenu(); return true; }
             });
 
-            int iconBoxDp = compact ? 36 : 42;
+            int iconBoxDp = compact ? 34 : 40;
             int iconBoxPx = UiKit.dp(ctx, iconBoxDp);
+
+            // Scrollable app-slot container prevents overflow on 600dp vertical or high-DPI screens
+            LinearLayout appsStrip = new LinearLayout(ctx);
+            appsStrip.setOrientation(isLeft ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            appsStrip.setGravity(Gravity.CENTER);
 
             // Fixed Home button
             View homeBtn = makeGlyphButton("\u2302", "Home", iconBoxPx, 0xFF1E293B, UiKit.TEXT_PRIMARY);
@@ -286,7 +302,7 @@ public final class SmartDockOverlayController {
             homeBtn.setOnLongClickListener(new View.OnLongClickListener() {
                 @Override public boolean onLongClick(View v) { showQuickDockMenu(); return true; }
             });
-            addWithGap(dockShell, homeBtn, isLeft, UiKit.dp(ctx, 5));
+            addWithGap(appsStrip, homeBtn, isLeft, UiKit.dp(ctx, 4));
 
             // 6 customizable app slots
             for (int i = 0; i < SLOT_COUNT; i++) {
@@ -305,7 +321,21 @@ public final class SmartDockOverlayController {
                         return true;
                     }
                 });
-                addWithGap(dockShell, slotBox, isLeft, UiKit.dp(ctx, 5));
+                addWithGap(appsStrip, slotBox, isLeft, UiKit.dp(ctx, 4));
+            }
+
+            if (isLeft) {
+                ScrollView sv = new ScrollView(ctx);
+                sv.setVerticalScrollBarEnabled(false);
+                sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                sv.addView(appsStrip, new FrameLayout.LayoutParams(-2, -2));
+                dockShell.addView(sv, new LinearLayout.LayoutParams(-2, 0, 1f));
+            } else {
+                HorizontalScrollView hsv = new HorizontalScrollView(ctx);
+                hsv.setHorizontalScrollBarEnabled(false);
+                hsv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                hsv.addView(appsStrip, new FrameLayout.LayoutParams(-2, -2));
+                dockShell.addView(hsv, new LinearLayout.LayoutParams(0, -2, 1.45f));
             }
 
             addDivider(dockShell, isLeft);
@@ -360,7 +390,7 @@ public final class SmartDockOverlayController {
                 });
                 mediaGroup.addView(btnVol);
 
-                LinearLayout.LayoutParams mgLp = new LinearLayout.LayoutParams(0, -2, 1f);
+                LinearLayout.LayoutParams mgLp = new LinearLayout.LayoutParams(-2, -2);
                 mgLp.leftMargin = UiKit.dp(ctx, 6);
                 mgLp.rightMargin = UiKit.dp(ctx, 6);
                 dockShell.addView(mediaGroup, mgLp);
@@ -1008,7 +1038,7 @@ public final class SmartDockOverlayController {
                 .setNegativeButton("Cancel", null)
                 .create();
         attachOverlayDialogType(dlg);
-        dlg.show();
+        showTrackedDialog(dlg);
     }
 
     private void showSlotPickerDialog(final int slotIdx) {
@@ -1045,6 +1075,7 @@ public final class SmartDockOverlayController {
 
                 ui.post(new Runnable() {
                     @Override public void run() {
+                        if (destroyed || barRoot == null) return;
                         AlertDialog dlg = new AlertDialog.Builder(ctx, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                                 .setTitle("Assign Dock Slot #" + (slotIdx + 1))
                                 .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
@@ -1058,11 +1089,33 @@ public final class SmartDockOverlayController {
                                 .setNegativeButton("Cancel", null)
                                 .create();
                         attachOverlayDialogType(dlg);
-                        dlg.show();
+                        showTrackedDialog(dlg);
                     }
                 });
             }
         });
+    }
+
+    private void showTrackedDialog(AlertDialog dlg) {
+        dismissActiveDialog();
+        activeDialog = dlg;
+        dlg.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(DialogInterface dialog) {
+                if (activeDialog == dialog) activeDialog = null;
+            }
+        });
+        try {
+            dlg.show();
+        } catch (Throwable ignored) {
+            activeDialog = null;
+        }
+    }
+
+    private void dismissActiveDialog() {
+        if (activeDialog != null) {
+            try { activeDialog.dismiss(); } catch (Throwable ignored) {}
+            activeDialog = null;
+        }
     }
 
     private static void attachOverlayDialogType(AlertDialog dlg) {

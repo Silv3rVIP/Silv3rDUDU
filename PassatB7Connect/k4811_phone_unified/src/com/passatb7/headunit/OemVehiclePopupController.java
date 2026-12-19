@@ -92,6 +92,11 @@ public final class OemVehiclePopupController {
         });
     }
 
+    /** Primes DoorDeltaTracker with all-closed baseline when CAN reports doorOpen==0 at boot. */
+    public void onDoorBaselineClosed() {
+        doorTracker.primeClosedIfUninitialized();
+    }
+
     public void onDoorUpdate(final CarTelemetry t) {
         if (t == null) return;
         final int mask = t.doorMask & 0x3F;

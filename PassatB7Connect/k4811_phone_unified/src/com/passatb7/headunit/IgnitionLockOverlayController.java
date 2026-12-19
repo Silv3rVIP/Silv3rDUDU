@@ -48,6 +48,7 @@ public final class IgnitionLockOverlayController {
 
     private volatile boolean locked = false;
     private volatile boolean previewMode = false;
+    private volatile boolean pendingColdBootCheck = false;
     private volatile long sleepStartElapsedMs = 0L;
 
     private View rootView;
@@ -129,12 +130,9 @@ public final class IgnitionLockOverlayController {
         }
     }
 
-    public void onColdBoot(CarTelemetry t, boolean callShowing) {
-        float speed = t != null ? t.effectiveSpeedKmh() : 0f;
-        int gear = t != null ? t.canGear : -1;
-        if (isArmed(ctx) && hasPin(ctx) && speed <= OemOverlayState.MAX_STATIONARY_KMH) {
-            engageLock(false, callShowing, gear, speed);
-        }
+    /** Defers cold-boot locking until fresh CAN/OBD/GPS telemetry confirms standstill. */
+    public void scheduleColdBootCheck() {
+        pendingColdBootCheck = isArmed(ctx) && hasPin(ctx);
     }
 
     public void showPreview() {
@@ -143,14 +141,25 @@ public final class IgnitionLockOverlayController {
     }
 
     public void updateYieldState(final CarTelemetry t, final boolean callShowing) {
-        if (!locked) return;
         final int gear = t != null ? t.canGear : -1;
         final float speed = t != null ? t.effectiveSpeedKmh() : 0f;
-        final boolean yieldNow = !previewMode && OemOverlayState.shouldYieldIgnitionLock(callShowing, gear, speed);
+        if (pendingColdBootCheck && t != null) {
+            boolean freshGps = t.gpsTimeMs > 0L && (System.currentTimeMillis() - t.gpsTimeMs) < 10_000L;
+            boolean hasFreshTelemetry = t.canConnected || t.obdConnected || freshGps;
+            if (hasFreshTelemetry) {
+                pendingColdBootCheck = false;
+                if (OemOverlayState.shouldArmOnColdBoot(isArmed(ctx), hasPin(ctx), true, speed)) {
+                    engageLock(false, callShowing, gear, speed);
+                    return;
+                }
+            }
+        }
+        if (!locked) return;
+        final boolean showNow = OemOverlayState.shouldShowIgnitionOverlay(locked, callShowing, gear, speed);
         ui.post(new Runnable() {
             @Override public void run() {
                 if (!locked) return;
-                if (yieldNow) {
+                if (!showNow) {
                     detachOverlayView();
                 } else if (rootView == null) {
                     attachOverlayView();
@@ -164,6 +173,7 @@ public final class IgnitionLockOverlayController {
     public void forceUnlock() {
         locked = false;
         previewMode = false;
+        pendingColdBootCheck = false;
         ui.post(new Runnable() {
             @Override public void run() {
                 entered.setLength(0);
@@ -176,6 +186,7 @@ public final class IgnitionLockOverlayController {
     public void hide() {
         locked = false;
         previewMode = false;
+        pendingColdBootCheck = false;
         ui.post(new Runnable() {
             @Override public void run() {
                 detachOverlayView();
@@ -186,12 +197,12 @@ public final class IgnitionLockOverlayController {
     private void engageLock(final boolean preview, final boolean callShowing, final int gear, final float speed) {
         locked = true;
         previewMode = preview;
-        final boolean yieldNow = !preview && OemOverlayState.shouldYieldIgnitionLock(callShowing, gear, speed);
+        final boolean showNow = OemOverlayState.shouldShowIgnitionOverlay(true, callShowing, gear, speed);
         ui.post(new Runnable() {
             @Override public void run() {
                 entered.setLength(0);
                 if (listener != null) listener.onLockStateChanged(true);
-                if (!yieldNow) {
+                if (showNow) {
                     attachOverlayView();
                 } else {
                     detachOverlayView();
@@ -201,7 +212,11 @@ public final class IgnitionLockOverlayController {
     }
 
     private void attachOverlayView() {
-        if (rootView != null || wm == null || !Settings.canDrawOverlays(ctx)) return;
+        if (rootView != null) return;
+        if (wm == null || !Settings.canDrawOverlays(ctx)) {
+            abortFailedLockAttach();
+            return;
+        }
         try {
             LinearLayout root = new LinearLayout(ctx);
             root.setOrientation(LinearLayout.VERTICAL);
@@ -303,7 +318,14 @@ public final class IgnitionLockOverlayController {
             refreshDots();
         } catch (Throwable ignored) {
             rootView = null;
+            abortFailedLockAttach();
         }
+    }
+
+    private void abortFailedLockAttach() {
+        locked = false;
+        previewMode = false;
+        if (listener != null) listener.onLockStateChanged(false);
     }
 
     private void detachOverlayView() {

@@ -135,6 +135,13 @@ public final class OemOverlayState {
             return initialized && lastMask == 0;
         }
 
+        public synchronized void primeClosedIfUninitialized() {
+            if (!initialized) {
+                initialized = true;
+                lastMask = 0;
+            }
+        }
+
         public synchronized void reset() {
             initialized = false;
             lastMask = 0;
@@ -172,6 +179,21 @@ public final class OemOverlayState {
     /** Ignition PIN Lock must yield immediately to reverse camera, active calls, or vehicle motion. */
     public static boolean shouldYieldIgnitionLock(boolean callShowing, int canGear, float speedKmh) {
         return callShowing || canGear == GEAR_REVERSE || speedKmh > MAX_STATIONARY_KMH;
+    }
+
+    /** Unified overlay visibility gate for both real lock and preview mode. */
+    public static boolean shouldShowIgnitionOverlay(boolean locked, boolean callShowing,
+                                                    int canGear, float speedKmh) {
+        return locked && !shouldYieldIgnitionLock(callShowing, canGear, speedKmh);
+    }
+
+    /** Arms Ignition PIN Lock on cold boot only once fresh telemetry confirms standstill. */
+    public static boolean shouldArmOnColdBoot(boolean armed, boolean hasPinHash,
+                                              boolean hasFreshTelemetry, float speedKmh) {
+        return armed
+                && hasPinHash
+                && hasFreshTelemetry
+                && speedKmh <= MAX_STATIONARY_KMH;
     }
 
     /** Arms Ignition PIN Lock on wake only after >= 60 s sleep while stationary. */

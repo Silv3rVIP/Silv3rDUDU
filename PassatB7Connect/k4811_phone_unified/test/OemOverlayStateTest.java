@@ -68,6 +68,12 @@ public class OemOverlayStateTest {
                 "Front Left \u00b7 Front Right \u00b7 Rear Left \u00b7 Rear Right \u00b7 Trunk \u00b7 Hood",
                 OemOverlayState.formatDoorMask(1 | 2 | 4 | 8 | 16 | 32));
         assertEq("formatDoorMask empty", "", OemOverlayState.formatDoorMask(0));
+
+        // Review #4: priming closed at boot ensures first real door open is NOT swallowed
+        OemOverlayState.DoorDeltaTracker primed = new OemOverlayState.DoorDeltaTracker();
+        primed.primeClosedIfUninitialized();
+        assertEq("first real door open after closed prime fires", 1, primed.onSample(1));
+        assertEq("second call to primeClosedIfUninitialized is a no-op", 0, primed.onSample(1));
     }
 
     private static void testDockYieldRules() {
@@ -94,6 +100,21 @@ public class OemOverlayStateTest {
         assertTrue("yields on active call", OemOverlayState.shouldYieldIgnitionLock(true, 0, 0f));
         assertTrue("yields when moving > 1 km/h", OemOverlayState.shouldYieldIgnitionLock(false, 0, 2.0f));
         assertFalse("stays locked at standstill", OemOverlayState.shouldYieldIgnitionLock(false, 0, 0f));
+
+        // Review #1: cold boot must NOT arm before telemetry confirms standstill
+        assertFalse("cold boot refuses to arm without fresh telemetry",
+                OemOverlayState.shouldArmOnColdBoot(true, true, false, 0f));
+        assertFalse("cold boot refuses to arm while moving",
+                OemOverlayState.shouldArmOnColdBoot(true, true, true, 12.0f));
+        assertTrue("cold boot arms once fresh telemetry confirms standstill",
+                OemOverlayState.shouldArmOnColdBoot(true, true, true, 0f));
+
+        // Review #2: unified overlay visibility enforces safety yields even for preview
+        assertFalse("ignition overlay hidden on reverse", OemOverlayState.shouldShowIgnitionOverlay(true, false, 1, 0f));
+        assertFalse("ignition overlay hidden on call", OemOverlayState.shouldShowIgnitionOverlay(true, true, 0, 0f));
+        assertFalse("ignition overlay hidden when moving", OemOverlayState.shouldShowIgnitionOverlay(true, false, 0, 3.0f));
+        assertTrue("ignition overlay shown when locked and safe", OemOverlayState.shouldShowIgnitionOverlay(true, false, 0, 0f));
+        assertFalse("ignition overlay hidden when unlocked", OemOverlayState.shouldShowIgnitionOverlay(false, false, 0, 0f));
     }
 
     private static void testPinValidationAndSaltedSha256() {

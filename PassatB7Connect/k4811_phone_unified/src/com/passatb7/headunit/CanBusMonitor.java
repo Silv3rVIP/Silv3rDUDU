@@ -39,6 +39,8 @@ public final class CanBusMonitor {
     public interface EventListener {
         void onAcStateUpdated();
         void onDoorStateUpdated();
+        void onDoorBaselineClosed();
+        void onGearStateUpdated();
     }
 
     private final Context ctx;
@@ -143,6 +145,22 @@ public final class CanBusMonitor {
         if (l == null) return;
         handler.post(new Runnable() {
             @Override public void run() { l.onDoorStateUpdated(); }
+        });
+    }
+
+    private void dispatchDoorBaselineClosed() {
+        final EventListener l = eventListener;
+        if (l == null) return;
+        handler.post(new Runnable() {
+            @Override public void run() { l.onDoorBaselineClosed(); }
+        });
+    }
+
+    private void dispatchGearUpdated() {
+        final EventListener l = eventListener;
+        if (l == null) return;
+        handler.post(new Runnable() {
+            @Override public void run() { l.onGearStateUpdated(); }
         });
     }
 
@@ -340,13 +358,21 @@ public final class CanBusMonitor {
         if (oilCheckDay >= 0) telemetry.canOilCheckDay = oilCheckDay;
         if (carCheckMile >= 0) telemetry.canCarCheckMile = carCheckMile;
         if (carCheckDay >= 0) telemetry.canCarCheckDay = carCheckDay;
+        byte prevGear = telemetry.canGear;
         telemetry.canGear = gear;
+        if (gear != prevGear) {
+            dispatchGearUpdated();
+        }
         telemetry.canHighBeam = highbeam != 0;
         telemetry.canLowBeam = dipped != 0;
         // Door flags from locks/open if provided
-        if (doorOpen == 0 && telemetry.doorMask != 0) {
-            telemetry.doorMask = 0;
-            dispatchDoorUpdated();
+        if (doorOpen == 0) {
+            if (telemetry.doorMask != 0) {
+                telemetry.doorMask = 0;
+                dispatchDoorUpdated();
+            } else {
+                dispatchDoorBaselineClosed();
+            }
         }
     }
 

@@ -100,6 +100,7 @@ public class HeadunitMasterService extends Service implements LocationListener {
     private long lastPerfCount = 0L;
     private byte prevCanAccOn = -1;
     private boolean screenReceiverRegistered = false;
+    private boolean unlockReceiverRegistered = false;
 
     private final android.content.BroadcastReceiver screenPowerReceiver = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context context, Intent intent) {
@@ -109,7 +110,13 @@ public class HeadunitMasterService extends Service implements LocationListener {
                 if (ignitionLock != null) ignitionLock.onSleepStart();
             } else if (Intent.ACTION_SCREEN_ON.equals(act)) {
                 if (ignitionLock != null) ignitionLock.onWakeEvent(TELEMETRY, isCallOverlayShowing());
-            } else if (ACTION_UNLOCK_PIN.equals(act)) {
+            }
+        }
+    };
+
+    private final android.content.BroadcastReceiver unlockPinReceiver = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(android.content.Context context, Intent intent) {
+            if (intent != null && ACTION_UNLOCK_PIN.equals(intent.getAction())) {
                 unlockIgnitionPin();
             }
         }
@@ -362,16 +369,27 @@ public class HeadunitMasterService extends Service implements LocationListener {
                 if (oemPopups != null) oemPopups.onDoorUpdate(TELEMETRY);
                 if (smartDock != null) smartDock.update(TELEMETRY, isCallOverlayShowing(), isIgnitionLocked());
             }
+            @Override public void onDoorBaselineClosed() {
+                if (oemPopups != null) oemPopups.onDoorBaselineClosed();
+            }
+            @Override public void onGearStateUpdated() {
+                refreshOverlayYieldsNow();
+            }
         });
         try {
             android.content.IntentFilter sf = new android.content.IntentFilter();
             sf.addAction(Intent.ACTION_SCREEN_OFF);
             sf.addAction(Intent.ACTION_SCREEN_ON);
-            sf.addAction(ACTION_UNLOCK_PIN);
             registerReceiver(screenPowerReceiver, sf);
             screenReceiverRegistered = true;
         } catch (Throwable ignored) {}
-        ignitionLock.onColdBoot(TELEMETRY, isCallOverlayShowing());
+        try {
+            // Restricted to DUMP permission (held by ADB shell and system/root) to block unprivileged apps
+            registerReceiver(unlockPinReceiver, new android.content.IntentFilter(ACTION_UNLOCK_PIN),
+                    Manifest.permission.DUMP, handler);
+            unlockReceiverRegistered = true;
+        } catch (Throwable ignored) {}
+        ignitionLock.scheduleColdBootCheck();
         smartDock.update(TELEMETRY, isCallOverlayShowing(), isIgnitionLocked());
         ttsAnnouncer = new TtsAnnouncer(this);
         TELEMETRY.ttsEnabled = TtsAnnouncer.isEnabled(this);
@@ -479,6 +497,10 @@ public class HeadunitMasterService extends Service implements LocationListener {
         if (screenReceiverRegistered) {
             try { unregisterReceiver(screenPowerReceiver); } catch (Throwable ignored) {}
             screenReceiverRegistered = false;
+        }
+        if (unlockReceiverRegistered) {
+            try { unregisterReceiver(unlockPinReceiver); } catch (Throwable ignored) {}
+            unlockReceiverRegistered = false;
         }
         if (ttsAnnouncer != null) ttsAnnouncer.shutdown();
         if (sensorGuard != null) sensorGuard.stop();
@@ -868,6 +890,12 @@ public class HeadunitMasterService extends Service implements LocationListener {
         if (ignitionLock != null) ignitionLock.forceUnlock();
     }
 
+    private void refreshOverlayYieldsNow() {
+        boolean callNow = isCallOverlayShowing();
+        if (ignitionLock != null) ignitionLock.updateYieldState(TELEMETRY, callNow);
+        if (smartDock != null) smartDock.update(TELEMETRY, callNow, isIgnitionLocked());
+    }
+
     private boolean isCallOverlayShowing() {
         return overlay != null && overlay.isShowing();
     }
@@ -1168,6 +1196,7 @@ public class HeadunitMasterService extends Service implements LocationListener {
         if (callStartedElapsedMs == 0L) callStartedElapsedMs = SystemClock.elapsedRealtime();
         idlePollStreak = 0;
         overlay.showOrUpdate(callState, callName, callNumber, callAppSource, phoneAudio, micMuted);
+        refreshOverlayYieldsNow();
         startCallWatchdog();
     }
 
@@ -1241,6 +1270,7 @@ public class HeadunitMasterService extends Service implements LocationListener {
         watchdogScheduled = false;
         handler.removeCallbacks(callWatchdogTick);
         overlay.hide();
+        refreshOverlayYieldsNow();
     }
 
     private void refreshDeviceInfo() {
