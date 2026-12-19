@@ -20,6 +20,7 @@ public final class TopStatusRailView extends LinearLayout {
         void onOpenObdPicker();
         void onOpenSettings();
         void onToggleHud();
+        void onToggleDock();
         void onSpeakBrief();
     }
 
@@ -31,6 +32,7 @@ public final class TopStatusRailView extends LinearLayout {
     private final TextView tvGpsDot;
     private final TextView tvNetDot;
     private final Button btnHud;
+    private final Button btnDock;
 
     public TopStatusRailView(Context ctx, final Listener listener) {
         super(ctx);
@@ -89,6 +91,14 @@ public final class TopStatusRailView extends LinearLayout {
         hLp.leftMargin = UiKit.dp(ctx, 6);
         addView(btnHud, hLp);
 
+        btnDock = UiKit.makeBtn(ctx, "Dock", UiKit.BG_CARD, UiKit.BORDER_SUBTLE);
+        btnDock.setTextSize(12);
+        btnDock.setMinimumHeight(UiKit.dp(ctx, 36));
+        btnDock.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) { if (listener != null) listener.onToggleDock(); }
+        });
+        addView(btnDock, hLp);
+
         Button btnBrief = UiKit.makeBtn(ctx, "🔊 Brief", UiKit.BG_CARD, UiKit.BORDER_SUBTLE);
         btnBrief.setTextSize(12);
         btnBrief.setMinimumHeight(UiKit.dp(ctx, 36));
@@ -135,6 +145,11 @@ public final class TopStatusRailView extends LinearLayout {
         btnHud.setBackground(UiKit.rippleRect(ctx,
                 t.hudEnabled ? 0xFF0F766E : UiKit.BG_CARD, 0x44FFFFFF, 10f,
                 t.hudEnabled ? 0xFF2DD4BF : UiKit.BORDER_SUBTLE, 1f));
+        boolean dockOn = service != null && service.isSmartDockEnabled();
+        btnDock.setText(dockOn ? "Dock: ON" : "Dock");
+        btnDock.setBackground(UiKit.rippleRect(ctx,
+                dockOn ? UiKit.ACCENT_BLUE : UiKit.BG_CARD, 0x44FFFFFF, 10f,
+                dockOn ? UiKit.ACCENT_CYAN : UiKit.BORDER_SUBTLE, 1f));
     }
 
     private void styleDot(Context ctx, TextView tv, boolean ok, String label) {

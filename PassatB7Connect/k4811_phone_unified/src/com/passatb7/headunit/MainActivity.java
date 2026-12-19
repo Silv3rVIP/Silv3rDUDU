@@ -59,6 +59,7 @@ import org.json.JSONObject;
  *  - Persistent HeadunitMasterService stays alive in background on exit/Back.
  */
 public class MainActivity extends Activity {
+    public static final String EXTRA_OPEN_PAGE = "open_page";
     private static final int PAGE_DRIVE = 0;
     private static final int PAGE_PHONE = 1;
     private static final int PAGE_HEALTH = 2;
@@ -66,6 +67,7 @@ public class MainActivity extends Activity {
 
     private HeadunitMasterService service;
     private boolean bound = false;
+    private boolean activityResumed = false;
     private int currentPage = PAGE_DRIVE;
     private boolean settingsOpen = false;
     private boolean lastAppliedNightMode = true;
@@ -110,6 +112,7 @@ public class MainActivity extends Activity {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             service = ((HeadunitMasterService.LocalBinder) binder).getService();
             bound = true;
+            if (service != null) service.setHostActivityVisible(activityResumed);
             refreshActiveUi();
         }
         @Override public void onServiceDisconnected(ComponentName name) {
@@ -123,7 +126,38 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         startAndBindMaster();
         buildUi();
+        applyOpenPageIntent(getIntent());
         requestPermissionsIfNeeded();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        applyOpenPageIntent(intent);
+    }
+
+    private void applyOpenPageIntent(Intent intent) {
+        if (intent == null || !intent.hasExtra(EXTRA_OPEN_PAGE)) return;
+        int p = intent.getIntExtra(EXTRA_OPEN_PAGE, PAGE_DRIVE);
+        if (p >= PAGE_DRIVE && p <= PAGE_GARAGE) {
+            toggleSettings(false);
+            switchPage(p);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        activityResumed = true;
+        if (service != null) service.setHostActivityVisible(true);
+    }
+
+    @Override
+    protected void onPause() {
+        activityResumed = false;
+        if (service != null) service.setHostActivityVisible(false);
+        super.onPause();
     }
 
     @Override
@@ -203,6 +237,13 @@ public class MainActivity extends Activity {
                 if (service != null) {
                     boolean on = service.toggleHud();
                     Toast.makeText(MainActivity.this, on ? "Floating HUD on" : "Floating HUD off", Toast.LENGTH_SHORT).show();
+                    topRail.update(MainActivity.this, service, HeadunitMasterService.TELEMETRY);
+                }
+            }
+            @Override public void onToggleDock() {
+                if (service != null) {
+                    boolean on = service.toggleSmartDock();
+                    Toast.makeText(MainActivity.this, on ? "Smart Dock ON (visible outside app)" : "Smart Dock OFF", Toast.LENGTH_SHORT).show();
                     topRail.update(MainActivity.this, service, HeadunitMasterService.TELEMETRY);
                 }
             }
