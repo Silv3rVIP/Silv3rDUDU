@@ -59,6 +59,14 @@ public final class CarTelemetry {
     public volatile float acLeftTemp = -1f;
     public volatile float acRightTemp = -1f;
     public volatile int acFanLevel = -1;
+    // Local-only Climatronic flags (not serialized to Firestore telemetry doc to preserve <=75 key cap)
+    public volatile boolean acAuto = false;
+    public volatile boolean acDual = false;
+    public volatile boolean acFrontDefog = false;
+    public volatile boolean acRearDefog = false;
+    public volatile int acSeatHeatL = 0;
+    public volatile int acSeatHeatR = 0;
+    public volatile long acUpdateMs = 0L;
 
     // OBD2 (ELM327 BLE/SPP)
     public volatile boolean obdConnected = false;

@@ -36,11 +36,21 @@ public final class CanBusMonitor {
     private static final int CB_TPMS_INFO = 4;
     private static final int CB_AC_STATE = 5;
 
+    public interface EventListener {
+        void onAcStateUpdated();
+        void onDoorStateUpdated();
+    }
+
     private final Context ctx;
     private final CarTelemetry telemetry;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private volatile EventListener eventListener;
     private volatile IBinder canFeature;
     private volatile boolean bound = false;
+
+    public void setEventListener(EventListener listener) {
+        this.eventListener = listener;
+    }
 
     private final Binder modelCallback = new Binder() {
         @Override
@@ -115,9 +125,26 @@ public final class CanBusMonitor {
                 if (intent.getBooleanExtra("trunk", false) || intent.getBooleanExtra("back_door", false)) mask |= 16;
                 if (intent.getBooleanExtra("front_cover", false)) mask |= 32;
                 telemetry.doorMask = mask;
+                dispatchDoorUpdated();
             }
         }
     };
+
+    private void dispatchAcUpdated() {
+        final EventListener l = eventListener;
+        if (l == null) return;
+        handler.post(new Runnable() {
+            @Override public void run() { l.onAcStateUpdated(); }
+        });
+    }
+
+    private void dispatchDoorUpdated() {
+        final EventListener l = eventListener;
+        if (l == null) return;
+        handler.post(new Runnable() {
+            @Override public void run() { l.onDoorStateUpdated(); }
+        });
+    }
 
     public CanBusMonitor(Context ctx, CarTelemetry telemetry) {
         this.ctx = ctx.getApplicationContext();
@@ -317,25 +344,43 @@ public final class CanBusMonitor {
         telemetry.canHighBeam = highbeam != 0;
         telemetry.canLowBeam = dipped != 0;
         // Door flags from locks/open if provided
-        if (doorOpen == 0) {
+        if (doorOpen == 0 && telemetry.doorMask != 0) {
             telemetry.doorMask = 0;
+            dispatchDoorUpdated();
         }
     }
 
-    /** Exact head field order from com.nwd.can.sdk.data.AirConditionState */
+    /** Exact head field order from com.nwd.can.sdk.data.AirConditionState (verified fields only) */
     private void parseAcStateParcel(Parcel p) {
         boolean acSwitch = p.readByte() != 0;
         p.readByte(); p.readByte(); p.readByte(); // acMode, ptc, econ
-        p.readByte(); p.readByte(); p.readByte(); p.readByte(); // auto, frontDefog, backDefog, dual
-        p.readByte(); p.readByte(); p.readByte(); p.readByte(); p.readByte(); // insideOut..down
+        boolean auto = p.readByte() != 0;
+        boolean frontDefog = p.readByte() != 0;
+        boolean backDefog = p.readByte() != 0;
+        boolean dual = p.readByte() != 0;
+        p.readByte(); p.readByte(); p.readByte(); p.readByte(); p.readByte(); // insideOut..down (unverified)
         byte fan = p.readByte();
-        p.readByte(); p.readByte(); // seatHeat
+        int seatL = clampSeat(p.readByte());
+        int seatR = clampSeat(p.readByte());
         float leftT = p.readFloat();
         float rightT = p.readFloat();
         telemetry.acOn = acSwitch;
+        telemetry.acAuto = auto;
+        telemetry.acFrontDefog = frontDefog;
+        telemetry.acRearDefog = backDefog;
+        telemetry.acDual = dual;
         telemetry.acFanLevel = fan;
+        telemetry.acSeatHeatL = seatL;
+        telemetry.acSeatHeatR = seatR;
         if (leftT > 5f && leftT < 45f) telemetry.acLeftTemp = leftT;
         if (rightT > 5f && rightT < 45f) telemetry.acRightTemp = rightT;
+        telemetry.acUpdateMs = System.currentTimeMillis();
+        dispatchAcUpdated();
+    }
+
+    private static int clampSeat(byte raw) {
+        int v = raw & 0xFF;
+        return (v >= 0 && v <= 3) ? v : 0;
     }
 
     /** Decodes NWD CAN raw packets: 0x04 = 8-zone PDC Radar levels, 0x06 = Steering Wheel Angle. */
