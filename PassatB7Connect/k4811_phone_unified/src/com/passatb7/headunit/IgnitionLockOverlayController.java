@@ -55,6 +55,8 @@ public final class IgnitionLockOverlayController {
     private TextView tvClock, tvStatus;
     private final View[] dots = new View[4];
     private final StringBuilder entered = new StringBuilder(4);
+    private int failedAttempts = 0;
+    private long lockoutUntilElapsedMs = 0L;
 
     public IgnitionLockOverlayController(Context context, Listener listener) {
         this.ctx = context.getApplicationContext();
@@ -75,17 +77,14 @@ public final class IgnitionLockOverlayController {
     public static boolean setPin(Context ctx, String pin4) {
         if (!OemOverlayState.isValidPin(pin4)) return false;
         SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String salt = sp.getString(KEY_SALT, "");
-        if (TextUtils.isEmpty(salt)) {
-            byte[] buf = new byte[16];
-            new SecureRandom().nextBytes(buf);
-            StringBuilder sb = new StringBuilder(32);
-            for (byte b : buf) {
-                sb.append(Character.forDigit((b >>> 4) & 0x0F, 16));
-                sb.append(Character.forDigit(b & 0x0F, 16));
-            }
-            salt = sb.toString();
+        byte[] buf = new byte[16];
+        new SecureRandom().nextBytes(buf);
+        StringBuilder sb = new StringBuilder(32);
+        for (byte b : buf) {
+            sb.append(Character.forDigit((b >>> 4) & 0x0F, 16));
+            sb.append(Character.forDigit(b & 0x0F, 16));
         }
+        String salt = sb.toString();
         String hash = OemOverlayState.hashPin(salt, pin4);
         if (TextUtils.isEmpty(hash)) return false;
         sp.edit().putString(KEY_SALT, salt).putString(KEY_HASH, hash).apply();
@@ -187,11 +186,14 @@ public final class IgnitionLockOverlayController {
         locked = false;
         previewMode = false;
         pendingColdBootCheck = false;
-        ui.post(new Runnable() {
-            @Override public void run() {
-                detachOverlayView();
-            }
-        });
+        Runnable tearDown = new Runnable() {
+            @Override public void run() { detachOverlayView(); }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            tearDown.run();
+        } else {
+            ui.post(tearDown);
+        }
     }
 
     private void engageLock(final boolean preview, final boolean callShowing, final int gear, final float speed) {
@@ -234,7 +236,7 @@ public final class IgnitionLockOverlayController {
             root.addView(card, new LinearLayout.LayoutParams(UiKit.dp(ctx, 360), -2));
 
             TextView tvTitle = new TextView(ctx);
-            tvTitle.setText(previewMode ? "PASSAT B7 \u00b7 PIN LOCK PREVIEW" : "PASSAT B7 \u00b7 IGNITION LOCK");
+            tvTitle.setText(previewMode ? "SILV3RDRIVE \u00b7 PIN LOCK PREVIEW" : "SILV3RDRIVE \u00b7 IGNITION LOCK");
             tvTitle.setTextColor(UiKit.ACCENT_CYAN);
             tvTitle.setTextSize(12);
             tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -351,6 +353,15 @@ public final class IgnitionLockOverlayController {
             return;
         }
         if (entered.length() >= 4) return;
+        long now = SystemClock.elapsedRealtime();
+        if (now < lockoutUntilElapsedMs) {
+            long remSec = Math.max(1L, (lockoutUntilElapsedMs - now + 999L) / 1000L);
+            if (tvStatus != null) {
+                tvStatus.setText("Wait " + remSec + "s before retry");
+                tvStatus.setTextColor(UiKit.ACCENT_AMBER);
+            }
+            return;
+        }
         entered.append(key);
         refreshDots();
         if (entered.length() == 4) {
@@ -358,11 +369,21 @@ public final class IgnitionLockOverlayController {
             String salt = sp.getString(KEY_SALT, "");
             String hash = sp.getString(KEY_HASH, "");
             if (OemOverlayState.verifyPin(salt, hash, entered.toString())) {
+                failedAttempts = 0;
+                lockoutUntilElapsedMs = 0L;
                 forceUnlock();
             } else {
+                failedAttempts++;
                 entered.setLength(0);
                 refreshDots();
-                if (tvStatus != null) {
+                if (failedAttempts >= 3) {
+                    long delaySec = Math.min(30L, 5L * (failedAttempts - 2));
+                    lockoutUntilElapsedMs = SystemClock.elapsedRealtime() + delaySec * 1000L;
+                    if (tvStatus != null) {
+                        tvStatus.setText("Incorrect PIN · wait " + delaySec + "s");
+                        tvStatus.setTextColor(UiKit.ACCENT_RED);
+                    }
+                } else if (tvStatus != null) {
                     tvStatus.setText("Incorrect PIN");
                     tvStatus.setTextColor(UiKit.ACCENT_RED);
                 }

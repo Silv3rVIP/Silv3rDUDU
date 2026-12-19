@@ -109,14 +109,20 @@ public final class SmartDockOverlayController {
 
     // Dirty-check cache to keep 1 Hz ticks lightweight
     private String prevClimate = "";
+    private int prevClimateFan = -1;
+    private boolean prevClimateAcOn = false;
     private String prevMedia = "";
     private String prevVitals = "";
     private String prevAmb = "";
     private String prevClock = "";
     private int prevUnread = -1;
     private int prevThemeState = -1;
+    private int prevDotBorder = 0;
     private boolean prevAlertActive = false;
     private boolean lastWarningForTap = false;
+    private LinearLayout climatePill;
+    private TextView tvClimateLeft, tvClimateRight;
+    private LinearLayout climateFanMini;
 
     private final Runnable hideVolTask = new Runnable() {
         @Override public void run() { hideVolumePopover(); }
@@ -220,14 +226,19 @@ public final class SmartDockOverlayController {
 
     public void hide() {
         destroyed = true;
-        ui.post(new Runnable() {
+        Runnable tearDown = new Runnable() {
             @Override public void run() {
                 dismissActiveDialog();
                 detachBar();
                 detachDot();
                 hideVolumePopover();
             }
-        });
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            tearDown.run();
+        } else {
+            ui.post(tearDown);
+        }
         iconExec.shutdownNow();
     }
 
@@ -340,32 +351,64 @@ public final class SmartDockOverlayController {
 
             addDivider(dockShell, isLeft);
 
-            // Live Dual-Zone Climatronic pill
-            tvClimate = new TextView(ctx);
-            tvClimate.setText("AC --");
-            tvClimate.setTextColor(UiKit.TEXT_PRIMARY);
-            tvClimate.setTextSize(compact ? 11 : 12);
-            tvClimate.setTypeface(Typeface.DEFAULT_BOLD);
-            tvClimate.setGravity(Gravity.CENTER);
-            tvClimate.setSingleLine(!isLeft);
-            tvClimate.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 5), UiKit.dp(ctx, 8), UiKit.dp(ctx, 5));
-            tvClimate.setBackground(UiKit.rippleRect(ctx, 0x441E293B, 0x4438BDF8, 10f, 0x4438BDF8, 1f));
-            tvClimate.setOnClickListener(new View.OnClickListener() {
+            // Live Dual-Zone Climatronic pill (with 7-segment mini fan bar in Bottom mode)
+            climatePill = new LinearLayout(ctx);
+            climatePill.setOrientation(isLeft ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            climatePill.setGravity(Gravity.CENTER);
+            climatePill.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 4), UiKit.dp(ctx, 8), UiKit.dp(ctx, 4));
+            climatePill.setBackground(UiKit.rippleRect(ctx, 0x441E293B, 0x4438BDF8, 10f, 0x4438BDF8, 1f));
+            climatePill.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     if (callbacks != null && lastTelemetry != null) callbacks.onTapClimate(lastTelemetry);
                 }
             });
-            tvClimate.setOnLongClickListener(new View.OnLongClickListener() {
+            climatePill.setOnLongClickListener(new View.OnLongClickListener() {
                 @Override public boolean onLongClick(View v) { showQuickDockMenu(); return true; }
             });
-            addWithGap(dockShell, tvClimate, isLeft, UiKit.dp(ctx, 6));
+
+            if (isLeft) {
+                tvClimate = new TextView(ctx);
+                tvClimate.setText("AC\nOFF");
+                tvClimate.setTextColor(UiKit.TEXT_PRIMARY);
+                tvClimate.setTextSize(compact ? 10 : 11);
+                tvClimate.setTypeface(Typeface.DEFAULT_BOLD);
+                tvClimate.setGravity(Gravity.CENTER);
+                climatePill.addView(tvClimate);
+                tvClimateLeft = null;
+                tvClimateRight = null;
+                climateFanMini = null;
+            } else {
+                tvClimate = null;
+                tvClimateLeft = new TextView(ctx);
+                tvClimateLeft.setText("AC");
+                tvClimateLeft.setTextColor(UiKit.TEXT_PRIMARY);
+                tvClimateLeft.setTextSize(compact ? 12 : 13);
+                tvClimateLeft.setTypeface(Typeface.DEFAULT_BOLD);
+                climatePill.addView(tvClimateLeft);
+
+                climateFanMini = new LinearLayout(ctx);
+                climateFanMini.setOrientation(LinearLayout.HORIZONTAL);
+                climateFanMini.setGravity(Gravity.BOTTOM);
+                LinearLayout.LayoutParams mfLp = new LinearLayout.LayoutParams(-2, UiKit.dp(ctx, 16));
+                mfLp.leftMargin = UiKit.dp(ctx, 7);
+                mfLp.rightMargin = UiKit.dp(ctx, 7);
+                climatePill.addView(climateFanMini, mfLp);
+
+                tvClimateRight = new TextView(ctx);
+                tvClimateRight.setText("OFF");
+                tvClimateRight.setTextColor(UiKit.TEXT_MUTED);
+                tvClimateRight.setTextSize(compact ? 12 : 13);
+                tvClimateRight.setTypeface(Typeface.DEFAULT_BOLD);
+                climatePill.addView(tvClimateRight);
+            }
+            addWithGap(dockShell, climatePill, isLeft, UiKit.dp(ctx, 6));
 
             if (!isLeft) {
-                // Media now-playing + volume trigger (Bottom horizontal mode)
+                // Media now-playing + comfortable 44dp volume button (Bottom horizontal mode)
                 LinearLayout mediaGroup = new LinearLayout(ctx);
                 mediaGroup.setOrientation(LinearLayout.HORIZONTAL);
                 mediaGroup.setGravity(Gravity.CENTER_VERTICAL);
-                mediaGroup.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 4), UiKit.dp(ctx, 6), UiKit.dp(ctx, 4));
+                mediaGroup.setPadding(UiKit.dp(ctx, 8), 0, UiKit.dp(ctx, 2), 0);
                 mediaGroup.setBackground(UiKit.roundRect(ctx, 0x331E293B, 10f, 0x33475569, 1f));
 
                 tvMedia = new TextView(ctx);
@@ -374,7 +417,7 @@ public final class SmartDockOverlayController {
                 tvMedia.setTextSize(compact ? 11 : 12);
                 tvMedia.setSingleLine(true);
                 tvMedia.setEllipsize(TextUtils.TruncateAt.END);
-                tvMedia.setMaxWidth(UiKit.dp(ctx, 130));
+                tvMedia.setMaxWidth(UiKit.dp(ctx, 118));
                 tvMedia.setOnClickListener(new View.OnClickListener() {
                     @Override public void onClick(View v) { launchSlot(1); }
                 });
@@ -382,13 +425,14 @@ public final class SmartDockOverlayController {
 
                 TextView btnVol = new TextView(ctx);
                 btnVol.setText("\uD83D\uDD0A");
-                btnVol.setTextSize(14);
+                btnVol.setTextSize(15);
                 btnVol.setGravity(Gravity.CENTER);
-                btnVol.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 2), UiKit.dp(ctx, 4), UiKit.dp(ctx, 2));
+                btnVol.setBackground(UiKit.rippleRect(ctx, 0x00000000, 0x4438BDF8, 8f, 0, 0));
                 btnVol.setOnClickListener(new View.OnClickListener() {
                     @Override public void onClick(View v) { toggleVolumePopover(); }
                 });
-                mediaGroup.addView(btnVol);
+                int volSz = UiKit.dp(ctx, compact ? 38 : 44);
+                mediaGroup.addView(btnVol, new LinearLayout.LayoutParams(volSz, volSz));
 
                 LinearLayout.LayoutParams mgLp = new LinearLayout.LayoutParams(-2, -2);
                 mgLp.leftMargin = UiKit.dp(ctx, 6);
@@ -461,11 +505,11 @@ public final class SmartDockOverlayController {
             });
             addWithGap(dockShell, clockWrap, isLeft, UiKit.dp(ctx, 5));
 
-            // 1-tap Collapse Button
+            // 1-tap Collapse Button (automotive 42-44dp target)
             TextView btnCollapse = new TextView(ctx);
             btnCollapse.setText(isLeft ? "\u25C2" : "\u25BE");
             btnCollapse.setTextColor(UiKit.TEXT_SECONDARY);
-            btnCollapse.setTextSize(15);
+            btnCollapse.setTextSize(16);
             btnCollapse.setTypeface(Typeface.DEFAULT_BOLD);
             btnCollapse.setGravity(Gravity.CENTER);
             btnCollapse.setBackground(UiKit.rippleRect(ctx, 0x441E293B, 0x44FFFFFF, 10f, 0x4464748B, 1f));
@@ -475,7 +519,8 @@ public final class SmartDockOverlayController {
             btnCollapse.setOnLongClickListener(new View.OnLongClickListener() {
                 @Override public boolean onLongClick(View v) { showQuickDockMenu(); return true; }
             });
-            LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(UiKit.dp(ctx, 32), UiKit.dp(ctx, 32));
+            int colSz = UiKit.dp(ctx, compact ? 38 : 44);
+            LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(colSz, colSz);
             if (isLeft) colLp.topMargin = UiKit.dp(ctx, 6);
             else colLp.leftMargin = UiKit.dp(ctx, 6);
             dockShell.addView(btnCollapse, colLp);
@@ -519,14 +564,17 @@ public final class SmartDockOverlayController {
     private void attachDot() {
         if (dotRoot != null || wm == null || !Settings.canDrawOverlays(ctx)) return;
         try {
-            int sz = UiKit.dp(ctx, 44);
+            int sz = UiKit.dp(ctx, 46);
+            final int maxX = Math.max(0, ctx.getResources().getDisplayMetrics().widthPixels - sz);
+            final int maxY = Math.max(0, ctx.getResources().getDisplayMetrics().heightPixels - sz);
             tvDotMain = new TextView(ctx);
-            tvDotMain.setText("VW");
+            tvDotMain.setText("SD");
             tvDotMain.setTextColor(UiKit.TEXT_PRIMARY);
             tvDotMain.setTextSize(12);
             tvDotMain.setTypeface(Typeface.DEFAULT_BOLD);
             tvDotMain.setGravity(Gravity.CENTER);
-            tvDotMain.setBackground(UiKit.circle(ctx, 0xDF0B1220, UiKit.ACCENT_CYAN, 1.5f));
+            prevDotBorder = UiKit.ACCENT_CYAN;
+            tvDotMain.setBackground(UiKit.circle(ctx, 0xDF0B1220, prevDotBorder, 1.5f));
             tvDotMain.setElevation(UiKit.dp(ctx, 10));
 
             int type = Build.VERSION.SDK_INT >= 26
@@ -540,13 +588,12 @@ public final class SmartDockOverlayController {
                     PixelFormat.TRANSLUCENT);
             dotLp.gravity = Gravity.BOTTOM | Gravity.END;
             SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-            dotLp.x = sp.getInt(KEY_DOT_X, UiKit.dp(ctx, 16));
-            dotLp.y = sp.getInt(KEY_DOT_Y, UiKit.dp(ctx, 16));
+            dotLp.x = Math.max(0, Math.min(maxX, sp.getInt(KEY_DOT_X, UiKit.dp(ctx, 16))));
+            dotLp.y = Math.max(0, Math.min(maxY, sp.getInt(KEY_DOT_Y, UiKit.dp(ctx, 16))));
 
             tvDotMain.setOnTouchListener(new View.OnTouchListener() {
                 private int startX, startY;
                 private float downX, downY;
-                private long downTime;
                 private boolean dragged;
                 private boolean longHandled;
                 private final Runnable longPressTask = new Runnable() {
@@ -566,7 +613,6 @@ public final class SmartDockOverlayController {
                             startY = dotLp.y;
                             downX = ev.getRawX();
                             downY = ev.getRawY();
-                            downTime = System.currentTimeMillis();
                             dragged = false;
                             longHandled = false;
                             ui.postDelayed(longPressTask, 550L);
@@ -579,8 +625,8 @@ public final class SmartDockOverlayController {
                                 ui.removeCallbacks(longPressTask);
                             }
                             if (dragged) {
-                                dotLp.x = Math.max(0, startX - Math.round(dx));
-                                dotLp.y = Math.max(0, startY - Math.round(dy));
+                                dotLp.x = Math.max(0, Math.min(maxX, startX - Math.round(dx)));
+                                dotLp.y = Math.max(0, Math.min(maxY, startY - Math.round(dy)));
                                 try { wm.updateViewLayout(dotRoot, dotLp); } catch (Throwable ignored) {}
                             }
                             return true;
@@ -590,7 +636,7 @@ public final class SmartDockOverlayController {
                             if (dragged) {
                                 ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
                                         .putInt(KEY_DOT_X, dotLp.x).putInt(KEY_DOT_Y, dotLp.y).apply();
-                            } else if (!longHandled && System.currentTimeMillis() - downTime < 550L) {
+                            } else if (!longHandled) {
                                 setCollapsed(false);
                             }
                             return true;
@@ -628,12 +674,15 @@ public final class SmartDockOverlayController {
 
         int speedInt = t != null ? Math.round(t.effectiveSpeedKmh()) : 0;
         if (tvDotMain != null) {
-            String dotTxt = speedInt > 0 ? String.valueOf(speedInt) : "VW";
+            String dotTxt = speedInt > 0 ? String.valueOf(speedInt) : "SD";
             if (!dotTxt.equals(tvDotMain.getText().toString())) {
                 tvDotMain.setText(dotTxt);
             }
             int dotBorder = alert ? UiKit.ACCENT_RED : (night ? UiKit.ACCENT_AMBER : UiKit.ACCENT_CYAN);
-            tvDotMain.setBackground(UiKit.circle(ctx, 0xDF0B1220, dotBorder, 1.5f));
+            if (dotBorder != prevDotBorder) {
+                prevDotBorder = dotBorder;
+                tvDotMain.setBackground(UiKit.circle(ctx, 0xDF0B1220, dotBorder, 1.5f));
+            }
         }
 
         if (barRoot == null || dockShell == null) return;
@@ -648,22 +697,35 @@ public final class SmartDockOverlayController {
 
         boolean isLeft = (getPosition(ctx) == POS_LEFT);
 
-        // Climatronic
-        String climText;
-        if (t == null || !t.acOn) {
-            climText = isLeft ? "AC\nOFF" : "AC OFF";
-        } else {
-            String l = formatShortTemp(t.acLeftTemp);
-            String r = formatShortTemp(t.acRightTemp > 5f ? t.acRightTemp : t.acLeftTemp);
-            int fan = Math.max(0, Math.min(7, t.acFanLevel));
-            climText = isLeft
-                    ? (l + "\n" + r)
-                    : (l + "  \u2744" + (t.acAuto ? "A" : "") + " " + fan + "  " + r);
-        }
-        if (!climText.equals(prevClimate) && tvClimate != null) {
-            prevClimate = climText;
-            tvClimate.setText(climText);
-            tvClimate.setTextColor((t != null && t.acOn) ? UiKit.TEXT_PRIMARY : UiKit.TEXT_MUTED);
+        // Climatronic (with 7-segment mini fan bar in Bottom mode)
+        boolean acOn = t != null && t.acOn;
+        int fan = acOn ? Math.max(0, Math.min(7, t.acFanLevel)) : 0;
+        String lStr = acOn ? formatShortTemp(t.acLeftTemp) : "AC";
+        String rStr = acOn ? formatShortTemp(t.acRightTemp > 5f ? t.acRightTemp : t.acLeftTemp) : "OFF";
+        String climKey = lStr + "|" + rStr + "|" + fan + "|" + acOn + "|" + (night ? 1 : 0);
+        if (!climKey.equals(prevClimate)) {
+            prevClimate = climKey;
+            prevClimateFan = fan;
+            prevClimateAcOn = acOn;
+            if (isLeft && tvClimate != null) {
+                tvClimate.setText(acOn ? (lStr + "\n" + rStr) : "AC\nOFF");
+                tvClimate.setTextColor(acOn ? UiKit.TEXT_PRIMARY : UiKit.TEXT_MUTED);
+            } else if (tvClimateLeft != null && tvClimateRight != null && climateFanMini != null) {
+                tvClimateLeft.setText(lStr);
+                tvClimateLeft.setTextColor(acOn ? tempTint(t.acLeftTemp) : UiKit.TEXT_MUTED);
+                tvClimateRight.setText(rStr);
+                tvClimateRight.setTextColor(acOn ? tempTint(t.acRightTemp > 5f ? t.acRightTemp : t.acLeftTemp) : UiKit.TEXT_MUTED);
+                climateFanMini.removeAllViews();
+                int lit = night ? UiKit.ACCENT_AMBER : UiKit.ACCENT_CYAN;
+                for (int i = 1; i <= 7; i++) {
+                    View seg = new View(ctx);
+                    LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(UiKit.dp(ctx, 3.5f), UiKit.dp(ctx, 4 + i * 1.5f));
+                    slp.leftMargin = UiKit.dp(ctx, 1);
+                    slp.rightMargin = UiKit.dp(ctx, 1);
+                    seg.setBackground(UiKit.roundRect(ctx, (acOn && i <= fan) ? lit : 0x3364748B, 1.5f, 0, 0));
+                    climateFanMini.addView(seg, slp);
+                }
+            }
         }
 
         // Media track
@@ -832,48 +894,63 @@ public final class SmartDockOverlayController {
         final String[] targets = new String[SLOT_COUNT];
         for (int i = 0; i < SLOT_COUNT; i++) targets[i] = resolveSlotTarget(i);
         if (iconExec.isShutdown()) return;
-        iconExec.execute(new Runnable() {
-            @Override public void run() {
-                PackageManager pm = ctx.getPackageManager();
-                final Bitmap[] bitmaps = new Bitmap[SLOT_COUNT];
-                int iconPx = UiKit.dp(ctx, 30);
-                for (int i = 0; i < SLOT_COUNT; i++) {
-                    String pkg = targets[i];
-                    if (TextUtils.isEmpty(pkg) || pkg.startsWith("@pb7:")) continue;
-                    Bitmap cached = iconCache.get(pkg);
-                    if (cached != null) {
-                        bitmaps[i] = cached;
-                        continue;
+        try {
+            iconExec.execute(new Runnable() {
+                @Override public void run() {
+                    PackageManager pm = ctx.getPackageManager();
+                    final Bitmap[] bitmaps = new Bitmap[SLOT_COUNT];
+                    final String[] labels = new String[SLOT_COUNT];
+                    int iconPx = UiKit.dp(ctx, 30);
+                    for (int i = 0; i < SLOT_COUNT; i++) {
+                        String pkg = targets[i];
+                        labels[i] = defaultGlyph(i);
+                        if (TextUtils.isEmpty(pkg) || pkg.startsWith("@pb7:")) {
+                            if (TOKEN_PHONE.equals(pkg)) labels[i] = "\uD83D\uDCDE";
+                            else if (TOKEN_DRIVE.equals(pkg)) labels[i] = "\uD83D\uDE97";
+                            continue;
+                        }
+                        try {
+                            CharSequence appLbl = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0));
+                            if (appLbl != null && appLbl.length() > 0) {
+                                labels[i] = appLbl.toString().substring(0, Math.min(3, appLbl.length())).toUpperCase(Locale.US);
+                            }
+                        } catch (Throwable ignored) {}
+                        Bitmap cached = iconCache.get(pkg);
+                        if (cached != null) {
+                            bitmaps[i] = cached;
+                            continue;
+                        }
+                        try {
+                            Drawable d = pm.getApplicationIcon(pkg);
+                            Bitmap bmp = Bitmap.createBitmap(iconPx, iconPx, Bitmap.Config.ARGB_8888);
+                            Canvas c = new Canvas(bmp);
+                            d.setBounds(0, 0, iconPx, iconPx);
+                            d.draw(c);
+                            iconCache.put(pkg, bmp);
+                            bitmaps[i] = bmp;
+                        } catch (Throwable ignored) {}
                     }
-                    try {
-                        Drawable d = pm.getApplicationIcon(pkg);
-                        Bitmap bmp = Bitmap.createBitmap(iconPx, iconPx, Bitmap.Config.ARGB_8888);
-                        Canvas c = new Canvas(bmp);
-                        d.setBounds(0, 0, iconPx, iconPx);
-                        d.draw(c);
-                        iconCache.put(pkg, bmp);
-                        bitmaps[i] = bmp;
-                    } catch (Throwable ignored) {}
-                }
-                ui.post(new Runnable() {
-                    @Override public void run() {
-                        if (barRoot == null) return;
-                        for (int i = 0; i < SLOT_COUNT; i++) {
-                            if (slotIcons[i] != null && slotFallback[i] != null) {
-                                if (bitmaps[i] != null) {
-                                    slotIcons[i].setImageBitmap(bitmaps[i]);
-                                    slotIcons[i].setVisibility(View.VISIBLE);
-                                    slotFallback[i].setVisibility(View.GONE);
-                                } else {
-                                    slotIcons[i].setVisibility(View.GONE);
-                                    slotFallback[i].setVisibility(View.VISIBLE);
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            if (barRoot == null) return;
+                            for (int i = 0; i < SLOT_COUNT; i++) {
+                                if (slotIcons[i] != null && slotFallback[i] != null) {
+                                    if (bitmaps[i] != null) {
+                                        slotIcons[i].setImageBitmap(bitmaps[i]);
+                                        slotIcons[i].setVisibility(View.VISIBLE);
+                                        slotFallback[i].setVisibility(View.GONE);
+                                    } else {
+                                        slotFallback[i].setText(labels[i]);
+                                        slotIcons[i].setVisibility(View.GONE);
+                                        slotFallback[i].setVisibility(View.VISIBLE);
+                                    }
                                 }
                             }
                         }
-                    }
-                });
-            }
-        });
+                    });
+                }
+            });
+        } catch (Throwable ignored) {}
     }
 
     private void launchHome() {
@@ -955,8 +1032,8 @@ public final class SmartDockOverlayController {
             });
             box.addView(sb, new LinearLayout.LayoutParams(UiKit.dp(ctx, 180), -2));
 
-            TextView btnMute = new TextView(ctx);
-            btnMute.setText("Mute");
+            final TextView btnMute = new TextView(ctx);
+            btnMute.setText(cur == 0 ? "Unmute" : "Mute");
             btnMute.setTextColor(UiKit.ACCENT_AMBER);
             btnMute.setTextSize(12);
             btnMute.setTypeface(Typeface.DEFAULT_BOLD);
@@ -981,8 +1058,13 @@ public final class SmartDockOverlayController {
                             | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                     PixelFormat.TRANSLUCENT);
-            lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-            lp.y = UiKit.dp(ctx, 76);
+            if (getPosition(ctx) == POS_LEFT) {
+                lp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+                lp.x = UiKit.dp(ctx, 78);
+            } else {
+                lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                lp.y = UiKit.dp(ctx, 76);
+            }
             volRoot = box;
             wm.addView(volRoot, lp);
             scheduleHideVolume();
@@ -1007,21 +1089,21 @@ public final class SmartDockOverlayController {
         final int size = getSizePreset(ctx);
         final boolean locked = isEditLocked(ctx);
         String[] items = new String[] {
-                "\u23FB  Turn Off Smart Dock",
+                "\u23FB  Turn Off Silv3rDrive Bar",
                 "Position: " + (pos == POS_BOTTOM ? "Bottom \u2192 Switch to Left" : "Left \u2192 Switch to Bottom"),
                 "Size: " + (size == SIZE_STANDARD ? "Standard \u2192 Switch to Compact" : "Compact \u2192 Switch to Standard"),
                 locked ? "\uD83D\uDD13  Unlock App Slot Editing" : "\uD83D\uDD12  Lock App Slot Editing",
                 "Reset Default App Slots"
         };
         AlertDialog dlg = new AlertDialog.Builder(ctx, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Smart Driving Dock")
+                .setTitle("Silv3rDrive Bar")
                 .setItems(items, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
                         if (which == 0) {
                             setEnabled(ctx, false);
                             syncVisibility();
                             if (callbacks != null) callbacks.onDockEnabledChanged(false);
-                            Toast.makeText(ctx, "Smart Dock turned OFF (re-enable anytime from top bar or Settings)", Toast.LENGTH_SHORT).show();
+                            Toast.makeText(ctx, "Silv3rDrive Bar turned OFF (re-enable anytime from top bar or Settings)", Toast.LENGTH_SHORT).show();
                         } else if (which == 1) {
                             applyStyle(pos == POS_BOTTOM ? POS_LEFT : POS_BOTTOM, size);
                         } else if (which == 2) {
@@ -1043,57 +1125,61 @@ public final class SmartDockOverlayController {
 
     private void showSlotPickerDialog(final int slotIdx) {
         if (iconExec.isShutdown()) return;
-        iconExec.execute(new Runnable() {
-            @Override public void run() {
-                PackageManager pm = ctx.getPackageManager();
-                Intent main = new Intent(Intent.ACTION_MAIN, null);
-                main.addCategory(Intent.CATEGORY_LAUNCHER);
-                List<ResolveInfo> apps = pm.queryIntentActivities(main, 0);
-                final List<String> labels = new ArrayList<>();
-                final List<String> targets = new ArrayList<>();
-                labels.add("\uD83D\uDCDE Passat B7 Phone Dialer");
-                targets.add(TOKEN_PHONE);
-                labels.add("\uD83D\uDE97 Passat B7 Drive Cockpit");
-                targets.add(TOKEN_DRIVE);
+        try {
+            iconExec.execute(new Runnable() {
+                @Override public void run() {
+                    PackageManager pm = ctx.getPackageManager();
+                    Intent main = new Intent(Intent.ACTION_MAIN, null);
+                    main.addCategory(Intent.CATEGORY_LAUNCHER);
+                    List<ResolveInfo> apps = pm.queryIntentActivities(main, 0);
+                    final List<String> labels = new ArrayList<>();
+                    final List<String> targets = new ArrayList<>();
+                    labels.add("\uD83D\uDCDE Passat B7 Phone Dialer");
+                    targets.add(TOKEN_PHONE);
+                    labels.add("\uD83D\uDE97 Passat B7 Drive Cockpit");
+                    targets.add(TOKEN_DRIVE);
 
-                List<String[]> pairs = new ArrayList<>();
-                for (ResolveInfo ri : apps) {
-                    if (ri.activityInfo == null) continue;
-                    String pkg = ri.activityInfo.packageName;
-                    CharSequence lbl = ri.loadLabel(pm);
-                    pairs.add(new String[] { lbl != null ? lbl.toString() : pkg, pkg });
-                }
-                Collections.sort(pairs, new Comparator<String[]>() {
-                    @Override public int compare(String[] a, String[] b) {
-                        return a[0].compareToIgnoreCase(b[0]);
+                    java.util.HashSet<String> seen = new java.util.HashSet<>();
+                    List<String[]> pairs = new ArrayList<>();
+                    for (ResolveInfo ri : apps) {
+                        if (ri.activityInfo == null) continue;
+                        String pkg = ri.activityInfo.packageName;
+                        if (!seen.add(pkg)) continue;
+                        CharSequence lbl = ri.loadLabel(pm);
+                        pairs.add(new String[] { lbl != null ? lbl.toString() : pkg, pkg });
                     }
-                });
-                for (String[] p : pairs) {
-                    labels.add(p[0]);
-                    targets.add(p[1]);
-                }
+                    Collections.sort(pairs, new Comparator<String[]>() {
+                        @Override public int compare(String[] a, String[] b) {
+                            return a[0].compareToIgnoreCase(b[0]);
+                        }
+                    });
+                    for (String[] p : pairs) {
+                        labels.add(p[0]);
+                        targets.add(p[1]);
+                    }
 
-                ui.post(new Runnable() {
-                    @Override public void run() {
-                        if (destroyed || barRoot == null) return;
-                        AlertDialog dlg = new AlertDialog.Builder(ctx, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                                .setTitle("Assign Dock Slot #" + (slotIdx + 1))
-                                .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
-                                    @Override public void onClick(DialogInterface dialog, int which) {
-                                        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                                                .putString(KEY_SLOT_PREFIX + slotIdx, targets.get(which))
-                                                .apply();
-                                        loadSlotIconsAsync();
-                                    }
-                                })
-                                .setNegativeButton("Cancel", null)
-                                .create();
-                        attachOverlayDialogType(dlg);
-                        showTrackedDialog(dlg);
-                    }
-                });
-            }
-        });
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            if (destroyed || barRoot == null) return;
+                            AlertDialog dlg = new AlertDialog.Builder(ctx, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                                    .setTitle("Assign Silv3rDrive Slot #" + (slotIdx + 1))
+                                    .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                                        @Override public void onClick(DialogInterface dialog, int which) {
+                                            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                                                    .putString(KEY_SLOT_PREFIX + slotIdx, targets.get(which))
+                                                    .apply();
+                                            loadSlotIconsAsync();
+                                        }
+                                    })
+                                    .setNegativeButton("Cancel", null)
+                                    .create();
+                            attachOverlayDialogType(dlg);
+                            showTrackedDialog(dlg);
+                        }
+                    });
+                }
+            });
+        } catch (Throwable ignored) {}
     }
 
     private void showTrackedDialog(AlertDialog dlg) {
@@ -1124,6 +1210,13 @@ public final class SmartDockOverlayController {
                     ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                     : WindowManager.LayoutParams.TYPE_PHONE);
         }
+    }
+
+    private static int tempTint(float temp) {
+        if (temp <= 5f || temp >= 45f) return UiKit.TEXT_SECONDARY;
+        if (temp < 20.0f) return UiKit.ACCENT_CYAN;
+        if (temp > 23.0f) return UiKit.ACCENT_AMBER;
+        return UiKit.TEXT_PRIMARY;
     }
 
     private static String formatShortTemp(float temp) {

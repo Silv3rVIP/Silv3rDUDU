@@ -362,7 +362,7 @@ public class HeadunitMasterService extends Service implements LocationListener {
         });
         canMonitor.setEventListener(new CanBusMonitor.EventListener() {
             @Override public void onAcStateUpdated() {
-                if (oemPopups != null) oemPopups.onAcUpdate(TELEMETRY);
+                if (oemPopups != null) oemPopups.onAcUpdate(TELEMETRY, isCallOverlayShowing());
                 if (smartDock != null) smartDock.update(TELEMETRY, isCallOverlayShowing(), isIgnitionLocked());
             }
             @Override public void onDoorStateUpdated() {

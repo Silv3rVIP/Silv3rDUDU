@@ -91,7 +91,7 @@ public final class TopStatusRailView extends LinearLayout {
         hLp.leftMargin = UiKit.dp(ctx, 6);
         addView(btnHud, hLp);
 
-        btnDock = UiKit.makeBtn(ctx, "Dock", UiKit.BG_CARD, UiKit.BORDER_SUBTLE);
+        btnDock = UiKit.makeBtn(ctx, "Silv3rDrive", UiKit.BG_CARD, UiKit.BORDER_SUBTLE);
         btnDock.setTextSize(12);
         btnDock.setMinimumHeight(UiKit.dp(ctx, 36));
         btnDock.setOnClickListener(new OnClickListener() {
@@ -146,7 +146,7 @@ public final class TopStatusRailView extends LinearLayout {
                 t.hudEnabled ? 0xFF0F766E : UiKit.BG_CARD, 0x44FFFFFF, 10f,
                 t.hudEnabled ? 0xFF2DD4BF : UiKit.BORDER_SUBTLE, 1f));
         boolean dockOn = service != null && service.isSmartDockEnabled();
-        btnDock.setText(dockOn ? "Dock: ON" : "Dock");
+        btnDock.setText(dockOn ? "Silv3rDrive: ON" : "Silv3rDrive");
         btnDock.setBackground(UiKit.rippleRect(ctx,
                 dockOn ? UiKit.ACCENT_BLUE : UiKit.BG_CARD, 0x44FFFFFF, 10f,
                 dockOn ? UiKit.ACCENT_CYAN : UiKit.BORDER_SUBTLE, 1f));

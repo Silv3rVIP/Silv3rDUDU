@@ -499,9 +499,11 @@ public final class AssistantHttpServer {
                 return;
             }
             if ("/api/unlock_pin".equals(path)) {
-                if (HeadunitMasterService.sInstance != null) {
-                    HeadunitMasterService.sInstance.unlockIgnitionPin();
+                if (HeadunitMasterService.sInstance == null) {
+                    send(os, 503, "application/json", "{\"ok\":false,\"error\":\"Service unavailable\"}");
+                    return;
                 }
+                HeadunitMasterService.sInstance.unlockIgnitionPin();
                 send(os, 200, "application/json", "{\"ok\":true,\"unlocked\":true}");
                 return;
             }

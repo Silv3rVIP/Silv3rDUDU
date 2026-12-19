@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -182,16 +183,16 @@ public final class SettingsDrawerView extends LinearLayout {
         body.addView(rowB);
 
         LinearLayout rowOem = makeBtnRow(ctx);
-        btnDock = addRowBtn(rowOem, "Smart Dock: ON", false, new OnClickListener() {
+        btnDock = addRowBtn(rowOem, "Silv3rDrive: ON", false, new OnClickListener() {
             @Override public void onClick(View v) {
                 if (service != null) {
                     boolean on = service.toggleSmartDock();
-                    Toast.makeText(getContext(), on ? "Smart Dock ON (visible outside app)" : "Smart Dock OFF", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(getContext(), on ? "Silv3rDrive Bar ON (visible outside app)" : "Silv3rDrive Bar OFF", Toast.LENGTH_SHORT).show();
                     refresh(service);
                 }
             }
         });
-        btnDockStyle = addRowBtn(rowOem, "Dock Style", true, new OnClickListener() {
+        btnDockStyle = addRowBtn(rowOem, "Bar Style", true, new OnClickListener() {
             @Override public void onClick(View v) { showDockStyleDialog(); }
         });
         btnOemPopups = addRowBtn(rowOem, "OEM Popups: OFF", true, new OnClickListener() {
@@ -383,10 +384,10 @@ public final class SettingsDrawerView extends LinearLayout {
             btnSuppress.setText("Hide Stock Popup: " + (svc.getStore().isSuppressStockPopup() ? "ON" : "OFF"));
         }
         boolean dockOn = SmartDockOverlayController.isEnabled(c);
-        btnDock.setText("Smart Dock: " + (dockOn ? "ON" : "OFF"));
+        btnDock.setText("Silv3rDrive: " + (dockOn ? "ON" : "OFF"));
         String posTxt = SmartDockOverlayController.getPosition(c) == SmartDockOverlayController.POS_LEFT ? "Left" : "Bottom";
         String szTxt = SmartDockOverlayController.getSizePreset(c) == SmartDockOverlayController.SIZE_COMPACT ? "Compact" : "Std";
-        btnDockStyle.setText("Dock: " + posTxt + " · " + szTxt);
+        btnDockStyle.setText("Bar: " + posTxt + " · " + szTxt);
         btnOemPopups.setText("OEM Popups: " + (OemVehiclePopupController.isEnabled(c) ? "ON" : "OFF"));
         btnIgnLock.setText("Ignition PIN: " + (IgnitionLockOverlayController.isArmed(c) ? "ARMED" : "OFF"));
 
@@ -426,7 +427,7 @@ public final class SettingsDrawerView extends LinearLayout {
                 "Reset Default App Slots"
         };
         new AlertDialog.Builder(c)
-                .setTitle("Smart Driving Dock Style")
+                .setTitle("Silv3rDrive Bar Style")
                 .setItems(opts, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface dialog, int which) {
                         SmartDockOverlayController dock = service != null ? service.getSmartDock() : null;
@@ -498,6 +499,7 @@ public final class SettingsDrawerView extends LinearLayout {
         final EditText et = new EditText(c);
         et.setHint("4-digit PIN (e.g. 1234)");
         et.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        et.setFilters(new InputFilter[] { new InputFilter.LengthFilter(4) });
         et.setSingleLine(true);
         new AlertDialog.Builder(c)
                 .setTitle("Set Ignition 4-Digit PIN")

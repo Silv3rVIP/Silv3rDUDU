@@ -150,13 +150,15 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         activityResumed = true;
-        if (service != null) service.setHostActivityVisible(true);
+        HeadunitMasterService svc = service != null ? service : HeadunitMasterService.sInstance;
+        if (svc != null) svc.setHostActivityVisible(true);
     }
 
     @Override
     protected void onPause() {
         activityResumed = false;
-        if (service != null) service.setHostActivityVisible(false);
+        HeadunitMasterService svc = service != null ? service : HeadunitMasterService.sInstance;
+        if (svc != null) svc.setHostActivityVisible(false);
         super.onPause();
     }
 
@@ -243,7 +245,7 @@ public class MainActivity extends Activity {
             @Override public void onToggleDock() {
                 if (service != null) {
                     boolean on = service.toggleSmartDock();
-                    Toast.makeText(MainActivity.this, on ? "Smart Dock ON (visible outside app)" : "Smart Dock OFF", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(MainActivity.this, on ? "Silv3rDrive Bar ON (visible outside app)" : "Silv3rDrive Bar OFF", Toast.LENGTH_SHORT).show();
                     topRail.update(MainActivity.this, service, HeadunitMasterService.TELEMETRY);
                 }
             }

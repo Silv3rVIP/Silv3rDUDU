@@ -71,11 +71,11 @@ public final class OemVehiclePopupController {
         return next;
     }
 
-    public void onAcUpdate(final CarTelemetry t) {
+    public void onAcUpdate(final CarTelemetry t, final boolean yieldActive) {
         if (t == null) return;
         final OemOverlayState.AcSnapshot snap = OemOverlayState.AcSnapshot.from(t);
         boolean changed = acTracker.onSample(snap);
-        if (!changed || !isEnabled(ctx)) return;
+        if (!changed || !isEnabled(ctx) || yieldActive || t.canGear == OemOverlayState.GEAR_REVERSE) return;
         final boolean night = t.effectiveNightMode();
         ui.post(new Runnable() {
             @Override public void run() { showAcBanner(snap, night, AC_AUTO_DISMISS_MS); }
@@ -100,34 +100,35 @@ public final class OemVehiclePopupController {
     public void onDoorUpdate(final CarTelemetry t) {
         if (t == null) return;
         final int mask = t.doorMask & 0x3F;
-        int newlyOpened = doorTracker.onSample(mask);
+        final int newlyOpened = doorTracker.onSample(mask);
         if (!isEnabled(ctx)) return;
-        if (newlyOpened != 0) {
-            ui.post(new Runnable() {
-                @Override public void run() { showDoorBanner(mask, DOOR_MAX_DISMISS_MS); }
-            });
-        } else if (mask == 0 && doorRoot != null) {
-            ui.post(new Runnable() {
-                @Override public void run() {
+        ui.post(new Runnable() {
+            @Override public void run() {
+                if (newlyOpened != 0) {
+                    showDoorBanner(mask, DOOR_MAX_DISMISS_MS);
+                } else if (mask == 0 && doorRoot != null) {
                     if (tvDoorBody != null) tvDoorBody.setText("All Doors Closed");
                     ui.removeCallbacks(dismissDoorTask);
                     ui.postDelayed(dismissDoorTask, DOOR_CLOSE_DISMISS_MS);
+                } else if (mask != 0 && doorRoot != null) {
+                    showDoorBanner(mask, DOOR_MAX_DISMISS_MS);
                 }
-            });
-        } else if (mask != 0 && doorRoot != null) {
-            ui.post(new Runnable() {
-                @Override public void run() { showDoorBanner(mask, DOOR_MAX_DISMISS_MS); }
-            });
-        }
+            }
+        });
     }
 
     public void hideAll() {
-        ui.post(new Runnable() {
+        Runnable tearDown = new Runnable() {
             @Override public void run() {
                 hideAcBanner();
                 hideDoorBanner();
             }
-        });
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            tearDown.run();
+        } else {
+            ui.post(tearDown);
+        }
     }
 
     private void showAcBanner(OemOverlayState.AcSnapshot s, boolean night, long durationMs) {
@@ -299,6 +300,15 @@ public final class OemVehiclePopupController {
         if (acRoot != null && wm != null) {
             try { wm.removeViewImmediate(acRoot); } catch (Throwable ignored) {}
             acRoot = null;
+        }
+        if (doorRoot != null && wm != null) {
+            try {
+                WindowManager.LayoutParams lp = (WindowManager.LayoutParams) doorRoot.getLayoutParams();
+                if (lp != null) {
+                    lp.y = UiKit.dp(ctx, 20);
+                    wm.updateViewLayout(doorRoot, lp);
+                }
+            } catch (Throwable ignored) {}
         }
     }
 
