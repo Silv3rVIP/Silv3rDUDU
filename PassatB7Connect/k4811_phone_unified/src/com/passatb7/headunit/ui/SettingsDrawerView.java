@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -25,8 +26,12 @@ import com.passatb7.headunit.CarTelemetry;
 import com.passatb7.headunit.FirebaseCloudClient;
 import com.passatb7.headunit.GitHubUpdater;
 import com.passatb7.headunit.HeadunitMasterService;
+import com.passatb7.headunit.IgnitionLockOverlayController;
 import com.passatb7.headunit.ObdMonitor;
+import com.passatb7.headunit.OemOverlayState;
+import com.passatb7.headunit.OemVehiclePopupController;
 import com.passatb7.headunit.RemoteRelayClient;
+import com.passatb7.headunit.SmartDockOverlayController;
 import com.passatb7.headunit.TripDatabase;
 import com.passatb7.headunit.UiKit;
 import java.text.SimpleDateFormat;
@@ -61,6 +66,7 @@ public final class SettingsDrawerView extends LinearLayout {
     private final TextView tvSysSummary;
     private final TextView tvLogsText;
     private final Button btnHud, btnTts, btnCurb, btnBubbles, btnSuppress, btnValet, btnSentry, btnGala;
+    private final Button btnDock, btnDockStyle, btnOemPopups, btnIgnLock;
     private final TextView tvCalibSummary;
 
     private HeadunitMasterService service;
@@ -175,6 +181,37 @@ public final class SettingsDrawerView extends LinearLayout {
             }
         });
         body.addView(rowB);
+
+        LinearLayout rowOem = makeBtnRow(ctx);
+        btnDock = addRowBtn(rowOem, "Silv3rDrive: ON", false, new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (service != null) {
+                    boolean on = service.toggleSmartDock();
+                    Toast.makeText(getContext(), on ? "Silv3rDrive Bar ON (visible outside app)" : "Silv3rDrive Bar OFF", Toast.LENGTH_SHORT).show();
+                    refresh(service);
+                }
+            }
+        });
+        btnDockStyle = addRowBtn(rowOem, "Bar Style", true, new OnClickListener() {
+            @Override public void onClick(View v) { showDockStyleDialog(); }
+        });
+        btnOemPopups = addRowBtn(rowOem, "OEM Popups: OFF", true, new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (service != null) {
+                    boolean on = service.toggleOemPopups();
+                    if (on) {
+                        Toast.makeText(getContext(),
+                                "OEM Car Popups ON — tip: disable stock AC/Door popups in NWD Car Settings to avoid duplicates",
+                                Toast.LENGTH_LONG).show();
+                    }
+                    refresh(service);
+                }
+            }
+        });
+        btnIgnLock = addRowBtn(rowOem, "Ignition PIN: OFF", true, new OnClickListener() {
+            @Override public void onClick(View v) { showIgnitionLockDialog(); }
+        });
+        body.addView(rowOem);
 
         // 3. Hardware, Cloud & Phone Sync
         addSection(body, "HARDWARE, CLOUD & PHONE SETUP");
@@ -346,6 +383,13 @@ public final class SettingsDrawerView extends LinearLayout {
             }
             btnSuppress.setText("Hide Stock Popup: " + (svc.getStore().isSuppressStockPopup() ? "ON" : "OFF"));
         }
+        boolean dockOn = SmartDockOverlayController.isEnabled(c);
+        btnDock.setText("Silv3rDrive: " + (dockOn ? "ON" : "OFF"));
+        String posTxt = SmartDockOverlayController.getPosition(c) == SmartDockOverlayController.POS_LEFT ? "Left" : "Bottom";
+        String szTxt = SmartDockOverlayController.getSizePreset(c) == SmartDockOverlayController.SIZE_COMPACT ? "Compact" : "Std";
+        btnDockStyle.setText("Bar: " + posTxt + " · " + szTxt);
+        btnOemPopups.setText("OEM Popups: " + (OemVehiclePopupController.isEnabled(c) ? "ON" : "OFF"));
+        btnIgnLock.setText("Ignition PIN: " + (IgnitionLockOverlayController.isArmed(c) ? "ARMED" : "OFF"));
 
         if (logsExpanded && svc != null && svc.getTripDb() != null) {
             final TripDatabase db = svc.getTripDb();
@@ -367,6 +411,116 @@ public final class SettingsDrawerView extends LinearLayout {
                 }
             });
         }
+    }
+
+    private void showDockStyleDialog() {
+        final Context c = getContext();
+        final int pos = SmartDockOverlayController.getPosition(c);
+        final int sz = SmartDockOverlayController.getSizePreset(c);
+        final boolean locked = SmartDockOverlayController.isEditLocked(c);
+        String[] opts = new String[] {
+                "Position: Bottom (Horizontal)",
+                "Position: Left Edge (Vertical)",
+                "Size: Standard (58 dp)",
+                "Size: Compact (48 dp)",
+                locked ? "Unlock App Slot Long-Press Editing" : "Lock App Slot Long-Press Editing",
+                "Reset Default App Slots"
+        };
+        new AlertDialog.Builder(c)
+                .setTitle("Silv3rDrive Bar Style")
+                .setItems(opts, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        SmartDockOverlayController dock = service != null ? service.getSmartDock() : null;
+                        if (which == 0) {
+                            if (dock != null) dock.applyStyle(SmartDockOverlayController.POS_BOTTOM, sz);
+                            else SmartDockOverlayController.setPosition(c, SmartDockOverlayController.POS_BOTTOM);
+                        } else if (which == 1) {
+                            if (dock != null) dock.applyStyle(SmartDockOverlayController.POS_LEFT, sz);
+                            else SmartDockOverlayController.setPosition(c, SmartDockOverlayController.POS_LEFT);
+                        } else if (which == 2) {
+                            if (dock != null) dock.applyStyle(pos, SmartDockOverlayController.SIZE_STANDARD);
+                            else SmartDockOverlayController.setSizePreset(c, SmartDockOverlayController.SIZE_STANDARD);
+                        } else if (which == 3) {
+                            if (dock != null) dock.applyStyle(pos, SmartDockOverlayController.SIZE_COMPACT);
+                            else SmartDockOverlayController.setSizePreset(c, SmartDockOverlayController.SIZE_COMPACT);
+                        } else if (which == 4) {
+                            SmartDockOverlayController.setEditLocked(c, !locked);
+                        } else if (which == 5) {
+                            SmartDockOverlayController.resetDefaultSlots(c);
+                            if (dock != null) dock.applyStyle(pos, sz);
+                        }
+                        refresh(service);
+                    }
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void showIgnitionLockDialog() {
+        final Context c = getContext();
+        final boolean hasPin = IgnitionLockOverlayController.hasPin(c);
+        final boolean armed = IgnitionLockOverlayController.isArmed(c);
+        String[] opts = hasPin
+                ? new String[] {
+                        armed ? "Disarm Ignition PIN Lock" : "Arm Ignition PIN Lock (locks after >60s sleep)",
+                        "Change 4-Digit PIN",
+                        "Test Lock Screen Now (Preview)",
+                        "Clear PIN & Disable Lock"
+                }
+                : new String[] {
+                        "Set 4-Digit PIN & Enable Lock"
+                };
+        new AlertDialog.Builder(c)
+                .setTitle("Ignition Sleep PIN Lock")
+                .setItems(opts, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (!hasPin || which == 1) {
+                            promptSetPin(!hasPin);
+                        } else if (which == 0) {
+                            IgnitionLockOverlayController.setArmed(c, !armed);
+                            refresh(service);
+                        } else if (which == 2) {
+                            if (service != null && service.getIgnitionLock() != null) {
+                                service.getIgnitionLock().showPreview();
+                            }
+                        } else if (which == 3) {
+                            IgnitionLockOverlayController.clearPinAndDisable(c);
+                            if (service != null) service.unlockIgnitionPin();
+                            refresh(service);
+                        }
+                    }
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void promptSetPin(final boolean armAfter) {
+        final Context c = getContext();
+        final EditText et = new EditText(c);
+        et.setHint("4-digit PIN (e.g. 1234)");
+        et.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        et.setFilters(new InputFilter[] { new InputFilter.LengthFilter(4) });
+        et.setSingleLine(true);
+        new AlertDialog.Builder(c)
+                .setTitle("Set Ignition 4-Digit PIN")
+                .setMessage("Remote recovery: POST /api/unlock_pin or ADB broadcast ACTION_UNLOCK_PIN.")
+                .setView(et)
+                .setPositiveButton("Save PIN", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        String pin = et.getText().toString().trim();
+                        if (!OemOverlayState.isValidPin(pin)) {
+                            Toast.makeText(c, "PIN must be exactly 4 digits (0-9)", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        if (IgnitionLockOverlayController.setPin(c, pin)) {
+                            if (armAfter) IgnitionLockOverlayController.setArmed(c, true);
+                            Toast.makeText(c, armAfter ? "Ignition PIN saved & armed" : "Ignition PIN updated", Toast.LENGTH_SHORT).show();
+                            refresh(service);
+                        }
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private void showCalibrationDialog() {

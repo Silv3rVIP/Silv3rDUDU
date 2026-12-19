@@ -170,7 +170,8 @@ public final class AssistantHttpServer {
                     || "/api/dtc/clear".equals(path)
                     || "/api/trips/clear".equals(path)
                     || "/api/logs/clear".equals(path)
-                    || "/api/backup/restore".equals(path);
+                    || "/api/backup/restore".equals(path)
+                    || "/api/unlock_pin".equals(path);
             if (isPrivilegedMutator && !isPost) {
                 send(os, 405, "application/json", "{\"ok\":false,\"error\":\"POST required\"}");
                 return;
@@ -490,6 +491,20 @@ public final class AssistantHttpServer {
             if ("/api/hud/toggle".equals(path)) {
                 boolean on = HeadunitMasterService.sInstance != null && HeadunitMasterService.sInstance.toggleHud();
                 send(os, 200, "application/json", "{\"ok\":true,\"hudEnabled\":" + on + "}");
+                return;
+            }
+            if ("/api/dock/toggle".equals(path)) {
+                boolean on = HeadunitMasterService.sInstance != null && HeadunitMasterService.sInstance.toggleSmartDock();
+                send(os, 200, "application/json", "{\"ok\":true,\"dockEnabled\":" + on + "}");
+                return;
+            }
+            if ("/api/unlock_pin".equals(path)) {
+                if (HeadunitMasterService.sInstance == null) {
+                    send(os, 503, "application/json", "{\"ok\":false,\"error\":\"Service unavailable\"}");
+                    return;
+                }
+                HeadunitMasterService.sInstance.unlockIgnitionPin();
+                send(os, 200, "application/json", "{\"ok\":true,\"unlocked\":true}");
                 return;
             }
             if ("/api/tts/toggle".equals(path)) {

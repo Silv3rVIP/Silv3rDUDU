@@ -84,6 +84,10 @@ public final class NotificationBubbleController {
         return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, true);
     }
 
+    public int getUnreadCount() {
+        return unreadCount;
+    }
+
     public void setEnabled(boolean en) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, en).apply();
         if (!en) hideAll();

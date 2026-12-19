@@ -47,6 +47,7 @@ public class HeadunitMasterService extends Service implements LocationListener {
     public static final String ACTION_BT_BROADCAST = "com.passatb7.headunit.BT_BROADCAST";
     public static final String ACTION_LOCAL_VOIP_EVENT = "com.passatb7.headunit.LOCAL_VOIP";
     public static final String ACTION_UI_STATE_CHANGED = "com.passatb7.headunit.UI_STATE";
+    public static final String ACTION_UNLOCK_PIN = "com.passatb7.headunit.ACTION_UNLOCK_PIN";
     public static final String EXTRA_ORIG_ACTION = "orig_action";
     private static final String ACTION_AUTONAVI_SEND = "AUTONAVI_STANDARD_BROADCAST_SEND";
 
@@ -91,9 +92,35 @@ public class HeadunitMasterService extends Service implements LocationListener {
     private RemoteRelayClient remoteRelay;
     private HudOverlayController hudOverlay;
     private CurbCamOverlayController curbOverlay;
+    private OemVehiclePopupController oemPopups;
+    private IgnitionLockOverlayController ignitionLock;
+    private SmartDockOverlayController smartDock;
     private TtsAnnouncer ttsAnnouncer;
     private SensorGuard sensorGuard;
     private long lastPerfCount = 0L;
+    private byte prevCanAccOn = -1;
+    private boolean screenReceiverRegistered = false;
+    private boolean unlockReceiverRegistered = false;
+
+    private final android.content.BroadcastReceiver screenPowerReceiver = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(android.content.Context context, Intent intent) {
+            if (intent == null) return;
+            String act = intent.getAction();
+            if (Intent.ACTION_SCREEN_OFF.equals(act)) {
+                if (ignitionLock != null) ignitionLock.onSleepStart();
+            } else if (Intent.ACTION_SCREEN_ON.equals(act)) {
+                if (ignitionLock != null) ignitionLock.onWakeEvent(TELEMETRY, isCallOverlayShowing());
+            }
+        }
+    };
+
+    private final android.content.BroadcastReceiver unlockPinReceiver = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(android.content.Context context, Intent intent) {
+            if (intent != null && ACTION_UNLOCK_PIN.equals(intent.getAction())) {
+                unlockIgnitionPin();
+            }
+        }
+    };
 
     private volatile boolean hfpConnected = false;
     private volatile String deviceName = "";
@@ -305,6 +332,65 @@ public class HeadunitMasterService extends Service implements LocationListener {
         TELEMETRY.hudEnabled = hudOverlay.isVisible();
         curbOverlay = new CurbCamOverlayController(this);
         TELEMETRY.curbCamEnabled = CurbCamOverlayController.isEnabled(this);
+        oemPopups = new OemVehiclePopupController(this);
+        ignitionLock = new IgnitionLockOverlayController(this, new IgnitionLockOverlayController.Listener() {
+            @Override public void onLockStateChanged(boolean locked) {
+                if (smartDock != null) smartDock.update(TELEMETRY, isCallOverlayShowing(), locked);
+            }
+        });
+        smartDock = new SmartDockOverlayController(this, new SmartDockOverlayController.Callbacks() {
+            @Override public void onOpenMainPage(int pageIndex) {
+                try {
+                    Intent i = new Intent(HeadunitMasterService.this, MainActivity.class);
+                    i.putExtra(MainActivity.EXTRA_OPEN_PAGE, pageIndex);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    startActivity(i);
+                } catch (Throwable ignored) {}
+            }
+            @Override public void onOpenNotifications() {
+                if (notifBubbles != null) notifBubbles.showDrawer();
+            }
+            @Override public void onTapClimate(CarTelemetry t) {
+                if (oemPopups != null) oemPopups.showClimateManual(t);
+            }
+            @Override public void onDockEnabledChanged(boolean enabled) {
+                notifyUiChanged();
+            }
+            @Override public int getUnreadNotifCount() {
+                return notifBubbles != null ? notifBubbles.getUnreadCount() : 0;
+            }
+        });
+        canMonitor.setEventListener(new CanBusMonitor.EventListener() {
+            @Override public void onAcStateUpdated() {
+                if (oemPopups != null) oemPopups.onAcUpdate(TELEMETRY, isCallOverlayShowing());
+                if (smartDock != null) smartDock.update(TELEMETRY, isCallOverlayShowing(), isIgnitionLocked());
+            }
+            @Override public void onDoorStateUpdated() {
+                if (oemPopups != null) oemPopups.onDoorUpdate(TELEMETRY);
+                if (smartDock != null) smartDock.update(TELEMETRY, isCallOverlayShowing(), isIgnitionLocked());
+            }
+            @Override public void onDoorBaselineClosed() {
+                if (oemPopups != null) oemPopups.onDoorBaselineClosed();
+            }
+            @Override public void onGearStateUpdated() {
+                refreshOverlayYieldsNow();
+            }
+        });
+        try {
+            android.content.IntentFilter sf = new android.content.IntentFilter();
+            sf.addAction(Intent.ACTION_SCREEN_OFF);
+            sf.addAction(Intent.ACTION_SCREEN_ON);
+            registerReceiver(screenPowerReceiver, sf);
+            screenReceiverRegistered = true;
+        } catch (Throwable ignored) {}
+        try {
+            // Restricted to DUMP permission (held by ADB shell and system/root) to block unprivileged apps
+            registerReceiver(unlockPinReceiver, new android.content.IntentFilter(ACTION_UNLOCK_PIN),
+                    Manifest.permission.DUMP, handler);
+            unlockReceiverRegistered = true;
+        } catch (Throwable ignored) {}
+        ignitionLock.scheduleColdBootCheck();
+        smartDock.update(TELEMETRY, isCallOverlayShowing(), isIgnitionLocked());
         ttsAnnouncer = new TtsAnnouncer(this);
         TELEMETRY.ttsEnabled = TtsAnnouncer.isEnabled(this);
         sensorGuard = new SensorGuard(this, new SensorGuard.Listener() {
@@ -355,12 +441,14 @@ public class HeadunitMasterService extends Service implements LocationListener {
                         || intent.getIntExtra("state", -1) == 0
                         || !intent.getBooleanExtra("acc_on", true);
                 if (isSleep) {
+                    if (ignitionLock != null) ignitionLock.onSleepStart();
                     if (tripDb != null) tripDb.flushOnSleepBlocking(TELEMETRY);
                     if (wakeLock != null && wakeLock.isHeld()) {
                         try { wakeLock.release(); } catch (Throwable ignored) {}
                     }
                 } else {
                     acquireWakeLock();
+                    if (ignitionLock != null) ignitionLock.onWakeEvent(TELEMETRY, isCallOverlayShowing());
                 }
             } else if (ACTION_LOCAL_VOIP_EVENT.equals(act)) {
                 handleIncomingVoipPush(
@@ -403,6 +491,17 @@ public class HeadunitMasterService extends Service implements LocationListener {
         if (remoteRelay != null) remoteRelay.shutdown();
         if (hudOverlay != null) hudOverlay.hide();
         if (curbOverlay != null) curbOverlay.hide();
+        if (smartDock != null) smartDock.hide();
+        if (oemPopups != null) oemPopups.hideAll();
+        if (ignitionLock != null) ignitionLock.hide();
+        if (screenReceiverRegistered) {
+            try { unregisterReceiver(screenPowerReceiver); } catch (Throwable ignored) {}
+            screenReceiverRegistered = false;
+        }
+        if (unlockReceiverRegistered) {
+            try { unregisterReceiver(unlockPinReceiver); } catch (Throwable ignored) {}
+            unlockReceiverRegistered = false;
+        }
         if (ttsAnnouncer != null) ttsAnnouncer.shutdown();
         if (sensorGuard != null) sensorGuard.stop();
         if (obdMonitor != null) obdMonitor.stop();
@@ -520,6 +619,14 @@ public class HeadunitMasterService extends Service implements LocationListener {
     private void sampleAndLog() {
         try {
             updateNetworkTelemetry();
+            if (TELEMETRY.canAccOn == 0 && prevCanAccOn != 0) {
+                if (ignitionLock != null) ignitionLock.onSleepStart();
+            } else if (TELEMETRY.canAccOn == 1 && prevCanAccOn == 0) {
+                if (ignitionLock != null) ignitionLock.onWakeEvent(TELEMETRY, isCallOverlayShowing());
+            }
+            if (TELEMETRY.canAccOn >= 0) prevCanAccOn = TELEMETRY.canAccOn;
+            if (ignitionLock != null) ignitionLock.updateYieldState(TELEMETRY, isCallOverlayShowing());
+            if (smartDock != null) smartDock.update(TELEMETRY, isCallOverlayShowing(), isIgnitionLocked());
             if (hudOverlay != null) hudOverlay.update(TELEMETRY);
             if (curbOverlay != null) curbOverlay.update(TELEMETRY);
             if (ttsAnnouncer != null) ttsAnnouncer.checkTelemetryAlerts(TELEMETRY);
@@ -756,6 +863,45 @@ public class HeadunitMasterService extends Service implements LocationListener {
 
     public boolean toggleCurbCam() {
         return curbOverlay != null && curbOverlay.toggle(TELEMETRY);
+    }
+
+    public boolean toggleSmartDock() {
+        if (smartDock == null) return false;
+        return smartDock.toggle();
+    }
+
+    public boolean isSmartDockEnabled() {
+        return SmartDockOverlayController.isEnabled(this);
+    }
+
+    public boolean toggleOemPopups() {
+        return oemPopups != null && oemPopups.toggle();
+    }
+
+    public boolean isOemPopupsEnabled() {
+        return OemVehiclePopupController.isEnabled(this);
+    }
+
+    public void setHostActivityVisible(boolean visible) {
+        if (smartDock != null) smartDock.setHostActivityVisible(visible);
+    }
+
+    public void unlockIgnitionPin() {
+        if (ignitionLock != null) ignitionLock.forceUnlock();
+    }
+
+    private void refreshOverlayYieldsNow() {
+        boolean callNow = isCallOverlayShowing();
+        if (ignitionLock != null) ignitionLock.updateYieldState(TELEMETRY, callNow);
+        if (smartDock != null) smartDock.update(TELEMETRY, callNow, isIgnitionLocked());
+    }
+
+    private boolean isCallOverlayShowing() {
+        return overlay != null && overlay.isShowing();
+    }
+
+    private boolean isIgnitionLocked() {
+        return ignitionLock != null && ignitionLock.isLocked();
     }
 
     public boolean toggleTts() {
@@ -1050,6 +1196,7 @@ public class HeadunitMasterService extends Service implements LocationListener {
         if (callStartedElapsedMs == 0L) callStartedElapsedMs = SystemClock.elapsedRealtime();
         idlePollStreak = 0;
         overlay.showOrUpdate(callState, callName, callNumber, callAppSource, phoneAudio, micMuted);
+        refreshOverlayYieldsNow();
         startCallWatchdog();
     }
 
@@ -1123,6 +1270,7 @@ public class HeadunitMasterService extends Service implements LocationListener {
         watchdogScheduled = false;
         handler.removeCallbacks(callWatchdogTick);
         overlay.hide();
+        refreshOverlayYieldsNow();
     }
 
     private void refreshDeviceInfo() {
@@ -1329,6 +1477,9 @@ public class HeadunitMasterService extends Service implements LocationListener {
     public NotificationBubbleController getNotifBubbles() { return notifBubbles; }
     public HudOverlayController getHudOverlay() { return hudOverlay; }
     public CurbCamOverlayController getCurbOverlay() { return curbOverlay; }
+    public SmartDockOverlayController getSmartDock() { return smartDock; }
+    public OemVehiclePopupController getOemPopups() { return oemPopups; }
+    public IgnitionLockOverlayController getIgnitionLock() { return ignitionLock; }
     public TtsAnnouncer getTtsAnnouncer() { return ttsAnnouncer; }
     public boolean isHfpConnected() { return hfpConnected; }
     public String getDeviceName() { return deviceName; }

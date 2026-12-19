@@ -66,16 +66,16 @@ import org.json.JSONObject;
  *   3: Map & Trips, 4: 360 Cam, 5: Sync & Settings
  */
 public class MainActivity extends Activity {
-    private static final int BG_PAGE = 0xFF06090F;
-    private static final int BG_CARD = 0xFF0F1623;
-    private static final int BG_CARD_ALT = 0xFF151E2E;
-    private static final int STROKE_CARD = 0xFF1E2B40;
-    private static final int ACCENT_BLUE = 0xFF2563EB;
-    private static final int ACCENT_CYAN = 0xFF38BDF8;
-    private static final int ACCENT_GREEN = 0xFF10B981;
-    private static final int ACCENT_AMBER = 0xFFF59E0B;
-    private static final int ACCENT_RED = 0xFFEF4444;
-    private static final int TEXT_MUTED = 0xFF94A3B8;
+    private static final int BG_PAGE = CompanionUi.BG_PAGE;
+    private static final int BG_CARD = CompanionUi.BG_CARD;
+    private static final int BG_CARD_ALT = CompanionUi.BG_CARD_ALT;
+    private static final int STROKE_CARD = CompanionUi.STROKE_SUBTLE;
+    private static final int ACCENT_BLUE = CompanionUi.ACCENT_BLUE;
+    private static final int ACCENT_CYAN = CompanionUi.ACCENT_CYAN;
+    private static final int ACCENT_GREEN = CompanionUi.ACCENT_GREEN;
+    private static final int ACCENT_AMBER = CompanionUi.ACCENT_AMBER;
+    private static final int ACCENT_RED = CompanionUi.ACCENT_RED;
+    private static final int TEXT_MUTED = CompanionUi.TEXT_SECONDARY;
 
     private static final int TAB_DRIVE = 0;
     private static final int TAB_DIAGNOSTICS = 1;
@@ -90,11 +90,16 @@ public class MainActivity extends Activity {
     private String activeCamView = "quad";
 
     private TextView tvHeaderConn, tvHeaderVolt;
+    private Button btnHeaderSettings;
     private View[] tabPages = new View[6];
-    private Button[] navBtns = new Button[3];
-    private Button[] topNavBtns = new Button[3];
+    private LinearLayout[] bottomNavItems = new LinearLayout[4];
+    private LinearLayout mapCamSegMap, mapCamSegCam;
 
-    // Screen 1: Primary Drive View (Read-only gauges & telemetry)
+    // Screen 1: Car Home (Hero Overview + Live Cockpit Gauges)
+    private LinearLayout driveOverviewBox, driveGaugesBox;
+    private LinearLayout driveSegBar;
+    private ImageView ivHeroCar;
+    private TextView tvHeroStatus, tvHeroOdo, tvHeroRange, tvHeroDoors, tvHeroClimate;
     private SpeedGaugeView speedGauge;
     private TextView tvNowPlaying;
     private TextView tvDriveRpmVal, tvDriveRpmSub;
@@ -102,6 +107,11 @@ public class MainActivity extends Activity {
     private TextView tvDriveEgtVal, tvDriveEgtSub;
     private TextView tvDriveDpfVal, tvDriveDpfSub;
     private TextView tvCoolantCard, tvLiveFuel, tvTripKm, tvVoltCard;
+
+    // Segmented sub-containers for Health & Garage tabs
+    private LinearLayout diagSecFaults, diagSecUds, diagSecPower;
+    private LinearLayout garageSecLog, garageSecHist, garageSecCar;
+    private LinearLayout garageSegBar;
 
     // Screen 2: Vehicle Health & Diagnostics
     private OscilloscopeView diagScopeView;
@@ -466,20 +476,17 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG_PAGE);
 
-        // Top Bar Row 1: Brand/Title (never crushed) + Volt/Connection Pills + Menu
-        LinearLayout topWrap = new LinearLayout(this);
-        topWrap.setOrientation(LinearLayout.VERTICAL);
-        topWrap.setBackgroundColor(0xFF0A101B);
-
+        // Minimal OEM Header: Brand + Status Pills + Settings Gear + Overflow
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(14), dp(12), dp(14), dp(8));
+        top.setBackgroundColor(CompanionUi.BG_BAR);
+        top.setPadding(dp(14), dp(12), dp(12), dp(10));
 
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
         TextView tvBrand = new TextView(this);
-        tvBrand.setText("VW PASSAT B7 · 2.0 TDI DSG");
+        tvBrand.setText("SILV3RDRIVE · 2.0 TDI DSG");
         tvBrand.setTextColor(ACCENT_CYAN);
         tvBrand.setTextSize(10);
         tvBrand.setSingleLine(true);
@@ -488,7 +495,7 @@ public class MainActivity extends Activity {
         titleCol.addView(tvBrand);
 
         TextView tvTitle = new TextView(this);
-        tvTitle.setText("Drive Assistant");
+        tvTitle.setText("VW Passat B7");
         tvTitle.setTextColor(0xFFF8FAFC);
         tvTitle.setTextSize(18);
         tvTitle.setSingleLine(true);
@@ -497,46 +504,40 @@ public class MainActivity extends Activity {
         titleCol.addView(tvTitle);
         top.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        tvHeaderVolt = pill("-- V", 0xFF151E2E, 0xFFE2E8F0);
+        tvHeaderVolt = pill("-- V", 0xFF121C2D, 0xFFE2E8F0);
         tvHeaderVolt.setSingleLine(true);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-2, -2);
         vlp.rightMargin = dp(6);
         top.addView(tvHeaderVolt, vlp);
 
-        tvHeaderConn = pill("OFFLINE", 0xFF151E2E, 0xFF94A3B8);
+        tvHeaderConn = pill("OFFLINE", 0xFF121C2D, 0xFF94A3B8);
         tvHeaderConn.setSingleLine(true);
-        tvHeaderConn.setMaxWidth(dp(120));
+        tvHeaderConn.setMaxWidth(dp(106));
         tvHeaderConn.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
         clp.rightMargin = dp(6);
         top.addView(tvHeaderConn, clp);
 
-        Button btnHeaderMenu = chipBtn("⋮", 0xFF151E2E, new View.OnClickListener() {
+        btnHeaderSettings = chipBtn("\u2699", 0xFF121C2D, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                switchTab(currentTab == TAB_SYNC ? TAB_DRIVE : TAB_SYNC);
+            }
+        });
+        btnHeaderSettings.setTextSize(16);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dp(36), dp(36));
+        slp.rightMargin = dp(6);
+        top.addView(btnHeaderSettings, slp);
+
+        Button btnHeaderMenu = chipBtn("\u22EE", 0xFF121C2D, new View.OnClickListener() {
             @Override public void onClick(View v) { showHeaderMenu(v); }
         });
         btnHeaderMenu.setTextSize(17);
-        top.addView(btnHeaderMenu, new LinearLayout.LayoutParams(dp(34), dp(34)));
-        topWrap.addView(top);
+        top.addView(btnHeaderMenu, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        root.addView(top);
 
-        // Top Bar Row 2: Clean Secondary Quick Access Strip (Map & Trips, 360 Cam, Sync & Settings)
-        LinearLayout secRow = new LinearLayout(this);
-        secRow.setOrientation(LinearLayout.HORIZONTAL);
-        secRow.setPadding(dp(12), 0, dp(12), dp(10));
-        String[] secLabels = {"Map & Trips", "360° Cam", "Sync & Settings"};
-        final int[] secTabs = {TAB_MAP, TAB_CAM, TAB_SYNC};
-        for (int i = 0; i < 3; i++) {
-            final int targetTab = secTabs[i];
-            Button sb = chipBtn(secLabels[i], 0xFF151E2E, new View.OnClickListener() {
-                @Override public void onClick(View v) { switchTab(targetTab); }
-            });
-            sb.setTextSize(12);
-            topNavBtns[i] = sb;
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, dp(34), 1f);
-            if (i > 0) slp.leftMargin = dp(6);
-            secRow.addView(sb, slp);
-        }
-        topWrap.addView(secRow);
-        root.addView(topWrap);
+        View topHairline = new View(this);
+        topHairline.setBackgroundColor(CompanionUi.STROKE_SUBTLE);
+        root.addView(topHairline, new LinearLayout.LayoutParams(-1, 1));
 
         FrameLayout contentFrame = new FrameLayout(this);
         tabPages[TAB_DRIVE] = buildDriveTab();
@@ -551,57 +552,177 @@ public class MainActivity extends Activity {
         }
         root.addView(contentFrame, new LinearLayout.LayoutParams(-1, 0, 1f));
 
-        // 3-Screen Primary Navigation Bar (Large in-car tap targets)
+        View botHairline = new View(this);
+        botHairline.setBackgroundColor(CompanionUi.STROKE_SUBTLE);
+        root.addView(botHairline, new LinearLayout.LayoutParams(-1, 1));
+
+        // Unified 4-Tab Modern Bottom Navigation Bar (Car · Trips · Health · Garage)
         LinearLayout nav = new LinearLayout(this);
         nav.setOrientation(LinearLayout.HORIZONTAL);
-        nav.setBackgroundColor(0xFF0A101B);
-        nav.setPadding(dp(10), dp(8), dp(10), dp(10));
-        String[] labels = {"Drive", "Health & UDS", "Service Logs"};
-        for (int i = 0; i < 3; i++) {
-            final int idx = i;
-            Button b = new Button(this);
-            b.setText(labels[i]);
-            b.setAllCaps(false);
-            b.setTextSize(14);
-            b.setTypeface(Typeface.DEFAULT_BOLD);
-            b.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { switchTab(idx); }
+        nav.setBackgroundColor(CompanionUi.BG_BAR);
+        nav.setPadding(dp(8), dp(6), dp(8), dp(8));
+        String[][] navDefs = {
+                {"\uD83D\uDE97", "Car"},
+                {"\uD83D\uDDFA", "Trips"},
+                {"\uD83E\uDE7A", "Health"},
+                {"\uD83D\uDD27", "Garage"}
+        };
+        final int[] navTargets = {TAB_DRIVE, TAB_MAP, TAB_DIAGNOSTICS, TAB_SERVICE};
+        for (int i = 0; i < 4; i++) {
+            final int target = navTargets[i];
+            LinearLayout item = CompanionUi.makeBottomNavItem(this, navDefs[i][0], navDefs[i][1], new View.OnClickListener() {
+                @Override public void onClick(View v) { switchTab(target); }
             });
-            navBtns[i] = b;
-            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, dp(52), 1f);
-            nlp.leftMargin = dp(4);
-            nlp.rightMargin = dp(4);
-            nav.addView(b, nlp);
+            bottomNavItems[i] = item;
+            LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, dp(54), 1f);
+            nlp.leftMargin = dp(3);
+            nlp.rightMargin = dp(3);
+            nav.addView(item, nlp);
         }
         root.addView(nav);
         setContentView(root);
     }
 
-    /** Screen 1: Primary Drive View — Live Telemetry & Gauges only (zero administrative buttons). */
+    /** Screen 1: Modern Car Home (Passat B7 Hero + Quick Remote Actions + Live Gauges Toggle). */
     private View buildDriveTab() {
         ScrollView sv = new ScrollView(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(12), dp(10), dp(12), dp(16));
+        col.setPadding(dp(12), dp(10), dp(12), dp(18));
         sv.addView(col);
 
-        // Hero Speed + RPM + Gear Gauge
+        driveSegBar = CompanionUi.makeSegmentedBar(this, new String[]{"Overview", "Live Gauges"}, 0,
+                new CompanionUi.SegmentedListener() {
+                    @Override public void onSelect(int index) {
+                        if (driveOverviewBox != null) driveOverviewBox.setVisibility(index == 0 ? View.VISIBLE : View.GONE);
+                        if (driveGaugesBox != null) driveGaugesBox.setVisibility(index == 1 ? View.VISIBLE : View.GONE);
+                    }
+                });
+        col.addView(driveSegBar, cardLp(0));
+
+        // ---- SUB-VIEW A: MODERN CAR OVERVIEW (HERO + QUICK ACTIONS + KEY VITALS) ----
+        driveOverviewBox = new LinearLayout(this);
+        driveOverviewBox.setOrientation(LinearLayout.VERTICAL);
+        col.addView(driveOverviewBox, cardLp(dp(10)));
+
+        // Hero Car Card
+        LinearLayout heroCard = new LinearLayout(this);
+        heroCard.setOrientation(LinearLayout.VERTICAL);
+        heroCard.setPadding(dp(14), dp(14), dp(14), dp(14));
+        heroCard.setBackground(CompanionUi.gradientCard(this, 0xFF101C30, 0xFF0A101D, 18f, CompanionUi.STROKE_ACCENT));
+
+        LinearLayout heroTop = new LinearLayout(this);
+        heroTop.setOrientation(LinearLayout.HORIZONTAL);
+        heroTop.setGravity(Gravity.CENTER_VERTICAL);
+
+        tvHeroStatus = pill("PARKED · READY", 0xFF0C4A6E, ACCENT_CYAN);
+        heroTop.addView(tvHeroStatus);
+
+        View hSpacer = new View(this);
+        heroTop.addView(hSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        tvHeroOdo = new TextView(this);
+        tvHeroOdo.setText("-- km");
+        tvHeroOdo.setTextColor(0xFFE2E8F0);
+        tvHeroOdo.setTextSize(12);
+        tvHeroOdo.setTypeface(Typeface.DEFAULT_BOLD);
+        heroTop.addView(tvHeroOdo);
+        heroCard.addView(heroTop, new LinearLayout.LayoutParams(-1, -2));
+
+        ivHeroCar = new ImageView(this);
+        ivHeroCar.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        ivHeroCar.setBackground(CompanionUi.roundRect(this, 0xFF070C15, 14f, CompanionUi.STROKE_SUBTLE, 1f));
+        ivHeroCar.setClipToOutline(true);
+        LinearLayout.LayoutParams imgLp = new LinearLayout.LayoutParams(-1, dp(142));
+        imgLp.topMargin = dp(10);
+        imgLp.bottomMargin = dp(10);
+        heroCard.addView(ivHeroCar, imgLp);
+        loadHeroCarImageAsync();
+
+        LinearLayout heroMeta = row2();
+        tvHeroRange = addHeroMiniPill(heroMeta, "RANGE", "-- km", ACCENT_GREEN);
+        tvHeroDoors = addHeroMiniPill(heroMeta, "DOORS", "Closed", 0xFFE2E8F0);
+        tvHeroClimate = addHeroMiniPill(heroMeta, "CLIMATE", "Standby", ACCENT_CYAN);
+        heroCard.addView(heroMeta, new LinearLayout.LayoutParams(-1, -2));
+
+        tvNowPlaying = new TextView(this);
+        tvNowPlaying.setText("Media: Idle");
+        tvNowPlaying.setTextColor(TEXT_MUTED);
+        tvNowPlaying.setTextSize(11);
+        tvNowPlaying.setSingleLine(true);
+        tvNowPlaying.setEllipsize(TextUtils.TruncateAt.END);
+        tvNowPlaying.setGravity(Gravity.CENTER);
+        tvNowPlaying.setPadding(0, dp(8), 0, 0);
+        heroCard.addView(tvNowPlaying);
+        driveOverviewBox.addView(heroCard, cardLp(0));
+
+        // 2x3 Quick Remote Action Tiles (including Silv3rDrive Bar & Remote PIN Unlock!)
+        LinearLayout qaRow1 = row2();
+        LinearLayout tDock = CompanionUi.makeQuickTile(this, "\u25A3", "Silv3rDrive", "Toggle car bar", ACCENT_CYAN,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) { sendSimpleCmd("/api/dock/toggle", "Toggled Silv3rDrive Bar"); }
+                });
+        LinearLayout tPin = CompanionUi.makeQuickTile(this, "\uD83D\uDD13", "Unlock PIN", "Clear headunit lock", ACCENT_AMBER,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) { sendPostUnlockPin(); }
+                });
+        qaRow1.addView(tDock, tileLp(0));
+        qaRow1.addView(tPin, tileLp(dp(8)));
+        driveOverviewBox.addView(qaRow1, cardLp(dp(10)));
+
+        LinearLayout qaRow2 = row2();
+        LinearLayout tCam = CompanionUi.makeQuickTile(this, "\uD83D\uDCF7", "360\u00b0 Cam", "Live & last park", ACCENT_BLUE,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) { switchTab(TAB_CAM); }
+                });
+        LinearLayout tFind = CompanionUi.makeQuickTile(this, "\uD83D\uDCCD", "Find Car", "Navigate to Passat", ACCENT_GREEN,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) { openParkedNavigation(); }
+                });
+        qaRow2.addView(tCam, tileLp(0));
+        qaRow2.addView(tFind, tileLp(dp(8)));
+        driveOverviewBox.addView(qaRow2, cardLp(dp(8)));
+
+        LinearLayout qaRow3 = row2();
+        LinearLayout tFuel = CompanionUi.makeQuickTile(this, "\u26FD", "Log Fuel", "Quick diesel fill-up", ACCENT_GREEN,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        switchTab(TAB_SERVICE);
+                        selectGarageSection(0);
+                        setServiceFormMode(1);
+                    }
+                });
+        LinearLayout tRem = CompanionUi.makeQuickTile(this, "\u26A1", "Remote Cmds", "360 snap · Valet · DTC", 0xFFEA580C,
+                new View.OnClickListener() {
+                    @Override public void onClick(View v) { showRemoteCommandsDialog(); }
+                });
+        qaRow3.addView(tFuel, tileLp(0));
+        qaRow3.addView(tRem, tileLp(dp(8)));
+        driveOverviewBox.addView(qaRow3, cardLp(dp(8)));
+
+        // Secondary Read-Only Drive Essentials
+        LinearLayout rowAux1 = row2();
+        tvCoolantCard = addStatCard(rowAux1, "COOLANT / OIL TEMP", "-- °C · -- °C", 0xFF60A5FA);
+        tvLiveFuel = addStatCard(rowAux1, "LIVE FUEL · RANGE", "-- L/100 · -- km", ACCENT_GREEN);
+        driveOverviewBox.addView(rowAux1, cardLp(dp(10)));
+
+        LinearLayout rowAux2 = row2();
+        tvTripKm = addStatCard(rowAux2, "TRIP · AVG SPEED", "-- km · -- km/h", ACCENT_CYAN);
+        tvVoltCard = addStatCard(rowAux2, "BATTERY · DOORS", "-- V · Closed", 0xFFE2E8F0);
+        driveOverviewBox.addView(rowAux2, cardLp(dp(8)));
+
+        // ---- SUB-VIEW B: LIVE COCKPIT GAUGES ----
+        driveGaugesBox = new LinearLayout(this);
+        driveGaugesBox.setOrientation(LinearLayout.VERTICAL);
+        driveGaugesBox.setVisibility(View.GONE);
+        col.addView(driveGaugesBox, cardLp(dp(10)));
+
         LinearLayout gaugeCard = cardLayout();
         gaugeCard.setPadding(dp(12), dp(10), dp(12), dp(12));
         speedGauge = new SpeedGaugeView(this);
         gaugeCard.addView(speedGauge, new LinearLayout.LayoutParams(-1, -2));
-        tvNowPlaying = new TextView(this);
-        tvNowPlaying.setText("Media: Idle");
-        tvNowPlaying.setTextColor(TEXT_MUTED);
-        tvNowPlaying.setTextSize(12);
-        tvNowPlaying.setSingleLine(true);
-        tvNowPlaying.setEllipsize(TextUtils.TruncateAt.END);
-        tvNowPlaying.setGravity(Gravity.CENTER);
-        tvNowPlaying.setPadding(0, dp(2), 0, 0);
-        gaugeCard.addView(tvNowPlaying);
-        col.addView(gaugeCard, cardLp(0));
+        driveGaugesBox.addView(gaugeCard, cardLp(0));
 
-        // High-Glanceability Core Gauges: RPM/Gear & DSG Fluid Temp
         LinearLayout rowCore1 = row2();
         TextView[] rpmPair = addDriveGaugeCard(rowCore1, "ENGINE RPM · GEAR", "-- RPM", "P · Standby", ACCENT_CYAN);
         tvDriveRpmVal = rpmPair[0];
@@ -609,9 +730,8 @@ public class MainActivity extends Activity {
         TextView[] dsgPair = addDriveGaugeCard(rowCore1, "DSG FLUID TEMP", "-- °C", "DQ250 Wet Clutch", ACCENT_GREEN);
         tvDriveDsgVal = dsgPair[0];
         tvDriveDsgSub = dsgPair[1];
-        col.addView(rowCore1, cardLp(dp(10)));
+        driveGaugesBox.addView(rowCore1, cardLp(dp(10)));
 
-        // High-Glanceability Core Gauges: EGT & DPF Soot Mass
         LinearLayout rowCore2 = row2();
         TextView[] egtPair = addDriveGaugeCard(rowCore2, "EGT (EXHAUST)", "-- °C", "Thermal standby", ACCENT_AMBER);
         tvDriveEgtVal = egtPair[0];
@@ -619,29 +739,111 @@ public class MainActivity extends Activity {
         TextView[] dpfPair = addDriveGaugeCard(rowCore2, "DPF SOOT MASS", "-- g", "Passive monitor", ACCENT_GREEN);
         tvDriveDpfVal = dpfPair[0];
         tvDriveDpfSub = dpfPair[1];
-        col.addView(rowCore2, cardLp(dp(10)));
-
-        // Secondary Read-Only Drive Essentials
-        LinearLayout rowAux1 = row2();
-        tvCoolantCard = addStatCard(rowAux1, "COOLANT / OIL TEMP", "-- °C · -- °C", 0xFF60A5FA);
-        tvLiveFuel = addStatCard(rowAux1, "LIVE FUEL · RANGE", "-- L/100 · -- km", ACCENT_GREEN);
-        col.addView(rowAux1, cardLp(dp(10)));
-
-        LinearLayout rowAux2 = row2();
-        tvTripKm = addStatCard(rowAux2, "TRIP · AVG SPEED", "-- km · -- km/h", ACCENT_CYAN);
-        tvVoltCard = addStatCard(rowAux2, "BATTERY · DOORS", "-- V · Closed", 0xFFE2E8F0);
-        col.addView(rowAux2, cardLp(dp(10)));
+        driveGaugesBox.addView(rowCore2, cardLp(dp(10)));
 
         return sv;
     }
 
-    /** Screen 2: Vehicle Health & Diagnostics (Fault Codes, Live UDS Sensor Streams, DPF Detail). */
+    private LinearLayout.LayoutParams tileLp(int leftMargin) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(58), 1f);
+        lp.leftMargin = leftMargin;
+        return lp;
+    }
+
+    private TextView addHeroMiniPill(LinearLayout row, String label, String initVal, int valColor) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(dp(8), dp(6), dp(8), dp(6));
+        box.setBackground(CompanionUi.roundRect(this, 0xFF0E1626, 11f, CompanionUi.STROKE_SUBTLE, 1f));
+        TextView tl = new TextView(this);
+        tl.setText(label);
+        tl.setTextColor(TEXT_MUTED);
+        tl.setTextSize(9);
+        tl.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(tl);
+        TextView tv = new TextView(this);
+        tv.setText(initVal);
+        tv.setTextColor(valColor);
+        tv.setTextSize(12);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
+        box.addView(tv);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+        if (row.getChildCount() > 0) lp.leftMargin = dp(6);
+        row.addView(box, lp);
+        return tv;
+    }
+
+    private void loadHeroCarImageAsync() {
+        ioPool.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    java.io.InputStream is = getAssets().open("car/car_front.jpg");
+                    final Bitmap bmp = BitmapFactory.decodeStream(is);
+                    is.close();
+                    if (bmp != null) {
+                        handler.post(new Runnable() {
+                            @Override public void run() {
+                                if (ivHeroCar != null) ivHeroCar.setImageBitmap(bmp);
+                            }
+                        });
+                    }
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private void sendPostUnlockPin() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        ioPool.execute(new Runnable() {
+            @Override public void run() {
+                JSONObject res = AssistantApiClient.postJson(MainActivity.this, host, "/api/unlock_pin", new JSONObject());
+                final boolean ok = res != null && res.optBoolean("ok", false);
+                handler.post(new Runnable() {
+                    @Override public void run() {
+                        Toast.makeText(MainActivity.this,
+                                ok ? "Headunit Ignition PIN Unlocked" : "Car unreachable (unlock not delivered)",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        });
+    }
+
+    /** Screen 2: Vehicle Health & Diagnostics (Segmented: Faults & DPF | Live UDS | Powertrain). */
     private View buildDiagnosticsTab() {
         ScrollView sv = new ScrollView(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(12), dp(10), dp(12), dp(16));
+        col.setPadding(dp(12), dp(10), dp(12), dp(18));
         sv.addView(col);
+
+        LinearLayout diagSeg = CompanionUi.makeSegmentedBar(this,
+                new String[]{"Faults & DPF", "Live UDS", "Powertrain"}, 0,
+                new CompanionUi.SegmentedListener() {
+                    @Override public void onSelect(int idx) {
+                        if (diagSecFaults != null) diagSecFaults.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
+                        if (diagSecUds != null) diagSecUds.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
+                        if (diagSecPower != null) diagSecPower.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
+                    }
+                });
+        col.addView(diagSeg, cardLp(0));
+
+        diagSecFaults = new LinearLayout(this);
+        diagSecFaults.setOrientation(LinearLayout.VERTICAL);
+        col.addView(diagSecFaults, cardLp(dp(10)));
+
+        diagSecUds = new LinearLayout(this);
+        diagSecUds.setOrientation(LinearLayout.VERTICAL);
+        diagSecUds.setVisibility(View.GONE);
+        col.addView(diagSecUds, cardLp(dp(10)));
+
+        diagSecPower = new LinearLayout(this);
+        diagSecPower.setOrientation(LinearLayout.VERTICAL);
+        diagSecPower.setVisibility(View.GONE);
+        col.addView(diagSecPower, cardLp(dp(10)));
 
         // 1. Fault Codes & Warnings Card
         LinearLayout dtcCard = cardLayout();
@@ -668,7 +870,7 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) { confirmClearDtcs(); }
         }), btnLp(dp(8)));
         dtcCard.addView(dtcBtns);
-        col.addView(dtcCard, cardLp(0));
+        diagSecFaults.addView(dtcCard, cardLp(0));
 
         // 2. DPF Status Detail Card
         LinearLayout dpfCard = cardLayout();
@@ -695,7 +897,7 @@ public class MainActivity extends Activity {
         dpfCard.addView(actionBtn("DPF Regeneration History (Auto-Logged)", 0xFF1E293B, new View.OnClickListener() {
             @Override public void onClick(View v) { showDpfHistoryDialog(); }
         }));
-        col.addView(dpfCard, cardLp(dp(10)));
+        diagSecFaults.addView(dpfCard, cardLp(dp(10)));
 
         // 3. Live UDS Sensor Streams & Oscilloscope Card
         LinearLayout udsCard = cardLayout();
@@ -739,7 +941,7 @@ public class MainActivity extends Activity {
         tvOilRailCard = addStatCard(u3, "OIL WARMUP & FLOW", "--", ACCENT_CYAN);
         tvTurboInjCard = addStatCard(u3, "TURBO · INJECTORS", "--", ACCENT_GREEN);
         udsCard.addView(u3, cardLp(dp(8)));
-        col.addView(udsCard, cardLp(dp(10)));
+        diagSecUds.addView(udsCard, cardLp(0));
 
         // 4. Vehicle Systems Health, Headunit Controls & Passive Logs
         LinearLayout coachCard = cardLayout();
@@ -787,7 +989,16 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) { showCommutesDialog(); }
         }), btnLp(dp(8)));
         coachCard.addView(anaBtns, cardLp(dp(8)));
-        col.addView(coachCard, cardLp(dp(10)));
+
+        LinearLayout sdBtns = row2();
+        sdBtns.addView(actionBtn("Silv3rDrive Bar", 0xFF0E7490, new View.OnClickListener() {
+            @Override public void onClick(View v) { sendSimpleCmd("/api/dock/toggle", "Toggled Silv3rDrive Bar"); }
+        }), btnLp(0));
+        sdBtns.addView(actionBtn("Unlock Headunit PIN", 0xFFB45309, new View.OnClickListener() {
+            @Override public void onClick(View v) { sendPostUnlockPin(); }
+        }), btnLp(dp(8)));
+        coachCard.addView(sdBtns, cardLp(dp(8)));
+        diagSecPower.addView(coachCard, cardLp(0));
 
         // 5. Passive Trip & Performance Records (Auto-logged)
         LinearLayout perfCard = cardLayout();
@@ -816,13 +1027,23 @@ public class MainActivity extends Activity {
         perfCard.addView(actionBtn("Performance Runs History (Auto-Logged)", 0xFF1E293B, new View.OnClickListener() {
             @Override public void onClick(View v) { showPerfHistoryDialog(); }
         }));
-        col.addView(perfCard, cardLp(dp(10)));
+        diagSecPower.addView(perfCard, cardLp(dp(10)));
         return sv;
     }
 
     private View buildMapTripsTab() {
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout segWrap = new LinearLayout(this);
+        segWrap.setOrientation(LinearLayout.VERTICAL);
+        segWrap.setPadding(dp(12), dp(8), dp(12), dp(8));
+        mapCamSegMap = CompanionUi.makeSegmentedBar(this, new String[]{"Map & Trips", "360\u00b0 Camera"}, 0,
+                new CompanionUi.SegmentedListener() {
+                    @Override public void onSelect(int idx) { switchTab(idx == 0 ? TAB_MAP : TAB_CAM); }
+                });
+        segWrap.addView(mapCamSegMap, new LinearLayout.LayoutParams(-1, -2));
+        col.addView(segWrap);
 
         mapWeb = new WebView(this);
         MapWebHelper.setup(mapWeb, new MapWebHelper.ReplayListener() {
@@ -1020,8 +1241,14 @@ public class MainActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(12), dp(10), dp(12), dp(16));
+        col.setPadding(dp(12), dp(8), dp(12), dp(18));
         sv.addView(col);
+
+        mapCamSegCam = CompanionUi.makeSegmentedBar(this, new String[]{"Map & Trips", "360\u00b0 Camera"}, 1,
+                new CompanionUi.SegmentedListener() {
+                    @Override public void onSelect(int idx) { switchTab(idx == 0 ? TAB_MAP : TAB_CAM); }
+                });
+        col.addView(mapCamSegCam, cardLp(0));
 
         LinearLayout camCard = cardLayout();
         camCard.setPadding(dp(8), dp(8), dp(8), dp(10));
@@ -1145,13 +1372,34 @@ public class MainActivity extends Activity {
         return sv;
     }
 
-    /** Screen 3: Service & Expense Logs (Structured Fuel, Oil/Filter Service & Notes Forms + Garage). */
+    /** Screen 3: Garage (Segmented: Quick Log | History & Charts | Car & 3D). */
     private View buildServiceLogsTab() {
         ScrollView sv = new ScrollView(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(12), dp(10), dp(12), dp(16));
+        col.setPadding(dp(12), dp(10), dp(12), dp(18));
         sv.addView(col);
+
+        garageSegBar = CompanionUi.makeSegmentedBar(this,
+                new String[]{"Quick Log", "History & Charts", "Car & 3D"}, 0,
+                new CompanionUi.SegmentedListener() {
+                    @Override public void onSelect(int idx) { selectGarageSection(idx); }
+                });
+        col.addView(garageSegBar, cardLp(0));
+
+        garageSecLog = new LinearLayout(this);
+        garageSecLog.setOrientation(LinearLayout.VERTICAL);
+        col.addView(garageSecLog, cardLp(dp(10)));
+
+        garageSecHist = new LinearLayout(this);
+        garageSecHist.setOrientation(LinearLayout.VERTICAL);
+        garageSecHist.setVisibility(View.GONE);
+        col.addView(garageSecHist, cardLp(dp(10)));
+
+        garageSecCar = new LinearLayout(this);
+        garageSecCar.setOrientation(LinearLayout.VERTICAL);
+        garageSecCar.setVisibility(View.GONE);
+        col.addView(garageSecCar, cardLp(dp(10)));
 
         // Structured Form Mode Switcher (Fuel Fill-Up vs Oil/Filter Service & Notes)
         LinearLayout modeRow = row2();
@@ -1163,7 +1411,7 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) { setServiceFormMode(activeServiceForm == 2 ? 0 : 2); }
         });
         modeRow.addView(btnFormServiceTab, btnLp(dp(8)));
-        col.addView(modeRow, cardLp(0));
+        garageSecLog.addView(modeRow, cardLp(0));
 
         // Structured Form A: Fuel Fill-Up
         inlineFuelFormBox = cardLayout();
@@ -1259,7 +1507,7 @@ public class MainActivity extends Activity {
         inlineFuelFormBox.addView(actionBtn("Save Fuel Fill-Up", ACCENT_GREEN, new View.OnClickListener() {
             @Override public void onClick(View v) { submitInlineFuelForm(); }
         }), new LinearLayout.LayoutParams(-1, dp(48)));
-        col.addView(inlineFuelFormBox, cardLp(dp(10)));
+        garageSecLog.addView(inlineFuelFormBox, cardLp(dp(10)));
 
         // Structured Form B: Oil / Filter Service & Maintenance Notes
         inlineServiceFormBox = cardLayout();
@@ -1366,7 +1614,7 @@ public class MainActivity extends Activity {
         inlineServiceFormBox.addView(actionBtn("Save Service / Note", ACCENT_BLUE, new View.OnClickListener() {
             @Override public void onClick(View v) { submitInlineServiceForm(); }
         }), saveSvcLp);
-        col.addView(inlineServiceFormBox, cardLp(dp(10)));
+        garageSecLog.addView(inlineServiceFormBox, cardLp(dp(10)));
 
         LinearLayout garTools = row2();
         garTools.addView(actionBtn("Settings & GALA+", 0xFF151E2E, new View.OnClickListener() {
@@ -1375,24 +1623,24 @@ public class MainActivity extends Activity {
         garTools.addView(actionBtn("Service Checklist", 0xFF0F766E, new View.OnClickListener() {
             @Override public void onClick(View v) { showServiceChecklistDialog(); }
         }), btnLp(dp(8)));
-        col.addView(garTools, cardLp(dp(10)));
+        garageSecLog.addView(garTools, cardLp(dp(10)));
 
         tvFuelCalBanner = actionBtn("", 0xFF065F46, new View.OnClickListener() {
             @Override public void onClick(View v) { applySuggestedFuelCalibration(); }
         });
         tvFuelCalBanner.setVisibility(View.GONE);
-        col.addView(tvFuelCalBanner, cardLp(dp(8)));
+        garageSecLog.addView(tvFuelCalBanner, cardLp(dp(8)));
 
         // Garage KPI grid
         LinearLayout k1 = row2();
         tvGarAvgL100 = addStatCard(k1, "TANK AVG ECONOMY", "-- L/100", ACCENT_GREEN);
         tvGarCost100 = addStatCard(k1, "COST / 100KM & /KM", "-- KM", ACCENT_CYAN);
-        col.addView(k1, cardLp(dp(10)));
+        garageSecHist.addView(k1, cardLp(0));
 
         LinearLayout k2 = row2();
         tvGarFuelTot = addStatCard(k2, "TOTAL FUEL SPENT", "-- KM", ACCENT_AMBER);
         tvGarSvcTot = addStatCard(k2, "SERVICES & EXPENSES", "-- KM", 0xFFF472B6);
-        col.addView(k2, cardLp(dp(10)));
+        garageSecHist.addView(k2, cardLp(dp(8)));
 
         LinearLayout k3 = row2();
         tvGarOdo = addStatCard(k3, "LAST ODOMETER", "-- km", Color.WHITE);
@@ -1400,7 +1648,7 @@ public class MainActivity extends Activity {
         ((View) tvGarNextSvc.getParent()).setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { showServiceChecklistDialog(); }
         });
-        col.addView(k3, cardLp(dp(10)));
+        garageSecHist.addView(k3, cardLp(dp(8)));
 
         // Fuel Economy Chart
         LinearLayout chartCard = cardLayout();
@@ -1412,7 +1660,7 @@ public class MainActivity extends Activity {
         chartCard.addView(cTitle);
         fuelChart = new FuelChartView(this);
         chartCard.addView(fuelChart, new LinearLayout.LayoutParams(-1, -2));
-        col.addView(chartCard, cardLp(dp(10)));
+        garageSecHist.addView(chartCard, cardLp(dp(10)));
 
         // History header & Grouped List
         LinearLayout hdr = row2();
@@ -1446,11 +1694,11 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams rglp = new LinearLayout.LayoutParams(-2, dp(32));
         rglp.leftMargin = dp(5);
         hdr.addView(bRefGar, rglp);
-        col.addView(hdr, cardLp(dp(12)));
+        garageSecHist.addView(hdr, cardLp(dp(12)));
 
         garageListContainer = new LinearLayout(this);
         garageListContainer.setOrientation(LinearLayout.VERTICAL);
-        col.addView(garageListContainer, cardLp(dp(8)));
+        garageSecHist.addView(garageListContainer, cardLp(dp(8)));
 
         // All-Time Tracking Totals (Since Start)
         LinearLayout trackCard = cardLayout();
@@ -1470,7 +1718,7 @@ public class MainActivity extends Activity {
         tvGarTrackFuel = addStatCard(tk2, "TOTAL FUEL CONSUMED", "-- L", ACCENT_AMBER);
         tvGarTrackEcon = addStatCard(tk2, "TRACKED ECONOMY", "-- L/100 · -- km/L", ACCENT_GREEN);
         trackCard.addView(tk2, cardLp(dp(8)));
-        col.addView(trackCard, cardLp(dp(10)));
+        garageSecHist.addView(trackCard, cardLp(dp(10)));
 
         // Vehicle Identity, Purchase History & Import
         LinearLayout vpCard = cardLayout();
@@ -1500,7 +1748,7 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) { copySampleHistoryCsv(); }
         }), btnLp(dp(8)));
         vpCard.addView(impRow, cardLp(dp(4)));
-        col.addView(vpCard, cardLp(dp(10)));
+        garageSecCar.addView(vpCard, cardLp(0));
 
         // Tires, Documents, Reports & Vehicle Folder
         LinearLayout tdCard = cardLayout();
@@ -1549,7 +1797,7 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) { showDriversDialog(); }
         }), btnLp(dp(8)));
         tdCard.addView(tdRow4, cardLp(dp(8)));
-        col.addView(tdCard, cardLp(dp(10)));
+        garageSecCar.addView(tdCard, cardLp(dp(10)));
 
         // Interactive 3D Car Showroom + Custom Photo & 3D Model Upload
         LinearLayout studioCard = cardLayout();
@@ -1590,10 +1838,17 @@ public class MainActivity extends Activity {
         carPhotosRow.setOrientation(LinearLayout.HORIZONTAL);
         galScroll.addView(carPhotosRow);
         studioCard.addView(galScroll, new LinearLayout.LayoutParams(-1, -2));
-        col.addView(studioCard, cardLp(dp(10)));
+        garageSecCar.addView(studioCard, cardLp(dp(10)));
         refreshCarPhotoGallery();
         renderVehicleProfileCard(cacheDb != null ? cacheDb.getCachedVehicleProfile() : new JSONObject(), null);
         return sv;
+    }
+
+    private void selectGarageSection(int idx) {
+        CompanionUi.selectSegment(this, garageSegBar, idx);
+        if (garageSecLog != null) garageSecLog.setVisibility(idx == 0 ? View.VISIBLE : View.GONE);
+        if (garageSecHist != null) garageSecHist.setVisibility(idx == 1 ? View.VISIBLE : View.GONE);
+        if (garageSecCar != null) garageSecCar.setVisibility(idx == 2 ? View.VISIBLE : View.GONE);
     }
 
     private void setServiceFormMode(int mode) {
@@ -1911,8 +2166,21 @@ public class MainActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(14), dp(12), dp(14), dp(16));
+        col.setPadding(dp(14), dp(12), dp(14), dp(18));
         sv.addView(col);
+
+        LinearLayout backRow = row2();
+        backRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView sHdr = new TextView(this);
+        sHdr.setText("SYNC, CLOUD & SETTINGS");
+        sHdr.setTextColor(ACCENT_CYAN);
+        sHdr.setTextSize(12);
+        sHdr.setTypeface(Typeface.DEFAULT_BOLD);
+        backRow.addView(sHdr, new LinearLayout.LayoutParams(0, -2, 1f));
+        backRow.addView(chipBtn("\u2190 Back to Car", 0xFF152033, new View.OnClickListener() {
+            @Override public void onClick(View v) { switchTab(TAB_DRIVE); }
+        }), new LinearLayout.LayoutParams(-2, dp(34)));
+        col.addView(backRow, cardLp(0));
 
         // Transport Mode + Host Card
         LinearLayout hostCard = cardLayout();
@@ -2187,25 +2455,21 @@ public class MainActivity extends Activity {
         for (int i = 0; i < tabPages.length; i++) {
             tabPages[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
         }
-        for (int i = 0; i < navBtns.length; i++) {
-            boolean active = (i == idx);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setCornerRadius(dp(14));
-            bg.setColor(active ? ACCENT_BLUE : 0xFF131C2B);
-            if (active) bg.setStroke(2, 0xFF60A5FA);
-            navBtns[i].setBackground(bg);
-            navBtns[i].setTextColor(active ? Color.WHITE : TEXT_MUTED);
+        int activeNav = (idx == TAB_DRIVE) ? 0
+                : ((idx == TAB_MAP || idx == TAB_CAM) ? 1
+                : (idx == TAB_DIAGNOSTICS ? 2
+                : (idx == TAB_SERVICE ? 3 : -1)));
+        for (int i = 0; i < bottomNavItems.length; i++) {
+            CompanionUi.styleBottomNavItem(this, bottomNavItems[i], i == activeNav);
         }
-        int[] secTabs = {TAB_MAP, TAB_CAM, TAB_SYNC};
-        for (int i = 0; i < topNavBtns.length; i++) {
-            if (topNavBtns[i] == null) continue;
-            boolean active = (secTabs[i] == idx);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setCornerRadius(dp(10));
-            bg.setColor(active ? ACCENT_BLUE : 0xFF151E2E);
-            topNavBtns[i].setBackground(bg);
-            topNavBtns[i].setTextColor(active ? Color.WHITE : 0xFFCBD5E1);
+        if (btnHeaderSettings != null) {
+            boolean inSync = (idx == TAB_SYNC);
+            btnHeaderSettings.setBackground(CompanionUi.rippleRect(this,
+                    inSync ? ACCENT_BLUE : 0xFF121C2D, 0x44FFFFFF, 11f,
+                    inSync ? ACCENT_CYAN : CompanionUi.STROKE_SUBTLE, 1f));
         }
+        if (idx == TAB_MAP) CompanionUi.selectSegment(this, mapCamSegMap, 0);
+        if (idx == TAB_CAM) CompanionUi.selectSegment(this, mapCamSegCam, 1);
         if (idx == TAB_MAP) {
             refreshTripsAsync();
             if (lastGarageObj == null) refreshGarageAsync();
@@ -2537,6 +2801,18 @@ public class MainActivity extends Activity {
         speedGauge.update(spd, maxSpd, rpm, gearLabel,
                 estGear > 0 ? String.format(Locale.US, "Ratio %.2f · %s", ratio, shiftHint) : "2.0 TDI 130kW DQ250", true);
 
+        if (tvHeroStatus != null) {
+            boolean valetNow = d.optBoolean("valetActive", false);
+            String zoneNow = d.optString("activeGeofence", "");
+            String hStatus = spd >= 2.0f
+                    ? String.format(Locale.US, "DRIVING %.0f km/h · %s", spd, gearLabel)
+                    : (TextUtils.isEmpty(zoneNow) ? "PARKED · READY" : ("PARKED · " + zoneNow));
+            if (valetNow) hStatus = "VALET · " + hStatus;
+            int hBg = valetNow ? 0xFF4C1D95 : (spd >= 2.0f ? 0xFF064E3B : 0xFF0C4A6E);
+            int hFg = valetNow ? 0xFFE9D5FF : (spd >= 2.0f ? 0xFF6EE7B7 : ACCENT_CYAN);
+            setPill(tvHeroStatus, hStatus, hBg, hFg);
+        }
+
         double estHp = d.optDouble("estHp", 0.0);
         double estNm = d.optDouble("estNm", 0.0);
         if (tvDriveRpmVal != null) {
@@ -2578,6 +2854,27 @@ public class MainActivity extends Activity {
         double tankL = d.optDouble("tankLitersRemaining", -1.0);
         tvLiveFuel.setText((instL100 > 0 ? String.format(Locale.US, "%.1f L/100", instL100) : String.format(Locale.US, "%.2f L/h", fuelRateLh))
                 + " · " + (rng >= 0 ? (rng + " km") : (tankL > 0 ? String.format(Locale.US, "%.0fL", tankL) : "--")));
+        if (tvHeroRange != null) {
+            tvHeroRange.setText(rng >= 0 ? (rng + " km") : (tankL > 0 ? String.format(Locale.US, "%.0f L", tankL) : "-- km"));
+        }
+        if (tvHeroDoors != null) {
+            int dm = d.optInt("doorMask", 0);
+            tvHeroDoors.setText(dm == 0 ? "All Closed" : "OPEN!");
+            tvHeroDoors.setTextColor(dm == 0 ? ACCENT_GREEN : ACCENT_RED);
+        }
+        if (tvHeroClimate != null) {
+            boolean acOn = d.optBoolean("acOn", false);
+            double acL = d.optDouble("acLeftTemp", -1.0);
+            double acR = d.optDouble("acRightTemp", -1.0);
+            String outT = d.optString("canOutTemp", "");
+            if (acOn && acL > 5.0) {
+                tvHeroClimate.setText(String.format(Locale.US, "%.1f° / %.1f°", acL, acR > 5.0 ? acR : acL));
+            } else if (!TextUtils.isEmpty(outT)) {
+                tvHeroClimate.setText("Out " + outT);
+            } else {
+                tvHeroClimate.setText("AC Off");
+            }
+        }
         tvTripKm.setText(String.format(Locale.US, "%.1f km · %.0f km/h · %s", tripKm, avgSpd, formatDuration(durSec)));
 
         if (tvDriveIdleCard != null) {
@@ -2628,6 +2925,9 @@ public class MainActivity extends Activity {
         if (canMile > odo) odo = canMile;
         if (odo > 0) {
             latestOdometerKm = odo;
+            if (tvHeroOdo != null) {
+                tvHeroOdo.setText(String.format(Locale.US, "%,.0f km", odo));
+            }
             String odoStr = String.format(Locale.US, "%.0f", odo);
             if (etInlineFuelOdo != null && TextUtils.isEmpty(etInlineFuelOdo.getText().toString().trim())) {
                 etInlineFuelOdo.setText(odoStr);
@@ -3382,6 +3682,9 @@ public class MainActivity extends Activity {
         if (odo <= 0.0) odo = g.optDouble("runningOdoKm", 0.0);
         if (odo > 0) {
             latestOdometerKm = odo;
+            if (tvHeroOdo != null) {
+                tvHeroOdo.setText(String.format(Locale.US, "%,.0f km", odo));
+            }
             String odoStr = String.format(Locale.US, "%.0f", odo);
             if (etInlineFuelOdo != null && TextUtils.isEmpty(etInlineFuelOdo.getText().toString().trim())) {
                 etInlineFuelOdo.setText(odoStr);
@@ -5635,12 +5938,8 @@ public class MainActivity extends Activity {
     private LinearLayout cardLayout() {
         LinearLayout ll = new LinearLayout(this);
         ll.setOrientation(LinearLayout.VERTICAL);
-        ll.setPadding(dp(12), dp(10), dp(12), dp(10));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(BG_CARD);
-        bg.setCornerRadius(dp(16));
-        bg.setStroke(2, STROKE_CARD);
-        ll.setBackground(bg);
+        ll.setPadding(dp(14), dp(12), dp(14), dp(12));
+        ll.setBackground(CompanionUi.roundRect(this, BG_CARD, 18f, STROKE_CARD, 1f));
         return ll;
     }
 
@@ -5718,43 +6017,11 @@ public class MainActivity extends Activity {
     }
 
     private Button actionBtn(String text, int color, View.OnClickListener l) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setAllCaps(false);
-        b.setMinWidth(0);
-        b.setMinimumWidth(0);
-        b.setMinHeight(dp(46));
-        b.setMinimumHeight(dp(46));
-        b.setTextColor(Color.WHITE);
-        b.setTextSize(13);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(color);
-        bg.setCornerRadius(dp(12));
-        b.setBackground(bg);
-        b.setPadding(dp(12), dp(10), dp(12), dp(10));
-        b.setOnClickListener(l);
-        return b;
+        return CompanionUi.makeModernActionBtn(this, text, color, l);
     }
 
     private Button chipBtn(String text, int color, View.OnClickListener l) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setAllCaps(false);
-        b.setMinWidth(0);
-        b.setMinimumWidth(0);
-        b.setMinHeight(0);
-        b.setMinimumHeight(0);
-        b.setTextColor(Color.WHITE);
-        b.setTextSize(11);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(color);
-        bg.setCornerRadius(dp(10));
-        b.setBackground(bg);
-        b.setPadding(dp(10), 0, dp(10), 0);
-        b.setOnClickListener(l);
-        return b;
+        return CompanionUi.makeModernChipBtn(this, text, color, l);
     }
 
     private TextView pill(String txt, int bgCol, int fgCol) {
