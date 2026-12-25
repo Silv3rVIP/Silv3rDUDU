@@ -488,10 +488,10 @@ for legacy_apk in ("PassatB7BtPhone.apk", "PassatB7MfdBridge.apk"):
     if os.path.exists(p):
         os.remove(p)
 
-DUDU_PIP_APK = os.path.join(WORKSPACE, "dudulauncher_1.016020_vw_pip_vivi_mod.apk")
-if not os.path.isfile(DUDU_PIP_APK):
-    raise FileNotFoundError(f"Missing PiP-patched DUDU Launcher APK: {DUDU_PIP_APK}")
-shutil.copy2(DUDU_PIP_APK, os.path.join(fresh_dir, "apks", "DUDU_Launcher.apk"))
+DUDU_PURE_APK = os.path.join(WORKSPACE, "dudulauncher_1.016020_vw_pure.apk")
+if not os.path.isfile(DUDU_PURE_APK):
+    raise FileNotFoundError(f"Missing DUDU Pure VW APK: {DUDU_PURE_APK}")
+shutil.copy2(DUDU_PURE_APK, os.path.join(fresh_dir, "apks", "DUDU_Launcher.apk"))
 
 sync_common_mods(fresh_dir, include_avm=True)
 write_magisk_meta(fresh_dir)
@@ -666,20 +666,20 @@ ui_print "***********************************************"
 with open(os.path.join(mod_dir, "customize.sh"), "w", encoding="utf-8", newline="\n") as f:
     f.write(mod_customize_sh)
 
-# --- 3. PassatB7_Fix_All_Mod.zip = All-in-one fix module (Phone + DUDU PiP + 360 AVM RTSP off-thread + ADAS auto-whitelist) ---
+# --- 3. PassatB7_Fix_All_Mod.zip = All-in-one fix module (Phone + DUDU Pure VW restore + 360 AVM RTSP off-thread + ADAS auto-whitelist) ---
 sync_common_mods(fix_dir, include_avm=True)
 write_magisk_meta(fix_dir)
 os.makedirs(os.path.join(fix_dir, "apks"), exist_ok=True)
-shutil.copy2(DUDU_PIP_APK, os.path.join(fix_dir, "apks", "DUDU_Launcher.apk"))
+shutil.copy2(DUDU_PURE_APK, os.path.join(fix_dir, "apks", "DUDU_Launcher.apk"))
 
 with open(os.path.join(fix_dir, "module.prop"), "w", encoding="utf-8", newline="\n") as f:
     f.write(
         "id=PassatB7_Mod_Update\n"
-        "name=Passat B7 Unified Fix-All Mod (Phone + DUDU PiP + ADAS + 360 AVM)\n"
+        "name=Passat B7 Unified Fix-All Mod (Phone + DUDU VW + ADAS + 360 AVM)\n"
         f"version={REL_TAG}\n"
         f"versionCode={REL_VERSION_CODE}\n"
         "author=PassatB7_Mod\n"
-        "description=Updates com.nwd.android.phone, installs PiP-patched DUDU Launcher (fixes Radarbot fullscreen), auto-whitelists ADAS/Traffic DVR recording, and installs off-thread VP1.1.33 360 AVM RTSP bridge.\n"
+        "description=Updates com.nwd.android.phone, restores DUDU 1.016020 Pure VW Edition + PiP small-window policy, auto-whitelists ADAS/Traffic DVR recording, and installs off-thread VP1.1.33 360 AVM RTSP bridge.\n"
     )
 
 fix_customize_sh = f"""SKIPUNZIP=0
@@ -703,7 +703,7 @@ fi
 rm -rf /data/system/package_cache/*/*com.nwd.android.phone* /data/dalvik-cache/*/*com.nwd.android.phone* 2>/dev/null
 
 if $BOOTMODE; then
-    ui_print "- Installing PiP/Embedding-patched DUDU Launcher (fixes Radarbot fullscreen)..."
+    ui_print "- Restoring DUDU Launcher 1.016020 Pure VW Edition..."
     am force-stop com.dudu.autoui </dev/null >/dev/null 2>&1
     install_apk_safe "$MODPATH/apks/DUDU_Launcher.apk"
     rm -rf /data/system/package_cache/*/*com.dudu.autoui* /data/dalvik-cache/*/*com.dudu.autoui* 2>/dev/null
