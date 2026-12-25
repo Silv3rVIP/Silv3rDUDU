@@ -418,4 +418,13 @@
     <ProcessItem PackName="powernotkill.com.vialsoft.radarbot_free"/>
     <ProcessItem PackName="powernotkill.com.vivi.vivimusic"/>
     <ProcessItem PackName="powernotkill.com.llsl.viper4android"/>
+    <ProcessItem PackName="powernotkill.com.fvision.camera"/>
+    <ProcessItem PackName="powernotkill.com.ankai.cardvr"/>
+    <ProcessItem PackName="powernotkill.com.sicadroid.ucam_car"/>
+    <ProcessItem PackName="powernotkill.com.williexing.android.apps.xcdvr1"/>
+    <ProcessItem PackName="powernotkill.com.gp.dvr"/>
+    <ProcessItem PackName="powernotkill.com.building.dvr"/>
+    <ProcessItem PackName="powernotkill.com.tule.dvr"/>
+    <ProcessItem PackName="powernotkill.com.nwd.dvr"/>
+    <ProcessItem PackName="powernotkill.com.nwd.dvr.front"/>
 </ProcessList>

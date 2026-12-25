@@ -279,6 +279,9 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
     }
 
     private void wakeAvmCamera(String view) {
+        if (telemetry != null && telemetry.canGear == OemOverlayState.GEAR_REVERSE) {
+            return;
+        }
         try {
             Intent i = new Intent(ACTION_AVM_CONTROL);
             i.setPackage("com.ivicar.avm");
@@ -591,6 +594,9 @@ public final class RemoteRelayClient implements MqttLightClient.Listener {
     }
 
     public void captureAndPushParkSnap() {
+        if (telemetry != null && telemetry.canGear == OemOverlayState.GEAR_REVERSE) {
+            return;
+        }
         new Thread(new Runnable() {
             @Override public void run() {
                 try {

@@ -88,4 +88,15 @@
     <package id="203" name="com.llsl.viper4android"/>
     <package id="206" name="com.ivicar.avm"/>
     <package id="207" name="com.tailscale.ipn"/>
+    <package id="208" name="com.fvision.camera"/>
+    <package id="209" name="com.ankai.cardvr"/>
+    <package id="210" name="com.sicadroid.ucam_car"/>
+    <package id="211" name="com.williexing.android.apps.xcdvr1"/>
+    <package id="212" name="com.gp.dvr"/>
+    <package id="213" name="com.building.dvr"/>
+    <package id="214" name="com.tule.dvr"/>
+    <package id="215" name="com.nwd.adas"/>
+    <package id="216" name="com.nwd.dvr"/>
+    <package id="217" name="com.nwd.dvr.front"/>
+    <package id="218" name="com.movon.fcw"/>
 </packages>

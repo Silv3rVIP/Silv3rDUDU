@@ -132,52 +132,58 @@ def bump_apktool_version_code(apktool_yml_path, min_code=MIN_VERSION_CODE):
 
 
 def patch_settings_persistence(dec_dir):
-    # 1. Fix OEM bug in CarSetting.setCarLineP(I)V: wrote to AVM_CAR_COLOR instead of CURR_TRACKTYPE
-    car_setting = find_smali_file(dec_dir, os.path.join("com", "ivicar", "modules", "setting", "CarTypeSetting", "CarSetting.smali"))
-    cs_text = open(car_setting, "r", encoding="utf-8").read()
-    m = re.search(r"(\.method public setCarLineP\(I\)V[\s\S]*?\n\.end method)", cs_text)
-    if not m:
-        raise RuntimeError(f"setCarLineP(I)V not found in {car_setting}")
-    method_body = m.group(1)
-    if '"AVM_CAR_COLOR"' in method_body:
-        fixed_body = method_body.replace('"AVM_CAR_COLOR"', '"CURR_TRACKTYPE"', 1)
-        cs_text = cs_text[: m.start(1)] + fixed_body + cs_text[m.end(1) :]
-        with open(car_setting, "w", encoding="utf-8", newline="\n") as f:
-            f.write(cs_text)
-        print("Fixed CarSetting.setCarLineP -> CURR_TRACKTYPE")
+    # 1. Fix OEM bug in CarSetting.setCarLineP(I)V (VP1.1.17): wrote to AVM_CAR_COLOR instead of CURR_TRACKTYPE
+    try:
+        car_setting = find_smali_file(dec_dir, os.path.join("com", "ivicar", "modules", "setting", "CarTypeSetting", "CarSetting.smali"))
+        cs_text = open(car_setting, "r", encoding="utf-8").read()
+        m = re.search(r"(\.method public setCarLineP\(I\)V[\s\S]*?\n\.end method)", cs_text)
+        if m:
+            method_body = m.group(1)
+            if '"AVM_CAR_COLOR"' in method_body:
+                fixed_body = method_body.replace('"AVM_CAR_COLOR"', '"CURR_TRACKTYPE"', 1)
+                cs_text = cs_text[: m.start(1)] + fixed_body + cs_text[m.end(1) :]
+                with open(car_setting, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(cs_text)
+                print("Fixed CarSetting.setCarLineP -> CURR_TRACKTYPE")
+        else:
+            print("CarSetting.setCarLineP not present (VP1.1.33+ already uses setCarTraceType)")
+    except FileNotFoundError:
+        print("CarSetting.smali not found; skipping setCarLineP fix")
 
-    # 2. Mirror car color, RGB picker, line/track type & model keys into Settings.System via SPUtils$1
-    sp_map = find_smali_file(dec_dir, os.path.join("com", "ivicar", "modules", "setting", "settingUtils", "SPUtils$1.smali"))
-    map_text = open(sp_map, "r", encoding="utf-8").read()
-    if '"key_new_avm_car_color"' not in map_text:
-        extra_pairs = [
-            ("AVM_CAR_COLOR", "key_new_avm_car_color"),
-            ("AVM_CAR_COLOR_RGB", "key_new_avm_car_color_rgb"),
-            ("AVM_CAR_COLOR_LEFTX", "key_new_avm_car_color_leftx"),
-            ("AVM_CAR_COLOR_LEFTY", "key_new_avm_car_color_lefty"),
-            ("AVM_CAR_COLOR_RIGHTX", "key_new_avm_car_color_rightx"),
-            ("AVM_CAR_COLOR_RIGHTY", "key_new_avm_car_color_righty"),
-            ("CURR_TRACKTYPE", "key_new_avm_curr_tracktype"),
-            ("CURR_CARMODEL", "key_new_avm_curr_carmodel"),
-            ("AVM_CAR_MODE", "key_new_avm_car_mode"),
-            ("AVM_WIDTH_LIMIT_MODE", "key_new_avm_width_limit_mode"),
-            ("AVM_DELAY_OPEN_CAMERA_WHEN_ACC_ON", "key_new_avm_delay_open_cam"),
-            ("DEFAULT_PATTERN", "key_new_avm_default_pattern"),
-            ("CUR_D2_D3", "key_new_avm_cur_d2_d3"),
-        ]
-        ins = "".join(
-            f'    const-string v0, "{k}"\n\n'
-            f'    const-string v1, "{v}"\n\n'
-            f'    invoke-virtual {{p0, v0, v1}}, Lcom/ivicar/modules/setting/settingUtils/SPUtils$1;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;\n\n'
-            for k, v in extra_pairs
-        )
-        anchor = "    return-void\n.end method"
-        if anchor not in map_text:
-            raise RuntimeError(f"Anchor not found in {sp_map}")
-        map_text = map_text.replace(anchor, ins + anchor, 1)
-        with open(sp_map, "w", encoding="utf-8", newline="\n") as f:
-            f.write(map_text)
-        print("Added color/line/model Settings.System persistence keys to SPUtils$1")
+    # 2. Mirror car color, RGB picker, line/track type & model keys into Settings.System via SPUtils$1 (VP1.1.17)
+    try:
+        sp_map = find_smali_file(dec_dir, os.path.join("com", "ivicar", "modules", "setting", "settingUtils", "SPUtils$1.smali"))
+        map_text = open(sp_map, "r", encoding="utf-8").read()
+        if '"key_new_avm_car_color"' not in map_text:
+            extra_pairs = [
+                ("AVM_CAR_COLOR", "key_new_avm_car_color"),
+                ("AVM_CAR_COLOR_RGB", "key_new_avm_car_color_rgb"),
+                ("AVM_CAR_COLOR_LEFTX", "key_new_avm_car_color_leftx"),
+                ("AVM_CAR_COLOR_LEFTY", "key_new_avm_car_color_lefty"),
+                ("AVM_CAR_COLOR_RIGHTX", "key_new_avm_car_color_rightx"),
+                ("AVM_CAR_COLOR_RIGHTY", "key_new_avm_car_color_righty"),
+                ("CURR_TRACKTYPE", "key_new_avm_curr_tracktype"),
+                ("CURR_CARMODEL", "key_new_avm_curr_carmodel"),
+                ("AVM_CAR_MODE", "key_new_avm_car_mode"),
+                ("AVM_WIDTH_LIMIT_MODE", "key_new_avm_width_limit_mode"),
+                ("AVM_DELAY_OPEN_CAMERA_WHEN_ACC_ON", "key_new_avm_delay_open_cam"),
+                ("DEFAULT_PATTERN", "key_new_avm_default_pattern"),
+                ("CUR_D2_D3", "key_new_avm_cur_d2_d3"),
+            ]
+            ins = "".join(
+                f'    const-string v0, "{k}"\n\n'
+                f'    const-string v1, "{v}"\n\n'
+                f'    invoke-virtual {{p0, v0, v1}}, Lcom/ivicar/modules/setting/settingUtils/SPUtils$1;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;\n\n'
+                for k, v in extra_pairs
+            )
+            anchor = "    return-void\n.end method"
+            if anchor in map_text:
+                map_text = map_text.replace(anchor, ins + anchor, 1)
+                with open(sp_map, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(map_text)
+                print("Added color/line/model Settings.System persistence keys to SPUtils$1")
+    except FileNotFoundError:
+        print("SPUtils$1.smali not present (VP1.1.33+); skipping SPUtils$1 map patch")
 
     # 3. Use synchronous commit() instead of async apply() in SPUtils.putSharedPrefsValue
     sp_utils = find_smali_file(dec_dir, os.path.join("com", "ivicar", "modules", "setting", "settingUtils", "SPUtils.smali"))

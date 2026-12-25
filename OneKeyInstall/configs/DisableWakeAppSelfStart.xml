@@ -82,6 +82,16 @@
     <package_third_except id="34" name="com.nwd.android.phone"/>
     <package_third_except id="36" name="com.ivicar.avm"/>
     <package_third_except id="37" name="com.tailscale.ipn"/>
+    <package_third_except id="38" name="com.fvision.camera"/>
+    <package_third_except id="39" name="com.fvision.*"/>
+    <package_third_except id="40" name="com.anwensoft.cardvr"/>
+    <package_third_except id="41" name="com.synmoon.usbcamera"/>
+    <package_third_except id="42" name="com.sicadroid.ucam_car"/>
+    <package_third_except id="43" name="com.nwd.adas"/>
+    <package_third_except id="44" name="com.nwd.dvr"/>
+    <package_third_except id="45" name="com.nwd.dvr.front"/>
+    <package_third_except id="46" name="com.nwd.carkithd2cam"/>
+    <package_third_except id="47" name="com.movon.fcw"/>
 	  
 
     <!-- disable specified apps self start -->

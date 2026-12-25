@@ -408,7 +408,9 @@ public class HeadunitMasterService extends Service implements LocationListener {
                 String msg = String.format(java.util.Locale.US, "Driving impact / hard-G event (%.2f G)!", deltaG);
                 if (tripDb != null) tripDb.logIncidentBookmark(msg);
                 if (remoteRelay != null) {
-                    remoteRelay.captureAndPushParkSnap();
+                    if (TELEMETRY.canGear != OemOverlayState.GEAR_REVERSE) {
+                        remoteRelay.captureAndPushParkSnap();
+                    }
                     remoteRelay.captureAndUploadIncidentClip("drive_impact");
                 }
             }

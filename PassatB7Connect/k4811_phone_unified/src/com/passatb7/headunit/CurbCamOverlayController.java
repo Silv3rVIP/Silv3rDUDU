@@ -63,7 +63,7 @@ public final class CurbCamOverlayController {
         if (t == null) return;
         boolean enabled = isEnabled(ctx);
         t.curbCamEnabled = enabled;
-        if (!enabled || System.currentTimeMillis() < dismissedUntilMs) {
+        if (!enabled || t.canGear == OemOverlayState.GEAR_REVERSE || System.currentTimeMillis() < dismissedUntilMs) {
             if (visible) hide();
             return;
         }

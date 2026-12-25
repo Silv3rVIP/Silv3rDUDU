@@ -38,10 +38,31 @@ settings put global force_resizable_activities 1
 
 # Ensure Radarbot & ViVi Music are in NWD Small Window list for PiP docking
 CUR_LIST=$(settings get system nwd_smallwindowlist)
-case "$CUR_LIST" in
-    *com.vialsoft.radarbot_free*) ;;
-    *) settings put system nwd_smallwindowlist "${CUR_LIST};com.vialsoft.radarbot_free,com.vialsoft.radarbot.MainActivity;com.vialsoft.radarbot_free,com.vialsoft.radarbot.Splash;com.vivi.vivimusic,com.music.vivi.MainActivity;com.vivi.vivimusic,com.music.vivi.WelcomeActivity" ;;
-esac
+[ "$CUR_LIST" = "null" ] && CUR_LIST=""
+for entry in \
+    "com.vialsoft.radarbot_free,com.vialsoft.radarbot.MainActivity" \
+    "com.vialsoft.radarbot_free,com.vialsoft.radarbot.Splash" \
+    "com.vivi.vivimusic,com.music.vivi.MainActivity" \
+    "com.vivi.vivimusic,com.music.vivi.WelcomeActivity"; do
+    case ";${CUR_LIST};" in
+        *";${entry};"*) ;;
+        *)
+            if [ -n "$CUR_LIST" ]; then
+                CUR_LIST="${CUR_LIST};${entry}"
+            else
+                CUR_LIST="${entry}"
+            fi
+            ;;
+    esac
+done
+settings put system nwd_smallwindowlist "$CUR_LIST"
+
+appops set com.vialsoft.radarbot_free PICTURE_IN_PICTURE allow 2>/dev/null
+appops set com.vialsoft.radarbot_free SYSTEM_ALERT_WINDOW allow 2>/dev/null
+appops set com.vivi.vivimusic PICTURE_IN_PICTURE allow 2>/dev/null
+appops set com.vivi.vivimusic SYSTEM_ALERT_WINDOW allow 2>/dev/null
+appops set com.dudu.autoui PICTURE_IN_PICTURE allow 2>/dev/null
+appops set com.dudu.autoui SYSTEM_ALERT_WINDOW allow 2>/dev/null
 
 # SystemUI & Top Navigation / Pull-Down Panel Tuning (Native NWD/AOSP hooks, no signature patch)
 # Show live car battery voltage from CANBUS in top status bar
@@ -72,6 +93,46 @@ am set-standby-bucket com.nwd.android.phone active 2>/dev/null
 am set-standby-bucket com.ivicar.avm active 2>/dev/null
 dumpsys deviceidle whitelist +com.nwd.android.phone 2>/dev/null
 dumpsys deviceidle whitelist +com.ivicar.avm 2>/dev/null
+dumpsys deviceidle whitelist +com.vialsoft.radarbot_free 2>/dev/null
+dumpsys deviceidle whitelist +com.dudu.autoui 2>/dev/null
+
+# Grant 360 AVM runtime permissions & keep DaemonService alive for Reverse + :8554/:8555
+for p in android.permission.CAMERA android.permission.READ_EXTERNAL_STORAGE android.permission.WRITE_EXTERNAL_STORAGE android.permission.ACCESS_FINE_LOCATION android.permission.ACCESS_COARSE_LOCATION android.permission.READ_PHONE_STATE; do
+    pm grant com.ivicar.avm "$p" 2>/dev/null
+done
+appops set com.ivicar.avm SYSTEM_ALERT_WINDOW allow 2>/dev/null
+
+# Auto-whitelist any installed ADAS / Traffic / DVR camera app so NWD never blocks background recording
+ADAS_PKGS=$(pm list packages 2>/dev/null | sed 's/^package://' | grep -iE 'traf|adas|dvr|cardvr|fvision|dashcam|ucam|roadcam' | sort -u)
+for apkg in $ADAS_PKGS; do
+    [ -n "$apkg" ] || continue
+    if [ -f /data/nwdappconfig/app/DisableWakeAppSelfStart.xml ] && ! grep -q "name=\"$apkg\"" /data/nwdappconfig/app/DisableWakeAppSelfStart.xml 2>/dev/null; then
+        sed -i "s|</packages>|    <package_third_except id=\"90\" name=\"$apkg\"/>\n</packages>|" /data/nwdappconfig/app/DisableWakeAppSelfStart.xml 2>/dev/null
+    fi
+    if [ -f /data/nwdappconfig/app/AllowSleepAppSelfStart.xml ] && ! grep -q "name=\"$apkg\"" /data/nwdappconfig/app/AllowSleepAppSelfStart.xml 2>/dev/null; then
+        sed -i "s|</packages>|    <package id=\"90\" name=\"$apkg\"/>\n</packages>|" /data/nwdappconfig/app/AllowSleepAppSelfStart.xml 2>/dev/null
+    fi
+    if [ -f /data/nwdappconfig/app/OneClearConfig.xml ] && ! grep -q "$apkg" /data/nwdappconfig/app/OneClearConfig.xml 2>/dev/null; then
+        sed -i "s|</ProcessList>|    <ProcessItem PackName=\"powernotkill.$apkg\"/>\n</ProcessList>|" /data/nwdappconfig/app/OneClearConfig.xml 2>/dev/null
+    fi
+    if [ -f /data/nwdappconfig/app/TaskWhitelist.xml ] && ! grep -q "name=\"$apkg\"" /data/nwdappconfig/app/TaskWhitelist.xml 2>/dev/null; then
+        sed -i "s|</packages>|    <package id=\"290\" name=\"$apkg\"/>\n</packages>|" /data/nwdappconfig/app/TaskWhitelist.xml 2>/dev/null
+    fi
+    if [ -f /data/nwdappconfig/app/BackgroundManager.ini ] && ! grep -q "white:$apkg" /data/nwdappconfig/app/BackgroundManager.ini 2>/dev/null; then
+        echo "white:$apkg" >> /data/nwdappconfig/app/BackgroundManager.ini 2>/dev/null
+    fi
+    if [ -f /data/nwdappconfig/app/PromotionAppAdjList.ini ] && ! grep -q "^$apkg$" /data/nwdappconfig/app/PromotionAppAdjList.ini 2>/dev/null; then
+        echo "$apkg" >> /data/nwdappconfig/app/PromotionAppAdjList.ini 2>/dev/null
+    fi
+    dumpsys deviceidle whitelist +"$apkg" 2>/dev/null
+    am set-standby-bucket "$apkg" active 2>/dev/null
+    appops set "$apkg" RUN_IN_BACKGROUND allow 2>/dev/null
+    appops set "$apkg" RUN_ANY_IN_BACKGROUND allow 2>/dev/null
+    for p in android.permission.CAMERA android.permission.RECORD_AUDIO android.permission.READ_EXTERNAL_STORAGE android.permission.WRITE_EXTERNAL_STORAGE android.permission.ACCESS_FINE_LOCATION android.permission.ACCESS_COARSE_LOCATION; do
+        pm grant "$apkg" "$p" 2>/dev/null
+    done
+    am broadcast -a android.intent.action.BOOT_COMPLETED -p "$apkg" 2>/dev/null
+done
 
 # Keep heavy background-only Google apps from hogging boot RAM
 for bgpkg in com.google.android.youtube com.google.android.googlequicksearchbox; do
@@ -82,9 +143,10 @@ done
 # Disable NWD 5-second exit kill timer
 setprop sys.whitelist.enable false
 
-# Ensure ViPER4Android & unified Passat B7 Master Service stay alive on boot
+# Ensure ViPER4Android, 360 AVM DaemonService & unified Passat B7 Master Service stay alive on boot
 am broadcast -a android.intent.action.BOOT_COMPLETED -p com.llsl.viper4android 2>/dev/null
 am start-foreground-service -n com.nwd.android.phone/com.passatb7.headunit.HeadunitMasterService 2>/dev/null
+am start-foreground-service -n com.ivicar.avm/com.ivicar.core.DaemonService 2>/dev/null
 
 # Enable ADB over TCP/IP on port 5555 automatically on boot
 setprop service.adb.tcp.port 5555

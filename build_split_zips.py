@@ -9,20 +9,25 @@ import zipfile
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WORKSPACE = BASE_DIR
 STAGE_BASE = os.path.join(tempfile.gettempdir(), "passatb7_split_stage")
-V3_ZIP = os.path.join(WORKSPACE, "PassatB7_Full_Restore_Module_v3.zip")
+_V3_LOCAL = os.path.join(WORKSPACE, "PassatB7_Full_Restore_Module_v3.zip")
+_V3_FALLBACK = os.path.join(os.path.dirname(WORKSPACE), "PassatB7", "PassatB7_Full_Restore_Module_v3.zip")
+V3_ZIP = _V3_LOCAL if os.path.isfile(_V3_LOCAL) else _V3_FALLBACK
 ONEKEY = os.path.join(WORKSPACE, "OneKeyInstall")
 MOD_APKS = os.path.join(WORKSPACE, "K4811_APKs_Mod")
 
 FRESH_ZIP = os.path.join(WORKSPACE, "PassatB7_1_Fresh_Install.zip")
 MOD_ZIP = os.path.join(WORKSPACE, "PassatB7_2_Mod_Update.zip")
+FIX_ALL_ZIP = os.path.join(WORKSPACE, "PassatB7_Fix_All_Mod.zip")
 
 if os.path.exists(STAGE_BASE):
     shutil.rmtree(STAGE_BASE)
 
 fresh_dir = os.path.join(STAGE_BASE, "fresh")
 mod_dir = os.path.join(STAGE_BASE, "mod")
+fix_dir = os.path.join(STAGE_BASE, "fix_all")
 os.makedirs(fresh_dir)
 os.makedirs(mod_dir)
+os.makedirs(fix_dir)
 
 OFFICIAL_UPDATE_BINARY = (
     "#!/sbin/sh\n\n"
@@ -90,7 +95,7 @@ if [ -f "$PKGXML" ] && grep -q 'name="com.nwd.android.phone"' "$PKGXML"; then
         !skip { print }
         ' "$PKGXML" > "$TMPXML" 2>/dev/null
     fi
-    if [ -s "$TMPXML" ] && grep -q '</packages>' "$TMPXML" && ! grep -q 'name="com.nwd.android.phone"' "$TMPXML"; then
+if [ -s "$TMPXML" ] && grep -q '</packages>' "$TMPXML" && ! grep -q 'name="com.nwd.android.phone"' "$TMPXML"; then
         mv -f "$TMPXML" "$PKGXML"
         chmod 660 "$PKGXML" 2>/dev/null
         chown 1000:1000 "$PKGXML" 2>/dev/null
@@ -100,20 +105,175 @@ if [ -f "$PKGXML" ] && grep -q 'name="com.nwd.android.phone"' "$PKGXML"; then
     fi
 fi
 touch "$MARKER"
+
+# Systemless 360 AVM cleanup (prevents stale /data/app or package_cache crashes on boot)
+if ls -d "$MODDIR"/system/*/avm_nowada* "$MODDIR"/system/*/*avm* >/dev/null 2>&1; then
+    HAD_AVM_DATA=0
+    if ls -d /data/app/*com.ivicar.avm* /data/app/*/com.ivicar.avm* >/dev/null 2>&1; then
+        HAD_AVM_DATA=1
+        rm -rf /data/app/*com.ivicar.avm* /data/app/*/com.ivicar.avm* 2>/dev/null
+    fi
+    AVM_MARKER="$MODDIR/.avm_sig_reset_v2"
+    if [ ! -f "$AVM_MARKER" ] || [ "$HAD_AVM_DATA" -eq 1 ]; then
+        rm -rf /data/system/package_cache/*/*com.ivicar.avm* /data/dalvik-cache/*/*com.ivicar.avm* 2>/dev/null
+        NEED_AVM_RESET=0
+        if [ "$HAD_AVM_DATA" -eq 1 ]; then
+            NEED_AVM_RESET=1
+        elif [ -f "$PKGXML" ] && grep -q 'name="com.ivicar.avm"' "$PKGXML" && ! grep 'name="com.ivicar.avm"' "$PKGXML" | grep -q 'version="20260810"'; then
+            NEED_AVM_RESET=1
+        fi
+        if [ "$NEED_AVM_RESET" -eq 1 ] && [ -f "$PKGXML" ] && grep -q 'name="com.ivicar.avm"' "$PKGXML"; then
+            cp -f "$PKGXML" "${PKGXML}.avm_bak" 2>/dev/null
+            TMPXML="${PKGXML}.tmp_avm"
+            if [ -x "$BB" ]; then
+                "$BB" awk '
+                BEGIN { skip=0 }
+                /<package[^>]*name="com\\.ivicar\\.avm"/ { if ($0 ~ /\\/>[ \\t]*$/) { next } skip=1; next }
+                skip && /<\\/package>/ { skip=0; next }
+                !skip { print }
+                ' "$PKGXML" > "$TMPXML" 2>/dev/null
+            else
+                awk '
+                BEGIN { skip=0 }
+                /<package[^>]*name="com\\.ivicar\\.avm"/ { if ($0 ~ /\\/>[ \\t]*$/) { next } skip=1; next }
+                skip && /<\\/package>/ { skip=0; next }
+                !skip { print }
+                ' "$PKGXML" > "$TMPXML" 2>/dev/null
+            fi
+            if [ -s "$TMPXML" ] && grep -q '</packages>' "$TMPXML" && ! grep -q 'name="com.ivicar.avm"' "$TMPXML"; then
+                mv -f "$TMPXML" "$PKGXML"
+                chmod 660 "$PKGXML" 2>/dev/null
+                chown 1000:1000 "$PKGXML" 2>/dev/null
+                chcon u:object_r:system_data_file:s0 "$PKGXML" 2>/dev/null
+            else
+                rm -f "$TMPXML" 2>/dev/null
+            fi
+        fi
+        touch "$AVM_MARKER"
+    fi
+fi
 """
 
-AVM_INSTALL_SNIPPET = """
+AVM_INSTALL_SNIPPET = r"""
 if ls /data/adb/modules/*lsposed* >/dev/null 2>&1 || ls /data/adb/lspd* >/dev/null 2>&1 || ls /data/adb/modules/*corepatch* >/dev/null 2>&1 || [ -f /data/adb/enable_avm_rtsp ]; then
-    ui_print "- CorePatch/LSPosed detected: enabling 360 AVM RTSP (:8554 / :8555)..."
-    mkdir -p $MODPATH/system/app/avm_nowada_K4811_VP1.1.33
-    cp -f $MODPATH/avm_mod/avm_nowada_K4811_VP1.1.33_RTSP.apk $MODPATH/system/app/avm_nowada_K4811_VP1.1.33/avm_nowada_K4811_VP1.1.33.apk
-    chmod 644 $MODPATH/system/app/avm_nowada_K4811_VP1.1.33/avm_nowada_K4811_VP1.1.33.apk
+    ui_print "- CorePatch/LSPosed detected: staging 360 AVM RTSP (VP1.1.33 off-thread bridge)..."
+    STOCK_AVM=""
+    for p in /system/app/avm_nowada*/*.apk /system/priv-app/avm_nowada*/*.apk /system/app/*avm*/*.apk /system/priv-app/*avm*/*.apk; do
+        if [ -f "$p" ]; then STOCK_AVM="$p"; break; fi
+    done
+    if [ -z "$STOCK_AVM" ] && $BOOTMODE; then
+        for p in $(pm path com.ivicar.avm 2>/dev/null | sed 's/^package://'); do
+            case "$p" in /system/*|/product/*|/vendor/*) [ -f "$p" ] && STOCK_AVM="$p" && break ;; esac
+        done
+    fi
+    [ -z "$STOCK_AVM" ] && STOCK_AVM="/system/app/avm_nowada_K4811_VP1.1.33/avm_nowada_K4811_VP1.1.33.apk"
+    case "$STOCK_AVM" in
+        /system/*) REL_AVM="${STOCK_AVM#/}" ;;
+        /product/*|/vendor/*) REL_AVM="system/${STOCK_AVM#/}" ;;
+        *) REL_AVM="system/app/avm_nowada_K4811_VP1.1.33/avm_nowada_K4811_VP1.1.33.apk" ;;
+    esac
+    DST_AVM="$MODPATH/$REL_AVM"
+    DST_AVM_DIR="$(dirname "$DST_AVM")"
+    STOCK_AVM_DIR="$(dirname "$STOCK_AVM")"
+    mkdir -p "$DST_AVM_DIR/lib/arm64"
+    cp -f "$MODPATH/avm_mod/avm_nowada_K4811_VP1.1.33_RTSP.apk" "$DST_AVM"
+    chmod 755 "$DST_AVM_DIR" "$DST_AVM_DIR/lib" "$DST_AVM_DIR/lib/arm64" 2>/dev/null
+    chmod 644 "$DST_AVM" 2>/dev/null
+    chcon u:object_r:system_file:s0 "$DST_AVM" 2>/dev/null
+    if [ -d "$MODPATH/avm_mod/lib/arm64" ]; then
+        cp -f "$MODPATH/avm_mod/lib/arm64/"*.so "$DST_AVM_DIR/lib/arm64/" 2>/dev/null
+        chmod 644 "$DST_AVM_DIR/lib/arm64/"*.so 2>/dev/null
+        chcon -R u:object_r:system_file:s0 "$DST_AVM_DIR/lib" 2>/dev/null
+        [ -d "$STOCK_AVM_DIR/lib/arm64" ] && touch "$DST_AVM_DIR/lib/arm64/.replace"
+    fi
+    if [ -d "$STOCK_AVM_DIR/oat" ]; then
+        mkdir -p "$DST_AVM_DIR/oat"
+        chmod 755 "$DST_AVM_DIR/oat" 2>/dev/null
+        touch "$DST_AVM_DIR/oat/.replace"
+    fi
+    rm -rf /data/app/*com.ivicar.avm* /data/app/*/com.ivicar.avm* 2>/dev/null
+    rm -rf /data/system/package_cache/*/*com.ivicar.avm* /data/dalvik-cache/*/*com.ivicar.avm* 2>/dev/null
+    [ -d /data/adb/modules/PassatB7_AVM_RTSP ] && touch /data/adb/modules/PassatB7_AVM_RTSP/remove 2>/dev/null
     if $BOOTMODE; then
+        for p in android.permission.CAMERA android.permission.READ_EXTERNAL_STORAGE android.permission.WRITE_EXTERNAL_STORAGE android.permission.ACCESS_FINE_LOCATION android.permission.ACCESS_COARSE_LOCATION android.permission.READ_PHONE_STATE; do
+            pm grant com.ivicar.avm "$p" </dev/null >/dev/null 2>&1
+        done
+        appops set com.ivicar.avm SYSTEM_ALERT_WINDOW allow </dev/null >/dev/null 2>&1
         dumpsys deviceidle whitelist +com.ivicar.avm </dev/null >/dev/null 2>&1
         am set-standby-bucket com.ivicar.avm active </dev/null >/dev/null 2>&1
+        am start-foreground-service -n com.ivicar.avm/com.ivicar.core.DaemonService </dev/null >/dev/null 2>&1
     fi
 else
     ui_print "- Note: Enable CorePatch (LSPosed) & touch /data/adb/enable_avm_rtsp to activate 360 RTSP (:8554)."
+fi
+rm -rf "$MODPATH/avm_mod" 2>/dev/null
+"""
+
+COMMON_RUNTIME_FIX_SH = r"""
+if $BOOTMODE; then
+    ui_print "- Fixing Radarbot PiP small-window list & permissions..."
+    CUR_LIST=$(settings get system nwd_smallwindowlist </dev/null 2>/dev/null)
+    [ "$CUR_LIST" = "null" ] && CUR_LIST=""
+    for entry in \
+        "com.vialsoft.radarbot_free,com.vialsoft.radarbot.MainActivity" \
+        "com.vialsoft.radarbot_free,com.vialsoft.radarbot.Splash" \
+        "com.vivi.vivimusic,com.music.vivi.MainActivity" \
+        "com.vivi.vivimusic,com.music.vivi.WelcomeActivity"; do
+        case ";${CUR_LIST};" in
+            *";${entry};"*) ;;
+            *) [ -n "$CUR_LIST" ] && CUR_LIST="${CUR_LIST};${entry}" || CUR_LIST="${entry}" ;;
+        esac
+    done
+    settings put system nwd_smallwindowlist "$CUR_LIST" </dev/null 2>/dev/null
+    for pkg in com.vialsoft.radarbot_free com.vivi.vivimusic com.dudu.autoui; do
+        appops set "$pkg" PICTURE_IN_PICTURE allow </dev/null >/dev/null 2>&1
+        appops set "$pkg" SYSTEM_ALERT_WINDOW allow </dev/null >/dev/null 2>&1
+        dumpsys deviceidle whitelist +"$pkg" </dev/null >/dev/null 2>&1
+        am set-standby-bucket "$pkg" active </dev/null >/dev/null 2>&1
+    done
+    if pm path com.vialsoft.radarbot_free >/dev/null 2>&1; then
+        RB_DUMP=$(dumpsys package com.vialsoft.radarbot_free 2>/dev/null)
+        case "$RB_DUMP" in
+            *"allowEmbedded"*|*"ALLOW_EMBEDDED"*) ;;
+            *) ui_print "! NOTE: Radarbot appears unpatched (Play Store update?); flash Fresh Install or disable Play auto-update for Radarbot if it still opens fullscreen." ;;
+        esac
+    fi
+
+    ui_print "- Auto-whitelisting ADAS / Traffic / DVR apps for background recording..."
+    ADAS_PKGS=$(pm list packages </dev/null 2>/dev/null | sed 's/^package://' | grep -iE 'traf|adas|dvr|cardvr|fvision|dashcam|ucam|roadcam' | sort -u)
+    for apkg in $ADAS_PKGS; do
+        [ -n "$apkg" ] || continue
+        ui_print "  -> Whitelisting ADAS/DVR: $apkg"
+        if [ -f /data/nwdappconfig/app/DisableWakeAppSelfStart.xml ] && ! grep -q "name=\"$apkg\"" /data/nwdappconfig/app/DisableWakeAppSelfStart.xml 2>/dev/null; then
+            sed -i "s|</packages>|    <package_third_except id=\"90\" name=\"$apkg\"/>\n</packages>|" /data/nwdappconfig/app/DisableWakeAppSelfStart.xml 2>/dev/null
+        fi
+        if [ -f /data/nwdappconfig/app/AllowSleepAppSelfStart.xml ] && ! grep -q "name=\"$apkg\"" /data/nwdappconfig/app/AllowSleepAppSelfStart.xml 2>/dev/null; then
+            sed -i "s|</packages>|    <package id=\"90\" name=\"$apkg\"/>\n</packages>|" /data/nwdappconfig/app/AllowSleepAppSelfStart.xml 2>/dev/null
+        fi
+        if [ -f /data/nwdappconfig/app/OneClearConfig.xml ] && ! grep -q "$apkg" /data/nwdappconfig/app/OneClearConfig.xml 2>/dev/null; then
+            sed -i "s|</ProcessList>|    <ProcessItem PackName=\"powernotkill.$apkg\"/>\n</ProcessList>|" /data/nwdappconfig/app/OneClearConfig.xml 2>/dev/null
+        fi
+        if [ -f /data/nwdappconfig/app/TaskWhitelist.xml ] && ! grep -q "name=\"$apkg\"" /data/nwdappconfig/app/TaskWhitelist.xml 2>/dev/null; then
+            sed -i "s|</packages>|    <package id=\"290\" name=\"$apkg\"/>\n</packages>|" /data/nwdappconfig/app/TaskWhitelist.xml 2>/dev/null
+        fi
+        [ -f /data/nwdappconfig/app/BackgroundManager.ini ] && ! grep -q "white:$apkg" /data/nwdappconfig/app/BackgroundManager.ini 2>/dev/null && echo "white:$apkg" >> /data/nwdappconfig/app/BackgroundManager.ini 2>/dev/null
+        [ -f /data/nwdappconfig/app/PromotionAppAdjList.ini ] && ! grep -q "^$apkg$" /data/nwdappconfig/app/PromotionAppAdjList.ini 2>/dev/null && echo "$apkg" >> /data/nwdappconfig/app/PromotionAppAdjList.ini 2>/dev/null
+        dumpsys deviceidle whitelist +"$apkg" </dev/null >/dev/null 2>&1
+        am set-standby-bucket "$apkg" active </dev/null >/dev/null 2>&1
+        appops set "$apkg" RUN_IN_BACKGROUND allow </dev/null >/dev/null 2>&1
+        appops set "$apkg" RUN_ANY_IN_BACKGROUND allow </dev/null >/dev/null 2>&1
+        for p in android.permission.CAMERA android.permission.RECORD_AUDIO android.permission.READ_EXTERNAL_STORAGE android.permission.WRITE_EXTERNAL_STORAGE android.permission.ACCESS_FINE_LOCATION android.permission.ACCESS_COARSE_LOCATION; do
+            pm grant "$apkg" "$p" </dev/null >/dev/null 2>&1
+        done
+        am broadcast -a android.intent.action.BOOT_COMPLETED -p "$apkg" </dev/null >/dev/null 2>&1
+    done
+
+    for p in android.permission.CAMERA android.permission.READ_EXTERNAL_STORAGE android.permission.WRITE_EXTERNAL_STORAGE android.permission.ACCESS_FINE_LOCATION android.permission.ACCESS_COARSE_LOCATION android.permission.READ_PHONE_STATE; do
+        pm grant com.ivicar.avm "$p" </dev/null >/dev/null 2>&1
+    done
+    appops set com.ivicar.avm SYSTEM_ALERT_WINDOW allow </dev/null >/dev/null 2>&1
+    dumpsys deviceidle whitelist +com.ivicar.avm </dev/null >/dev/null 2>&1
+    am set-standby-bucket com.ivicar.avm active </dev/null >/dev/null 2>&1
 fi
 """
 
@@ -156,18 +316,18 @@ install_apk_safe() {
     PM_OUT="$TMPDIR/pm_install.out"
     ui_print "  -> Installing $NAME ($SIZE B)..."
     if [ -n "$SIZE" ] && [ "$SIZE" -gt 0 ]; then
-        run_pm_timeout 20 "$PM_OUT" "$APK" cmd package install -r -g -S "$SIZE"
+        run_pm_timeout 35 "$PM_OUT" "$APK" cmd package install -r -d -g -S "$SIZE"
         OUT=$(tr '\r\n' ' ' < "$PM_OUT" 2>/dev/null)
         case "$OUT" in
             *Success*) ui_print "     OK ($NAME)"; return 0 ;;
         esac
-        run_pm_timeout 20 "$PM_OUT" "$APK" pm install -r -g -S "$SIZE"
+        run_pm_timeout 35 "$PM_OUT" "$APK" pm install -r -d -g -S "$SIZE"
         OUT=$(tr '\r\n' ' ' < "$PM_OUT" 2>/dev/null)
         case "$OUT" in
             *Success*) ui_print "     OK ($NAME)"; return 0 ;;
         esac
     else
-        run_pm_timeout 20 "$PM_OUT" "" pm install -r -g "$APK"
+        run_pm_timeout 35 "$PM_OUT" "" pm install -r -d -g "$APK"
         OUT=$(tr '\r\n' ' ' < "$PM_OUT" 2>/dev/null)
         case "$OUT" in
             *Success*) ui_print "     OK ($NAME)"; return 0 ;;
@@ -203,6 +363,13 @@ def sync_common_mods(dst_dir, include_avm=False):
         if not os.path.isfile(avm_src):
             raise FileNotFoundError(f"Missing AVM APK: {avm_src}")
         shutil.copy2(avm_src, os.path.join(avm_dst, "avm_nowada_K4811_VP1.1.33_RTSP.apk"))
+        avm_lib_dir = os.path.join(avm_dst, "lib", "arm64")
+        os.makedirs(avm_lib_dir, exist_ok=True)
+        with zipfile.ZipFile(avm_src, "r") as zapk:
+            for nm in zapk.namelist():
+                if nm.startswith("lib/arm64-v8a/") and nm.endswith(".so"):
+                    with open(os.path.join(avm_lib_dir, os.path.basename(nm)), "wb") as out_so:
+                        out_so.write(zapk.read(nm))
 
     ov_mount = os.path.join(dst_dir, "system", "vendor", "overlay")
     os.makedirs(ov_mount, exist_ok=True)
@@ -321,6 +488,11 @@ for legacy_apk in ("PassatB7BtPhone.apk", "PassatB7MfdBridge.apk"):
     if os.path.exists(p):
         os.remove(p)
 
+DUDU_PIP_APK = os.path.join(WORKSPACE, "dudulauncher_1.016020_vw_pip_vivi_mod.apk")
+if not os.path.isfile(DUDU_PIP_APK):
+    raise FileNotFoundError(f"Missing PiP-patched DUDU Launcher APK: {DUDU_PIP_APK}")
+shutil.copy2(DUDU_PIP_APK, os.path.join(fresh_dir, "apks", "DUDU_Launcher.apk"))
+
 sync_common_mods(fresh_dir, include_avm=True)
 write_magisk_meta(fresh_dir)
 
@@ -382,7 +554,17 @@ mkdir -p /data/data/com.nwd.audioset/shared_prefs
 cp -f $MODPATH/dsp/DspData.xml /data/data/com.nwd.audioset/shared_prefs/DspData.xml 2>/dev/null
 chmod 660 /data/data/com.nwd.audioset/shared_prefs/DspData.xml 2>/dev/null"""
 fresh_cust = fresh_cust.replace("\r\n", "\n")
-fresh_cust = fresh_cust.replace(LEGACY_BTPHONE_BLOCK, UNIFIED_PHONE_CONFIG_BLOCK, 1)
+fresh_cust = fresh_cust.replace(
+    'for apk in $MODPATH/apks/*.apk; do\n    [ -f "$apk" ] && pm install -r -d -g "$apk" >/dev/null 2>&1\ndone',
+    'am force-stop com.dudu.autoui </dev/null >/dev/null 2>&1\nfor apk in $MODPATH/apks/*.apk; do\n    install_apk_safe "$apk"\ndone',
+    1,
+)
+fresh_cust = fresh_cust.replace(
+    'ui_print "- Restoring DUDU Launcher settings & card configs..."',
+    'ui_print "- Restoring DUDU Launcher settings & card configs..."\n$BOOTMODE && am force-stop com.dudu.autoui </dev/null >/dev/null 2>&1',
+    1,
+)
+fresh_cust = fresh_cust.replace(LEGACY_BTPHONE_BLOCK, UNIFIED_PHONE_CONFIG_BLOCK + "\n" + AVM_INSTALL_SNIPPET + "\n" + COMMON_RUNTIME_FIX_SH, 1)
 assert LEGACY_DSP_BLOCK in fresh_cust, "Expected legacy DSP block in V3 customize.sh"
 fresh_cust = fresh_cust.replace(LEGACY_DSP_BLOCK, 'ui_print "- Preserving existing headunit DSP presets & EQ..."', 1)
 fresh_cust = fresh_cust.replace("chmod 777 /data/nwdappconfig/app/.app/phone-release.apk.tmp", "chmod 644 /data/nwdappconfig/app/.app/phone-release.apk.tmp")
@@ -472,7 +654,7 @@ if $BOOTMODE; then
     done
     cmd package compile -m speed -f com.nwd.android.phone </dev/null >/dev/null 2>&1
 fi
-
+{COMMON_RUNTIME_FIX_SH}
 ui_print "- Preserving existing headunit DSP presets & EQ..."
 
 chmod 644 $MODPATH/system/vendor/overlay/*.apk 2>/dev/null
@@ -484,7 +666,96 @@ ui_print "***********************************************"
 with open(os.path.join(mod_dir, "customize.sh"), "w", encoding="utf-8", newline="\n") as f:
     f.write(mod_customize_sh)
 
-for d in (fresh_dir, mod_dir):
+# --- 3. PassatB7_Fix_All_Mod.zip = All-in-one fix module (Phone + DUDU PiP + 360 AVM RTSP off-thread + ADAS auto-whitelist) ---
+sync_common_mods(fix_dir, include_avm=True)
+write_magisk_meta(fix_dir)
+os.makedirs(os.path.join(fix_dir, "apks"), exist_ok=True)
+shutil.copy2(DUDU_PIP_APK, os.path.join(fix_dir, "apks", "DUDU_Launcher.apk"))
+
+with open(os.path.join(fix_dir, "module.prop"), "w", encoding="utf-8", newline="\n") as f:
+    f.write(
+        "id=PassatB7_Mod_Update\n"
+        "name=Passat B7 Unified Fix-All Mod (Phone + DUDU PiP + ADAS + 360 AVM)\n"
+        f"version={REL_TAG}\n"
+        f"versionCode={REL_VERSION_CODE}\n"
+        "author=PassatB7_Mod\n"
+        "description=Updates com.nwd.android.phone, installs PiP-patched DUDU Launcher (fixes Radarbot fullscreen), auto-whitelists ADAS/Traffic DVR recording, and installs off-thread VP1.1.33 360 AVM RTSP bridge.\n"
+    )
+
+fix_customize_sh = f"""SKIPUNZIP=0
+{INSTALL_HELPER_SH}
+ui_print "***********************************************"
+ui_print "*  Passat B7 Fix-All Mod ({REL_TAG})          *"
+ui_print "*  DUDU PiP + ADAS Auto-Start + 360 AVM Fix   *"
+ui_print "***********************************************"
+
+ui_print "- Setting systemless priv-app permissions..."
+chmod 755 $MODPATH/system/priv-app $MODPATH/system/priv-app/com.nwd.android.phone
+chmod 644 $MODPATH/system/priv-app/com.nwd.android.phone/com.nwd.android.phone.apk
+chcon u:object_r:system_file:s0 $MODPATH/system/priv-app/com.nwd.android.phone/com.nwd.android.phone.apk 2>/dev/null
+chmod 755 $MODPATH/post-fs-data.sh
+if [ -d /data/nwdappconfig/app/.app ]; then
+    ui_print "- Syncing NWD /data/nwdappconfig/app/.app/phone-release.apk..."
+    cp -f $MODPATH/system/priv-app/com.nwd.android.phone/com.nwd.android.phone.apk /data/nwdappconfig/app/.app/phone-release.apk.tmp 2>/dev/null
+    chmod 644 /data/nwdappconfig/app/.app/phone-release.apk.tmp 2>/dev/null
+    mv -f /data/nwdappconfig/app/.app/phone-release.apk.tmp /data/nwdappconfig/app/.app/phone-release.apk 2>/dev/null
+fi
+rm -rf /data/system/package_cache/*/*com.nwd.android.phone* /data/dalvik-cache/*/*com.nwd.android.phone* 2>/dev/null
+
+if $BOOTMODE; then
+    ui_print "- Installing PiP/Embedding-patched DUDU Launcher (fixes Radarbot fullscreen)..."
+    am force-stop com.dudu.autoui </dev/null >/dev/null 2>&1
+    install_apk_safe "$MODPATH/apks/DUDU_Launcher.apk"
+    rm -rf /data/system/package_cache/*/*com.dudu.autoui* /data/dalvik-cache/*/*com.dudu.autoui* 2>/dev/null
+    for p in android.permission.ACCESS_FINE_LOCATION android.permission.ACCESS_COARSE_LOCATION android.permission.ACCESS_BACKGROUND_LOCATION android.permission.READ_CONTACTS android.permission.CALL_PHONE; do
+        pm grant com.nwd.android.phone "$p" 2>/dev/null
+    done
+    appops set com.nwd.android.phone SYSTEM_ALERT_WINDOW allow 2>/dev/null
+    cmd notification allow_listener com.nwd.android.phone/com.passatb7.headunit.UnifiedNotificationListener 2>/dev/null
+else
+    touch "$MODPATH/.install_apks_on_boot"
+fi
+
+{AVM_INSTALL_SNIPPET}
+
+ui_print "- Restoring NWD OEM Whitelists (with ADAS/DVR auto-start) & CAN rules..."
+mkdir -p /data/nwdappconfig/app
+cp -f $MODPATH/configs/* /data/nwdappconfig/app/ 2>/dev/null
+chmod 777 /data/nwdappconfig/app/* 2>/dev/null
+cp -f $MODPATH/configs/* /system/config/app/ 2>/dev/null
+chmod 755 /system/config/app/* 2>/dev/null
+
+ui_print "- Installing persistent boot service script..."
+mkdir -p /data/adb/service.d
+cp -f $MODPATH/scripts/99-headunit-tweaks.sh /data/adb/service.d/99-headunit-tweaks.sh 2>/dev/null
+chmod 755 /data/adb/service.d/99-headunit-tweaks.sh 2>/dev/null
+
+if $BOOTMODE; then
+    ui_print "- Configuring SystemUI, landscape lock, Hotspot & standby policies..."
+    settings put system accelerometer_rotation 0 </dev/null 2>/dev/null
+    settings put system user_rotation 1 </dev/null 2>/dev/null
+    settings put global enable_freeform_support 1 </dev/null 2>/dev/null
+    settings put global force_resizable_activities 1 </dev/null 2>/dev/null
+    settings put system nwd_statusbar_voltage_display 1 </dev/null 2>/dev/null
+    settings put system hide_sim_options 0 </dev/null 2>/dev/null
+    settings put system jump_to_cloud_sim_disabled 0 </dev/null 2>/dev/null
+    settings put system only_header_enable 1 </dev/null 2>/dev/null
+    settings put secure icon_blacklist "rotate,managed_profile,work" </dev/null 2>/dev/null
+    dumpsys deviceidle whitelist +com.nwd.android.phone </dev/null >/dev/null 2>&1
+    am set-standby-bucket com.nwd.android.phone active </dev/null >/dev/null 2>&1
+    cmd package compile -m speed -f com.nwd.android.phone </dev/null >/dev/null 2>&1
+fi
+{COMMON_RUNTIME_FIX_SH}
+chmod 644 $MODPATH/system/vendor/overlay/*.apk 2>/dev/null
+
+ui_print "***********************************************"
+ui_print "*  Fix-All Mod Ready! Reboot headunit now!    *"
+ui_print "***********************************************"
+"""
+with open(os.path.join(fix_dir, "customize.sh"), "w", encoding="utf-8", newline="\n") as f:
+    f.write(fix_customize_sh)
+
+for d in (fresh_dir, mod_dir, fix_dir):
     for root, _, files in os.walk(d):
         for fn in files:
             if fn.endswith(".sh"):
@@ -544,6 +815,7 @@ def make_zip(src_dir, out_zip):
 
 make_zip(fresh_dir, FRESH_ZIP)
 make_zip(mod_dir, MOD_ZIP)
+make_zip(fix_dir, FIX_ALL_ZIP)
 
 hu_apk = os.path.join(MOD_APKS, "phone-release.apk")
 ph_apk = os.path.join(MOD_APKS, "PassatB7_Phone_Assistant.apk")

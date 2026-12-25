@@ -48,12 +48,24 @@
     <package id="54" name="com.nwd.android.phone"/>
     <package id="56" name="com.ivicar.avm"/>
     <package id="57" name="com.tailscale.ipn"/>
+    <package id="58" name="com.fvision.camera"/>
+    <package id="59" name="com.fvision.*"/>
+    <package id="60" name="com.ankai.cardvr"/>
+    <package id="61" name="com.sicadroid.ucam_car"/>
+    <package id="62" name="com.williexing.android.apps.xcdvr1"/>
+    <package id="63" name="com.gp.dvr"/>
+    <package id="64" name="com.building.dvr"/>
+    <package id="65" name="com.tule.dvr"/>
+    <package id="66" name="com.movon.fcw"/>
 	
 
     <!-- 后台监控 -->
     <package id="1" name="com.anwensoft.cardvr"/>
     <package id="2" name="com.synmoon.usbcamera"/>
     <package id="3" name="com.nwd.weiweiclient"/>
+    <package id="4" name="com.fvision.camera"/>
+    <package id="5" name="com.ankai.cardvr"/>
+    <package id="6" name="com.sicadroid.ucam_car"/>
 
     <!--禁止休眠启动的应用包名/通配符,一般可设置上面通配符中具体的应用,代码中会优先判断此处的TAG-->
     <!-- 无后台监控 -->
