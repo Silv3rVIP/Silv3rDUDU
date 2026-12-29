@@ -633,6 +633,17 @@ mkdir -p /data/adb/service.d
 cp -f $MODPATH/scripts/99-headunit-tweaks.sh /data/adb/service.d/99-headunit-tweaks.sh 2>/dev/null
 chmod 755 /data/adb/service.d/99-headunit-tweaks.sh 2>/dev/null
 
+ui_print "- Navigation volume mixing: persistent level 8 (edit /data/adb/pb7_nav_mix, 'off' disables)..."
+[ -f /data/adb/pb7_nav_mix ] || echo 8 > /data/adb/pb7_nav_mix
+chmod 644 /data/adb/pb7_nav_mix 2>/dev/null
+if [ -f /data/adb/service.d/sound_mix_persister.sh ]; then
+    mv -f /data/adb/service.d/sound_mix_persister.sh /data/adb/service.d/sound_mix_persister.sh.disabled 2>/dev/null
+fi
+if $BOOTMODE; then
+    PB7_MIX=$(cat /data/adb/pb7_nav_mix 2>/dev/null | tr -dc '0-9')
+    [ -n "$PB7_MIX" ] && settings put system mcu_other_setting_volume_mix "$PB7_MIX" </dev/null 2>/dev/null
+fi
+
 if $BOOTMODE; then
     ui_print "- Configuring SystemUI, landscape lock, Hotspot & standby policies..."
     settings put system accelerometer_rotation 0 </dev/null 2>/dev/null

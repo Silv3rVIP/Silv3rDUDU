@@ -148,6 +148,40 @@ am broadcast -a android.intent.action.BOOT_COMPLETED -p com.llsl.viper4android 2
 am start-foreground-service -n com.nwd.android.phone/com.passatb7.headunit.HeadunitMasterService 2>/dev/null
 am start-foreground-service -n com.ivicar.avm/com.ivicar.core.DaemonService 2>/dev/null
 
+# Navigation volume mixing persistence (NWD key mcu_other_setting_volume_mix = MCUSystemSetting.getGpsMix, 0-10).
+# Target level lives in /data/adb/pb7_nav_mix (default 8). Write "off" into that file to disable this block.
+# NaviSound.ini apps marked "appset" use this global level when navigation speaks.
+NAV_MIX=$(cat /data/adb/pb7_nav_mix 2>/dev/null | tr -dc '0-9a-z')
+[ -z "$NAV_MIX" ] && NAV_MIX=8
+if [ "$NAV_MIX" != "off" ] && [ "$NAV_MIX" -ge 0 ] 2>/dev/null && [ "$NAV_MIX" -le 10 ] 2>/dev/null; then
+    # Retire the legacy level-9 UART persister so the two never fight
+    if [ -f /data/adb/service.d/sound_mix_persister.sh ]; then
+        mv -f /data/adb/service.d/sound_mix_persister.sh /data/adb/service.d/sound_mix_persister.sh.disabled 2>/dev/null
+    fi
+    OLD_MIX_PID=$(cat /data/local/tmp/sound_mix.pid 2>/dev/null)
+    [ -n "$OLD_MIX_PID" ] && [ -d "/proc/$OLD_MIX_PID" ] && kill "$OLD_MIX_PID" 2>/dev/null
+    setprop persist.sys.sound_mix_lvl "$NAV_MIX" 2>/dev/null
+    (
+        n=0
+        while true; do
+            cur=$(settings get system mcu_other_setting_volume_mix 2>/dev/null)
+            if [ "$n" -lt 12 ]; then
+                # First ~2 min after boot: MCU handshake may reset the level, so enforce the target
+                [ "$cur" != "$NAV_MIX" ] && settings put system mcu_other_setting_volume_mix "$NAV_MIX" 2>/dev/null
+                n=$((n + 1))
+                sleep 10
+            else
+                # Afterwards only undo the MCU factory default (5 / empty) e.g. after ACC sleep-wake;
+                # any other manual slider change in Car Settings is respected for the session
+                case "$cur" in
+                    5|null|"") [ "$NAV_MIX" != "5" ] && settings put system mcu_other_setting_volume_mix "$NAV_MIX" 2>/dev/null ;;
+                esac
+                sleep 20
+            fi
+        done
+    ) &
+fi
+
 # Enable ADB over TCP/IP on port 5555 automatically on boot
 setprop service.adb.tcp.port 5555
 setprop persist.adb.tcp.port 5555
