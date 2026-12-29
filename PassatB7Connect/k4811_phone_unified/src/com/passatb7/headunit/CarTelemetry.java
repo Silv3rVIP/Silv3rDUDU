@@ -146,6 +146,8 @@ public final class CarTelemetry {
     public volatile float coldRailRippleBar = -1f;
     public volatile boolean hudEnabled = false;
     public volatile boolean ttsEnabled = true;
+    public volatile boolean dockEnabled = true;
+    public volatile int navMixLevel = 8;
     public volatile float estHp = 0f;
     public volatile float estNm = 0f;
     public volatile String oilWarmupState = "Cold";
@@ -693,6 +695,8 @@ public final class CarTelemetry {
             o.put("brakeDragStatus", brakeDragStatus);
             o.put("egrSwirlStatus", egrSwirlStatus);
             o.put("curbCamEnabled", curbCamEnabled);
+            o.put("dockEnabled", dockEnabled);
+            o.put("navMixLevel", navMixLevel);
             o.put("activeDriverName", activeDriverName);
             o.put("activeDriverMac", activeDriverMac);
             o.put("currentCountry", currentCountry);

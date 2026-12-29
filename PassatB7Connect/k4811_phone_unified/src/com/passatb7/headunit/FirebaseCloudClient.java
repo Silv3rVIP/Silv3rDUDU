@@ -426,6 +426,20 @@ public final class FirebaseCloudClient {
                 boolean ok = svc.launchCarNavigation(c.optDouble("lat", 0.0), c.optDouble("lon", 0.0), c.optString("label", "Destination"));
                 return ok ? "Navigation launched" : "Navigation failed";
             }
+            if ("TOGGLE_DOCK".equals(act)) {
+                boolean on = svc.toggleSmartDock();
+                return "Silv3rDrive Bar " + (on ? "ON" : "OFF");
+            }
+            if ("UNLOCK_PIN".equals(act)) {
+                svc.unlockIgnitionPin();
+                return "Ignition PIN unlocked";
+            }
+            if ("SET_NAV_MIX".equals(act)) {
+                String raw = c.optString("params", "8").trim();
+                int lvl = "off".equalsIgnoreCase(raw) ? -1 : Integer.parseInt(raw);
+                GitHubUpdater.applyNavMixLevel(svc, lvl);
+                return "Nav mix set to " + (lvl < 0 ? "OFF" : lvl);
+            }
             if ("BACKUP_ALL".equals(act)) {
                 JSONObject r = syncAllToCloudBlocking(svc, tripDb, t, true);
                 return "Cloud sync +" + r.optInt("uploaded", 0) + " docs";

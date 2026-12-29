@@ -107,9 +107,11 @@ public class PassatWidgetProvider extends AppWidgetProvider {
         Intent findCar;
         if (pLat != 0 || pLon != 0) {
             findCar = new Intent(Intent.ACTION_VIEW, Uri.parse(String.format(Locale.US, "geo:%f,%f?q=%f,%f(VW+Passat+B7)", pLat, pLon, pLat, pLon)));
+            findCar.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         } else {
             findCar = new Intent(ctx, MainActivity.class);
             findCar.putExtra("extra_tab", 3);
+            findCar.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         }
         rv.setOnClickPendingIntent(R.id.w_btn_find, PendingIntent.getActivity(ctx, 3, findCar, flags));
 

@@ -414,6 +414,81 @@ public final class GitHubUpdater {
         return out;
     }
 
+    public static int readNavMixLevel(Context ctx) {
+        try {
+            android.content.SharedPreferences sp = ctx.getSharedPreferences("passatb7_audio_cfg", Context.MODE_PRIVATE);
+            if (sp.contains("nav_mix_lvl")) {
+                return sp.getInt("nav_mix_lvl", 8);
+            }
+            int sys = android.provider.Settings.System.getInt(
+                    ctx.getContentResolver(), "mcu_other_setting_volume_mix", 8);
+            if (sys >= 0 && sys <= 10) return sys;
+        } catch (Throwable ignored) {}
+        return 8;
+    }
+
+    /** Persists Navigation Volume Mixing (0..10, or -1 to disable boot lock) in /data/adb/pb7_nav_mix + live MCU setting. */
+    public static JSONObject applyNavMixLevel(Context ctx, int level) {
+        JSONObject out = new JSONObject();
+        int clamped = level < 0 ? -1 : Math.max(0, Math.min(10, level));
+        try {
+            ctx.getSharedPreferences("passatb7_audio_cfg", Context.MODE_PRIVATE)
+                    .edit().putInt("nav_mix_lvl", clamped).apply();
+            HeadunitMasterService.TELEMETRY.navMixLevel = clamped;
+            String cmd = clamped < 0
+                    ? "echo off > /data/adb/pb7_nav_mix && chmod 644 /data/adb/pb7_nav_mix"
+                    : ("echo " + clamped + " > /data/adb/pb7_nav_mix && chmod 644 /data/adb/pb7_nav_mix"
+                            + " && setprop persist.sys.sound_mix_lvl " + clamped
+                            + " && settings put system mcu_other_setting_volume_mix " + clamped);
+            SuResult sr = runSuWithOutput(cmd);
+            out.put("ok", sr.exitCode == 0);
+            out.put("navMixLevel", clamped);
+            if (sr.exitCode != 0 && !sr.output.isEmpty()) out.put("error", sr.output);
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("error", String.valueOf(t.getMessage()));
+            } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    /** Copies bundled Passat B7 ViPER4Android RE presets from Magisk module into /sdcard/Download/ViPER4Android/. */
+    public static JSONObject syncViperPresetsToSdcard() {
+        JSONObject out = new JSONObject();
+        try {
+            String cmd = "CNT=0; "
+                    + "for sdb in /storage/emulated/0 /sdcard; do "
+                    + "  [ -d \"$sdb\" ] || continue; "
+                    + "  mkdir -p \"$sdb/Download/ViPER4Android\" \"$sdb/ViPER4Android/Presets\" 2>/dev/null; "
+                    + "  for vp in /data/adb/modules/*/viper_presets/*.json; do "
+                    + "    [ -f \"$vp\" ] || continue; "
+                    + "    vn=$(basename \"$vp\"); "
+                    + "    cp -f \"$vp\" \"$sdb/Download/ViPER4Android/$vn\" && "
+                    + "    cp -f \"$vp\" \"$sdb/ViPER4Android/Presets/$vn\" && "
+                    + "    chmod 664 \"$sdb/Download/ViPER4Android/$vn\" \"$sdb/ViPER4Android/Presets/$vn\" 2>/dev/null; "
+                    + "    CNT=$((CNT + 1)); "
+                    + "  done; "
+                    + "  [ \"$CNT\" -gt 0 ] && break; "
+                    + "done; echo \"copied=$CNT\"";
+            SuResult sr = runSuWithOutput(cmd);
+            int copied = 0;
+            if (sr.output.contains("copied=")) {
+                try { copied = Integer.parseInt(sr.output.substring(sr.output.indexOf("copied=") + 7).replaceAll("[^0-9]", "")); }
+                catch (Throwable ignored) {}
+            }
+            out.put("ok", sr.exitCode == 0);
+            out.put("copied", copied);
+            out.put("folder", "/sdcard/Download/ViPER4Android/");
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("error", String.valueOf(t.getMessage()));
+            } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
     public static void rebootHeadunitDelayed() {
         new Thread(new Runnable() {
             @Override public void run() {

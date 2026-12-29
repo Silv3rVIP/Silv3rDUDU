@@ -66,6 +66,17 @@ public final class NotificationBubbleController {
     private View drawerView;
 
     private int unreadCount = 0;
+    private Runnable unreadListener;
+
+    public void setOnUnreadChangedListener(Runnable r) {
+        this.unreadListener = r;
+    }
+
+    private void notifyUnreadChanged() {
+        if (unreadListener != null) {
+            try { unreadListener.run(); } catch (Throwable ignored) {}
+        }
+    }
 
     private final Runnable collapseTask = new Runnable() {
         @Override
@@ -126,6 +137,7 @@ public final class NotificationBubbleController {
         history.add(0, entry);
         if (history.size() > 25) history.remove(history.size() - 1);
         unreadCount++;
+        notifyUnreadChanged();
 
         showBanner(entry);
     }
@@ -133,6 +145,7 @@ public final class NotificationBubbleController {
     public void clearAll() {
         history.clear();
         unreadCount = 0;
+        notifyUnreadChanged();
         hideAll();
     }
 
@@ -195,6 +208,7 @@ public final class NotificationBubbleController {
                 @Override public void onClick(View v) {
                     mutePackage(e.pkg);
                     unreadCount = Math.max(0, unreadCount - 1);
+                    notifyUnreadChanged();
                     hideBanner();
                     if (unreadCount > 0) showOrb();
                 }
@@ -323,7 +337,14 @@ public final class NotificationBubbleController {
     }
 
     public void showDrawer() {
+        handler.removeCallbacks(collapseTask);
+        hideBanner();
+        hideOrb();
         hideDrawer();
+        if (unreadCount != 0) {
+            unreadCount = 0;
+            notifyUnreadChanged();
+        }
         if (!Settings.canDrawOverlays(ctx)) return;
 
         LinearLayout panel = new LinearLayout(ctx);

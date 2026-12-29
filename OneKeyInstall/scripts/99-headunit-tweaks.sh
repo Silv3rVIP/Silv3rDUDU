@@ -148,6 +148,20 @@ am broadcast -a android.intent.action.BOOT_COMPLETED -p com.llsl.viper4android 2
 am start-foreground-service -n com.nwd.android.phone/com.passatb7.headunit.HeadunitMasterService 2>/dev/null
 am start-foreground-service -n com.ivicar.avm/com.ivicar.core.DaemonService 2>/dev/null
 
+# Sync bundled Passat B7 ViPER4Android RE presets (K4811 Direct, Direct Warm, PERTORS) to /sdcard once storage is mounted
+if [ -d /sdcard/Download ] || [ -d /storage/emulated/0/Download ]; then
+    SD_BASE="/sdcard"
+    [ -d /storage/emulated/0/Download ] && SD_BASE="/storage/emulated/0"
+    mkdir -p "$SD_BASE/Download/ViPER4Android" "$SD_BASE/ViPER4Android/Presets" 2>/dev/null
+    for vp in /data/adb/modules/*/viper_presets/*.json; do
+        [ -f "$vp" ] || continue
+        vname=$(basename "$vp")
+        cp -f "$vp" "$SD_BASE/Download/ViPER4Android/$vname" 2>/dev/null
+        cp -f "$vp" "$SD_BASE/ViPER4Android/Presets/$vname" 2>/dev/null
+        chmod 664 "$SD_BASE/Download/ViPER4Android/$vname" "$SD_BASE/ViPER4Android/Presets/$vname" 2>/dev/null
+    done
+fi
+
 # Navigation volume mixing persistence (NWD key mcu_other_setting_volume_mix = MCUSystemSetting.getGpsMix, 0-10).
 # Target level lives in /data/adb/pb7_nav_mix (default 8). Write "off" into that file to disable this block.
 # NaviSound.ini apps marked "appset" use this global level when navigation speaks.

@@ -251,8 +251,17 @@ public class MainActivity extends Activity {
             }
             @Override public void onSpeakBrief() {
                 if (service != null) {
-                    String txt = service.speakVoiceBrief();
-                    Toast.makeText(MainActivity.this, TextUtils.isEmpty(txt) ? "Voice alerts muted" : txt, Toast.LENGTH_LONG).show();
+                    runBgSafe(new Runnable() {
+                        @Override public void run() {
+                            final HeadunitMasterService svc = service;
+                            final String txt = svc != null ? svc.speakVoiceBrief() : "";
+                            postUiSafe(new Runnable() {
+                                @Override public void run() {
+                                    Toast.makeText(MainActivity.this, TextUtils.isEmpty(txt) ? "Voice alerts muted" : txt, Toast.LENGTH_LONG).show();
+                                }
+                            });
+                        }
+                    });
                 }
             }
         });
@@ -367,6 +376,20 @@ public class MainActivity extends Activity {
         else if (currentPage == PAGE_GARAGE && garageView != null) garageView.refresh(service);
     }
 
+    private void runBgSafe(Runnable task) {
+        if (task == null || bgExec.isShutdown() || isFinishing() || isDestroyed()) return;
+        try { bgExec.execute(task); } catch (Throwable ignored) {}
+    }
+
+    private void postUiSafe(final Runnable task) {
+        if (task == null || isFinishing() || isDestroyed()) return;
+        uiHandler.post(new Runnable() {
+            @Override public void run() {
+                if (!isFinishing() && !isDestroyed()) task.run();
+            }
+        });
+    }
+
     private void refreshDriveAsync() {
         final CarTelemetry t = HeadunitMasterService.TELEMETRY;
         final TripDatabase db = service != null ? service.getTripDb() : null;
@@ -374,10 +397,10 @@ public class MainActivity extends Activity {
             driveView.update(this, t, null);
             return;
         }
-        bgExec.execute(new Runnable() {
+        runBgSafe(new Runnable() {
             @Override public void run() {
                 final TripDatabase.ActiveTripSummary s = db.getSummary(t);
-                uiHandler.post(new Runnable() {
+                postUiSafe(new Runnable() {
                     @Override public void run() {
                         if (!settingsOpen && currentPage == PAGE_DRIVE && driveView != null) {
                             driveView.update(MainActivity.this, t, s);
@@ -455,11 +478,11 @@ public class MainActivity extends Activity {
             bUp.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     Toast.makeText(MainActivity.this, "Backing up trips and logs to cloud...", Toast.LENGTH_SHORT).show();
-                    bgExec.execute(new Runnable() {
+                    runBgSafe(new Runnable() {
                         @Override public void run() {
                             final JSONObject r = service != null ? FirebaseCloudClient.syncAllToCloudBlocking(
                                     MainActivity.this, service.getTripDb(), HeadunitMasterService.TELEMETRY, true) : null;
-                            uiHandler.post(new Runnable() {
+                            postUiSafe(new Runnable() {
                                 @Override public void run() {
                                     String msg = (r != null && r.optBoolean("ok"))
                                             ? ("Cloud backup complete (" + r.optInt("uploaded") + " items synced)")
@@ -478,11 +501,11 @@ public class MainActivity extends Activity {
             bDown.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     Toast.makeText(MainActivity.this, "Restoring trips and logs from cloud...", Toast.LENGTH_SHORT).show();
-                    bgExec.execute(new Runnable() {
+                    runBgSafe(new Runnable() {
                         @Override public void run() {
                             final JSONObject r = service != null ? FirebaseCloudClient.restoreAllFromCloudBlocking(
                                     MainActivity.this, service.getTripDb(), HeadunitMasterService.TELEMETRY) : null;
-                            uiHandler.post(new Runnable() {
+                            postUiSafe(new Runnable() {
                                 @Override public void run() {
                                     String msg = (r != null && r.optBoolean("ok"))
                                             ? ("Restored " + r.optInt("restored") + " records from cloud")
@@ -537,7 +560,7 @@ public class MainActivity extends Activity {
             return;
         }
         Toast.makeText(this, "Signing in to Firebase...", Toast.LENGTH_SHORT).show();
-        bgExec.execute(new Runnable() {
+        runBgSafe(new Runnable() {
             @Override public void run() {
                 final JSONObject r = createNew
                         ? FirebaseCloudClient.signUpEmailPassword(MainActivity.this, email, pass)
@@ -545,7 +568,7 @@ public class MainActivity extends Activity {
                 if (r != null && r.optBoolean("ok") && service != null && service.getTripDb() != null) {
                     FirebaseCloudClient.syncAllToCloudBlocking(MainActivity.this, service.getTripDb(), HeadunitMasterService.TELEMETRY, false);
                 }
-                uiHandler.post(new Runnable() {
+                postUiSafe(new Runnable() {
                     @Override public void run() {
                         String msg = (r != null && r.optBoolean("ok"))
                                 ? "Firebase Connected & Synced!"
@@ -591,11 +614,11 @@ public class MainActivity extends Activity {
                 posBtn.setEnabled(false);
                 posBtn.setText("Updating...");
                 tv.setText(buildInfo + "\nDownloading, verifying SHA-256 & staging update...\nPlease wait (do not turn off ignition)...");
-                bgExec.execute(new Runnable() {
+                runBgSafe(new Runnable() {
                     @Override public void run() {
                         final JSONObject res = GitHubUpdater.downloadAndInstall(
                                 MainActivity.this, service != null ? service.getTripDb() : null);
-                        uiHandler.post(new Runnable() {
+                        postUiSafe(new Runnable() {
                             @Override public void run() {
                                 if (!dlg.isShowing()) return;
                                 if (res != null && res.optBoolean("ok")) {
@@ -626,10 +649,10 @@ public class MainActivity extends Activity {
             }
         });
 
-        bgExec.execute(new Runnable() {
+        runBgSafe(new Runnable() {
             @Override public void run() {
                 final JSONObject chk = GitHubUpdater.checkForUpdate(MainActivity.this);
-                uiHandler.post(new Runnable() {
+                postUiSafe(new Runnable() {
                     @Override public void run() {
                         if (!dlg.isShowing()) return;
                         if (chk != null && chk.optBoolean("ok")) {

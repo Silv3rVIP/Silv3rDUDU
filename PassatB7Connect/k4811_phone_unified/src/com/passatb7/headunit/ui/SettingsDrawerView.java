@@ -67,10 +67,16 @@ public final class SettingsDrawerView extends LinearLayout {
     private final TextView tvLogsText;
     private final Button btnHud, btnTts, btnCurb, btnBubbles, btnSuppress, btnValet, btnSentry, btnGala;
     private final Button btnDock, btnDockStyle, btnOemPopups, btnIgnLock;
+    private final Button btnNavMix;
     private final TextView tvCalibSummary;
 
     private HeadunitMasterService service;
     private boolean logsExpanded = false;
+
+    private void runBgSafe(Runnable r) {
+        if (r == null || bgExec.isShutdown()) return;
+        try { bgExec.execute(r); } catch (Throwable ignored) {}
+    }
 
     public void shutdown() {
         bgExec.shutdownNow();
@@ -213,6 +219,20 @@ public final class SettingsDrawerView extends LinearLayout {
         });
         body.addView(rowOem);
 
+        // 2b. Audio, Persistent Navigation Volume Mix & ViPER4Android / DSP Quick Controls
+        addSection(body, "AUDIO, NAV VOLUME MIX & VIPER4ANDROID");
+        LinearLayout rowAudio = makeBtnRow(ctx);
+        btnNavMix = addRowBtn(rowAudio, "Nav Mix: 8", false, new OnClickListener() {
+            @Override public void onClick(View v) { showNavMixDialog(); }
+        });
+        addRowBtn(rowAudio, "ViPER4Android + Presets", true, new OnClickListener() {
+            @Override public void onClick(View v) { syncPresetsAndOpenViper(); }
+        });
+        addRowBtn(rowAudio, "Open AudioSet DSP", true, new OnClickListener() {
+            @Override public void onClick(View v) { launchExternalApp("com.nwd.audioset", "AudioSet DSP"); }
+        });
+        body.addView(rowAudio);
+
         // 3. Hardware, Cloud & Phone Sync
         addSection(body, "HARDWARE, CLOUD & PHONE SETUP");
         LinearLayout rowC = makeBtnRow(ctx);
@@ -299,7 +319,7 @@ public final class SettingsDrawerView extends LinearLayout {
         addRowBtn(rowE, "Enable Wi-Fi ADB :5555", true, new OnClickListener() {
             @Override public void onClick(View v) {
                 Toast.makeText(getContext(), "Starting Wi-Fi ADB...", Toast.LENGTH_SHORT).show();
-                bgExec.execute(new Runnable() {
+                runBgSafe(new Runnable() {
                     @Override public void run() {
                         final JSONObject r = GitHubUpdater.enableWifiAdb();
                         ui.post(new Runnable() {
@@ -390,10 +410,12 @@ public final class SettingsDrawerView extends LinearLayout {
         btnDockStyle.setText("Bar: " + posTxt + " · " + szTxt);
         btnOemPopups.setText("OEM Popups: " + (OemVehiclePopupController.isEnabled(c) ? "ON" : "OFF"));
         btnIgnLock.setText("Ignition PIN: " + (IgnitionLockOverlayController.isArmed(c) ? "ARMED" : "OFF"));
+        int navMix = GitHubUpdater.readNavMixLevel(c);
+        btnNavMix.setText("Nav Mix: " + (navMix < 0 ? "OFF" : String.valueOf(navMix)));
 
         if (logsExpanded && svc != null && svc.getTripDb() != null) {
             final TripDatabase db = svc.getTripDb();
-            bgExec.execute(new Runnable() {
+            runBgSafe(new Runnable() {
                 @Override public void run() {
                     JSONArray arr = db.listEventLogsJson(160, 0L);
                     final StringBuilder sb = new StringBuilder();
@@ -410,6 +432,82 @@ public final class SettingsDrawerView extends LinearLayout {
                     });
                 }
             });
+        }
+    }
+
+    private void showNavMixDialog() {
+        final Context c = getContext();
+        final int cur = GitHubUpdater.readNavMixLevel(c);
+        final int[] vals = {8, 9, 10, 7, 6, 5, -1};
+        String[] opts = new String[] {
+                "Level 8 — Recommended (Clear Nav + Music)",
+                "Level 9 — Loud Music Under Nav",
+                "Level 10 — Full Music Volume (No Ducking)",
+                "Level 7 — Moderate Ducking",
+                "Level 6 — Stronger Ducking",
+                "Level 5 — Stock NWD Factory Default",
+                "Disable Auto-Lock (OFF — Keep Manual Slider)"
+        };
+        for (int i = 0; i < vals.length; i++) {
+            if (vals[i] == cur) opts[i] = "✓ " + opts[i];
+        }
+        new AlertDialog.Builder(c)
+                .setTitle("Navigation Volume Mixing (Boot Persistent)")
+                .setItems(opts, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, final int which) {
+                        final int target = vals[which];
+                        runBgSafe(new Runnable() {
+                            @Override public void run() {
+                                final JSONObject res = GitHubUpdater.applyNavMixLevel(c, target);
+                                ui.post(new Runnable() {
+                                    @Override public void run() {
+                                        boolean ok = res != null && res.optBoolean("ok", false);
+                                        String lbl = target < 0 ? "OFF" : String.valueOf(target);
+                                        Toast.makeText(c,
+                                                ok ? ("Navigation volume mix locked to " + lbl + " across reboots")
+                                                   : ("Saved Nav Mix " + lbl + " (root needed to persist /data/adb/pb7_nav_mix)"),
+                                                Toast.LENGTH_SHORT).show();
+                                        refresh(service);
+                                    }
+                                });
+                            }
+                        });
+                    }
+                })
+                .setNegativeButton("Close", null)
+                .show();
+    }
+
+    private void syncPresetsAndOpenViper() {
+        final Context c = getContext();
+        runBgSafe(new Runnable() {
+            @Override public void run() {
+                final JSONObject res = GitHubUpdater.syncViperPresetsToSdcard();
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        int n = res != null ? res.optInt("copied", 0) : 0;
+                        Toast.makeText(c,
+                                n > 0 ? ("Synced " + n + " presets to Downloads/ViPER4Android (K4811_Direct & Direct_Warm)")
+                                      : "Opening ViPER4Android (presets in Downloads/ViPER4Android)",
+                                Toast.LENGTH_LONG).show();
+                        launchExternalApp("com.llsl.viper4android", "ViPER4Android");
+                    }
+                });
+            }
+        });
+    }
+
+    private void launchExternalApp(String pkg, String label) {
+        try {
+            Intent launch = getContext().getPackageManager().getLaunchIntentForPackage(pkg);
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(launch);
+            } else {
+                Toast.makeText(getContext(), label + " is not installed (" + pkg + ")", Toast.LENGTH_SHORT).show();
+            }
+        } catch (Throwable t) {
+            Toast.makeText(getContext(), "Cannot open " + label + ": " + t.getMessage(), Toast.LENGTH_SHORT).show();
         }
     }
 

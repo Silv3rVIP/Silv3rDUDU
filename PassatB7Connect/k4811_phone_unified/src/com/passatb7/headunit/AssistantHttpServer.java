@@ -498,6 +498,29 @@ public final class AssistantHttpServer {
                 send(os, 200, "application/json", "{\"ok\":true,\"dockEnabled\":" + on + "}");
                 return;
             }
+            if ("/api/audio/nav_mix".equals(path)) {
+                if ("POST".equals(method)) {
+                    String rawLvl = param(query, "level");
+                    if (rawLvl.isEmpty() && !reqBody.isEmpty()) {
+                        JSONObject b = new JSONObject(reqBody);
+                        rawLvl = String.valueOf(b.opt("level"));
+                    }
+                    int lvl = "off".equalsIgnoreCase(rawLvl) ? -1 : Integer.parseInt(rawLvl.trim());
+                    JSONObject res = GitHubUpdater.applyNavMixLevel(ctx, lvl);
+                    if (tripDb != null) tripDb.logEvent("INFO", "AUDIO", "Navigation mix level set to " + (lvl < 0 ? "OFF" : lvl));
+                    send(os, 200, "application/json", res.toString());
+                } else {
+                    JSONObject res = new JSONObject();
+                    res.put("ok", true);
+                    res.put("navMixLevel", GitHubUpdater.readNavMixLevel(ctx));
+                    send(os, 200, "application/json", res.toString());
+                }
+                return;
+            }
+            if ("/api/audio/viper_presets".equals(path)) {
+                send(os, 200, "application/json", GitHubUpdater.syncViperPresetsToSdcard().toString());
+                return;
+            }
             if ("/api/unlock_pin".equals(path)) {
                 if (HeadunitMasterService.sInstance == null) {
                     send(os, 503, "application/json", "{\"ok\":false,\"error\":\"Service unavailable\"}");

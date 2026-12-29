@@ -153,6 +153,9 @@ public class MainActivity extends Activity {
     private double curFuelCal = 1.00;
     private boolean curGalaOn = true;
     private int curSpeedLimKmh = 0;
+    private int curNavMixLvl = 8;
+    private boolean lastDockState = true;
+    private LinearLayout tileSilv3rDrive;
     private boolean lastHudState = false, lastTtsState = true;
     private Button btnHudToggle, btnTtsToggle, btnCamToggle, btnCamSentry;
     private TextView tvFuelCalBanner;
@@ -265,6 +268,73 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void runBg(Runnable r) {
+        if (r == null || ioPool.isShutdown()) return;
+        try { ioPool.execute(r); } catch (Throwable ignored) {}
+    }
+
+    private void postUiSafe(final Runnable r) {
+        if (r == null || isFinishing() || isDestroyed()) return;
+        handler.post(new Runnable() {
+            @Override public void run() {
+                if (!isFinishing() && !isDestroyed()) r.run();
+            }
+        });
+    }
+
+    private static double[] extractCoordsFromText(String text) {
+        if (TextUtils.isEmpty(text)) return null;
+        String decoded = text;
+        try { decoded = java.net.URLDecoder.decode(text, "UTF-8"); } catch (Throwable ignored) {}
+        java.util.regex.Matcher m3d = java.util.regex.Pattern
+                .compile("!3d([-+]?\\d{1,2}\\.\\d{4,})!4d([-+]?\\d{1,3}\\.\\d{4,})")
+                .matcher(decoded);
+        if (m3d.find()) {
+            try {
+                return new double[]{ Double.parseDouble(m3d.group(1)), Double.parseDouble(m3d.group(2)) };
+            } catch (Throwable ignored) {}
+        }
+        java.util.regex.Matcher mPair = java.util.regex.Pattern
+                .compile("(?:@|q=|query=|ll=|center=|^|[,\\s(])([-+]?\\d{1,2}\\.\\d{4,})[,\\s]+([-+]?\\d{1,3}\\.\\d{4,})")
+                .matcher(decoded);
+        if (mPair.find()) {
+            try {
+                double la = Double.parseDouble(mPair.group(1));
+                double lo = Double.parseDouble(mPair.group(2));
+                if (Math.abs(la) <= 90.0 && Math.abs(lo) <= 180.0) return new double[]{ la, lo };
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    private static String expandMapsShortUrl(String urlStr) {
+        String cur = urlStr;
+        for (int hop = 0; hop < 4; hop++) {
+            java.net.HttpURLConnection conn = null;
+            try {
+                conn = (java.net.HttpURLConnection) new java.net.URL(cur).openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(3000);
+                conn.setReadTimeout(3000);
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    if (TextUtils.isEmpty(loc)) break;
+                    cur = new java.net.URL(new java.net.URL(cur), loc).toString();
+                    if (extractCoordsFromText(cur) != null) return cur;
+                    continue;
+                }
+                break;
+            } catch (Throwable ignored) {
+                break;
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        return cur;
+    }
+
     private boolean handleShareNavIntent(Intent i) {
         if (i == null) return false;
         String act = i.getAction();
@@ -276,32 +346,55 @@ public class MainActivity extends Activity {
         }
         if (TextUtils.isEmpty(raw)) return false;
 
-        double lat = 0.0, lon = 0.0;
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("([-+]?\\d{1,2}\\.\\d{4,})[,\\s]+([-+]?\\d{1,3}\\.\\d{4,})").matcher(raw);
-        if (m.find()) {
-            try {
-                lat = Double.parseDouble(m.group(1));
-                lon = Double.parseDouble(m.group(2));
-            } catch (Throwable ignored) {}
-        }
-        final double fLat = lat, fLon = lon;
-        final String label = raw.length() > 140 ? raw.substring(0, 140) : raw;
+        final String fRaw = raw.trim();
         final String host = AssistantApiClient.getEffectiveHost(this);
         Toast.makeText(this, "Pushing navigation destination to Passat B7...", Toast.LENGTH_SHORT).show();
-        new Thread(new Runnable() {
+        runBg(new Runnable() {
             @Override public void run() {
                 try {
+                    double lat = 0.0, lon = 0.0;
+                    double[] direct = extractCoordsFromText(fRaw);
+                    if (direct != null) {
+                        lat = direct[0];
+                        lon = direct[1];
+                    }
+                    String expandedUrl = "";
+                    java.util.regex.Matcher urlM = java.util.regex.Pattern
+                            .compile("(https?://[^\\s]+)")
+                            .matcher(fRaw);
+                    if ((lat == 0.0 && lon == 0.0) && urlM.find()) {
+                        expandedUrl = expandMapsShortUrl(urlM.group(1));
+                        double[] fromUrl = extractCoordsFromText(expandedUrl);
+                        if (fromUrl != null) {
+                            lat = fromUrl[0];
+                            lon = fromUrl[1];
+                        }
+                    }
+                    String cleanLabel = fRaw.replaceAll("https?://[^\\s]+", " ").replaceAll("\\s+", " ").trim();
+                    if (cleanLabel.isEmpty() && !expandedUrl.isEmpty()) {
+                        java.util.regex.Matcher placeM = java.util.regex.Pattern
+                                .compile("/place/([^/@?]+)")
+                                .matcher(expandedUrl);
+                        if (placeM.find()) {
+                            try {
+                                cleanLabel = java.net.URLDecoder.decode(placeM.group(1).replace('+', ' '), "UTF-8").trim();
+                            } catch (Throwable ignored) {}
+                        }
+                    }
+                    if (cleanLabel.isEmpty()) cleanLabel = (lat != 0.0 || lon != 0.0) ? "Shared Pin" : fRaw;
+                    if (cleanLabel.length() > 140) cleanLabel = cleanLabel.substring(0, 140);
+
                     JSONObject p = new JSONObject();
-                    p.put("lat", fLat);
-                    p.put("lon", fLon);
-                    p.put("label", label);
+                    p.put("lat", lat);
+                    p.put("lon", lon);
+                    p.put("label", cleanLabel);
                     final JSONObject res = AssistantApiClient.postJson(MainActivity.this, host, "/api/nav/push", p);
                     boolean ok = res != null && res.optBoolean("ok");
                     if (!ok && FirebaseCloudClient.isSignedIn(MainActivity.this)) {
-                        ok = enqueueCloudCommandSync("NAV_PUSH", fLat, fLon, label);
+                        ok = enqueueCloudCommandSync("NAV_PUSH", lat, lon, cleanLabel);
                     }
                     final boolean finalOk = ok;
-                    handler.post(new Runnable() {
+                    postUiSafe(new Runnable() {
                         @Override public void run() {
                             Toast.makeText(MainActivity.this,
                                     finalOk ? "Navigation pushed to Passat B7!" : "Failed to push destination (offline)",
@@ -310,7 +403,7 @@ public class MainActivity extends Activity {
                     });
                 } catch (Throwable ignored) {}
             }
-        }).start();
+        });
         switchTab(TAB_MAP);
         return true;
     }
@@ -514,6 +607,27 @@ public class MainActivity extends Activity {
         tvHeaderConn.setSingleLine(true);
         tvHeaderConn.setMaxWidth(dp(106));
         tvHeaderConn.setEllipsize(TextUtils.TruncateAt.END);
+        tvHeaderConn.setClickable(true);
+        tvHeaderConn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                lastAutoDiscoverMs = 0L;
+                Toast.makeText(MainActivity.this, "Reconnecting & syncing car...", Toast.LENGTH_SHORT).show();
+                fetchLiveAsync();
+                triggerAutoSync(AssistantApiClient.getEffectiveHost(MainActivity.this), true);
+            }
+        });
+        tvHeaderConn.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override public boolean onLongClick(View v) {
+                int next = (AssistantApiClient.getTransportMode(MainActivity.this) + 1) % 3;
+                AssistantApiClient.setTransportMode(MainActivity.this, next);
+                String lbl = next == AssistantApiClient.MODE_BT_ONLY ? "Bluetooth Only"
+                        : (next == AssistantApiClient.MODE_REMOTE_RELAY ? "Remote 4G Relay" : "Auto (Wi-Fi → BT → 4G)");
+                Toast.makeText(MainActivity.this, "Transport: " + lbl, Toast.LENGTH_SHORT).show();
+                refreshSyncStatus();
+                fetchLiveAsync();
+                return true;
+            }
+        });
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
         clp.rightMargin = dp(6);
         top.addView(tvHeaderConn, clp);
@@ -658,15 +772,16 @@ public class MainActivity extends Activity {
 
         // 2x3 Quick Remote Action Tiles (including Silv3rDrive Bar & Remote PIN Unlock!)
         LinearLayout qaRow1 = row2();
-        LinearLayout tDock = CompanionUi.makeQuickTile(this, "\u25A3", "Silv3rDrive", "Toggle car bar", ACCENT_CYAN,
+        tileSilv3rDrive = CompanionUi.makeQuickTile(this, "\u25A3", "Silv3rDrive", "ON · Active on car", ACCENT_CYAN,
                 new View.OnClickListener() {
-                    @Override public void onClick(View v) { sendSimpleCmd("/api/dock/toggle", "Toggled Silv3rDrive Bar"); }
+                    @Override public void onClick(View v) { toggleRemoteDockAsync(); }
                 });
+        CompanionUi.updateQuickTile(this, tileSilv3rDrive, "ON · Active on car", true, ACCENT_CYAN);
         LinearLayout tPin = CompanionUi.makeQuickTile(this, "\uD83D\uDD13", "Unlock PIN", "Clear headunit lock", ACCENT_AMBER,
                 new View.OnClickListener() {
                     @Override public void onClick(View v) { sendPostUnlockPin(); }
                 });
-        qaRow1.addView(tDock, tileLp(0));
+        qaRow1.addView(tileSilv3rDrive, tileLp(0));
         qaRow1.addView(tPin, tileLp(dp(8)));
         driveOverviewBox.addView(qaRow1, cardLp(dp(10)));
 
@@ -795,16 +910,49 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void toggleRemoteDockAsync() {
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        runBg(new Runnable() {
+            @Override public void run() {
+                final JSONObject res = AssistantApiClient.triggerCommand(MainActivity.this, host, "/api/dock/toggle");
+                final boolean directOk = res != null && res.optBoolean("ok", false);
+                final boolean queuedCloud = !directOk && FirebaseCloudClient.isSignedIn(MainActivity.this)
+                        && enqueueCloudCommandSync("TOGGLE_DOCK", 0.0, 0.0, "Silv3rDrive Toggle");
+                postUiSafe(new Runnable() {
+                    @Override public void run() {
+                        if (directOk) {
+                            lastDockState = res.optBoolean("dockEnabled", !lastDockState);
+                            CompanionUi.updateQuickTile(MainActivity.this, tileSilv3rDrive,
+                                    lastDockState ? "ON · Active on car" : "OFF · Tap to show",
+                                    lastDockState, ACCENT_CYAN);
+                            Toast.makeText(MainActivity.this,
+                                    "Silv3rDrive Bar: " + (lastDockState ? "ON" : "OFF"),
+                                    Toast.LENGTH_SHORT).show();
+                            fetchLiveAsync();
+                        } else if (queuedCloud) {
+                            Toast.makeText(MainActivity.this, "Silv3rDrive toggle queued via Cloud (~12s)", Toast.LENGTH_SHORT).show();
+                        } else {
+                            Toast.makeText(MainActivity.this, "Car unreachable (command not delivered)", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
     private void sendPostUnlockPin() {
         final String host = AssistantApiClient.getEffectiveHost(this);
-        ioPool.execute(new Runnable() {
+        runBg(new Runnable() {
             @Override public void run() {
                 JSONObject res = AssistantApiClient.postJson(MainActivity.this, host, "/api/unlock_pin", new JSONObject());
                 final boolean ok = res != null && res.optBoolean("ok", false);
-                handler.post(new Runnable() {
+                final boolean queuedCloud = !ok && FirebaseCloudClient.isSignedIn(MainActivity.this)
+                        && enqueueCloudCommandSync("UNLOCK_PIN", 0.0, 0.0, "Remote PIN Unlock");
+                postUiSafe(new Runnable() {
                     @Override public void run() {
                         Toast.makeText(MainActivity.this,
-                                ok ? "Headunit Ignition PIN Unlocked" : "Car unreachable (unlock not delivered)",
+                                ok ? "Headunit Ignition PIN Unlocked"
+                                   : (queuedCloud ? "Unlock PIN queued via Cloud (~12s)" : "Car unreachable (unlock not delivered)"),
                                 Toast.LENGTH_SHORT).show();
                     }
                 });
@@ -992,7 +1140,7 @@ public class MainActivity extends Activity {
 
         LinearLayout sdBtns = row2();
         sdBtns.addView(actionBtn("Silv3rDrive Bar", 0xFF0E7490, new View.OnClickListener() {
-            @Override public void onClick(View v) { sendSimpleCmd("/api/dock/toggle", "Toggled Silv3rDrive Bar"); }
+            @Override public void onClick(View v) { toggleRemoteDockAsync(); }
         }), btnLp(0));
         sdBtns.addView(actionBtn("Unlock Headunit PIN", 0xFFB45309, new View.OnClickListener() {
             @Override public void onClick(View v) { sendPostUnlockPin(); }
@@ -2828,6 +2976,13 @@ public class MainActivity extends Activity {
         if (d.optDouble("fuelCalFactor", 0.0) > 0.5) curFuelCal = d.optDouble("fuelCalFactor");
         curGalaOn = d.optBoolean("galaEnabled", curGalaOn);
         curSpeedLimKmh = d.optInt("speedLimitWarnKmh", curSpeedLimKmh);
+        curNavMixLvl = d.optInt("navMixLevel", curNavMixLvl);
+        if (d.has("dockEnabled")) {
+            lastDockState = d.optBoolean("dockEnabled", lastDockState);
+            CompanionUi.updateQuickTile(this, tileSilv3rDrive,
+                    lastDockState ? "ON · Active on car" : "OFF · Tap to show",
+                    lastDockState, ACCENT_CYAN);
+        }
         lastHudState = d.optBoolean("hudEnabled", lastHudState);
         lastTtsState = d.optBoolean("ttsEnabled", lastTtsState);
         if (btnHudToggle != null) btnHudToggle.setText("Headunit HUD: " + (lastHudState ? "ON" : "OFF"));
@@ -3175,7 +3330,7 @@ public class MainActivity extends Activity {
         if ((now - lastTripsPullMs) < 10_000L) return;
         lastTripsPullMs = now;
         final String host = AssistantApiClient.getEffectiveHost(this);
-        new Thread(new Runnable() {
+        runBg(new Runnable() {
             @Override public void run() {
                 boolean cloudOk = false;
                 if (FirebaseCloudClient.isSignedIn(MainActivity.this)) {
@@ -3192,9 +3347,9 @@ public class MainActivity extends Activity {
                     }
                 }
                 final JSONArray merged = cacheDb.getCachedTrips();
-                handler.post(new Runnable() { @Override public void run() { renderTrips(merged); } });
+                postUiSafe(new Runnable() { @Override public void run() { renderTrips(merged); } });
             }
-        }).start();
+        });
     }
 
     private void showHeaderMenu(View anchor) {
@@ -3589,16 +3744,16 @@ public class MainActivity extends Activity {
 
     private void pingHeadunitCloudPullAsync() {
         final String host = AssistantApiClient.getEffectiveHost(this);
-        new Thread(new Runnable() {
+        runBg(new Runnable() {
             @Override public void run() {
                 try { AssistantApiClient.triggerCommand(MainActivity.this, host, "/api/cloud/pull"); } catch (Throwable ignored) {}
             }
-        }).start();
+        });
     }
 
     private void refreshCloudDiagnosticsAsync() {
         if (!FirebaseCloudClient.isSignedIn(this)) return;
-        new Thread(new Runnable() {
+        runBg(new Runnable() {
             @Override public void run() {
                 try {
                     boolean changed = false;
@@ -3612,18 +3767,18 @@ public class MainActivity extends Activity {
                     if (perfs != null) { saveCachedPerfWithTotals(cacheDb.getCachedGarage(), perfs); changed = true; }
                     if (changed) {
                         cacheDb.putMeta("last_phone_sync_wall", String.valueOf(System.currentTimeMillis()));
-                        handler.post(new Runnable() { @Override public void run() { if (currentTab == TAB_SYNC) refreshSyncStatus(); } });
+                        postUiSafe(new Runnable() { @Override public void run() { if (currentTab == TAB_SYNC) refreshSyncStatus(); } });
                     }
                 } catch (Throwable ignored) {}
             }
-        }).start();
+        });
     }
 
     private void refreshGarageAsync() {
         JSONObject cached = cacheDb.getCachedGarage();
         if (cached != null) renderGarage(cached);
         final String host = AssistantApiClient.getEffectiveHost(this);
-        new Thread(new Runnable() {
+        runBg(new Runnable() {
             @Override public void run() {
                 JSONObject g = null;
                 JSONObject tr = null;
@@ -3639,7 +3794,7 @@ public class MainActivity extends Activity {
                 final JSONObject fg = g;
                 final JSONObject ft = tr;
                 final JSONObject fd = dc;
-                handler.post(new Runnable() {
+                postUiSafe(new Runnable() {
                     @Override public void run() {
                         if (fg != null) {
                             cacheDb.cacheGarage(fg);
@@ -3649,7 +3804,7 @@ public class MainActivity extends Activity {
                     }
                 });
             }
-        }).start();
+        });
     }
 
     private void renderGarage(JSONObject g) {
@@ -5085,14 +5240,20 @@ public class MainActivity extends Activity {
                 String.format(Locale.US, "%.3f", curFuelCal));
         final EditText etSpdLim = dlgField(form, "Offline Speed Limit TTS Alert (km/h, 0 = Off)", InputType.TYPE_CLASS_NUMBER,
                 String.valueOf(curSpeedLimKmh));
+        final EditText etNavMix = dlgField(form, "Navigation Volume Mix (0-10, -1 = Off, Default 8)",
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_SIGNED,
+                String.valueOf(curNavMixLvl));
         final CheckBox cbGala = new CheckBox(this);
         cbGala.setText("GALA+ Speed-Sensitive Headunit Volume");
         cbGala.setChecked(curGalaOn);
         form.addView(cbGala);
 
+        ScrollView cfgScroll = new ScrollView(this);
+        cfgScroll.addView(form);
+
         new AlertDialog.Builder(this)
-                .setTitle("Currency (BAM / KM), Tank & Alerts")
-                .setView(form)
+                .setTitle("Currency (BAM / KM), Tank, Nav Mix & Alerts")
+                .setView(cfgScroll)
                 .setPositiveButton("Apply", new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int w) {
                         String sel = String.valueOf(spCur.getSelectedItem());
@@ -5101,12 +5262,33 @@ public class MainActivity extends Activity {
                         double cal = parseD(etCal.getText().toString(), 0.0);
                         double fCal = parseD(etFCal.getText().toString(), 1.0);
                         int lim = (int) Math.round(parseD(etSpdLim.getText().toString(), 0.0));
+                        int navMix = (int) Math.round(parseD(etNavMix.getText().toString(), 8.0));
                         boolean gala = cbGala.isChecked();
-                        saveCarSettingsToCloudOrCar(sel, fp, tk, cal, fCal, lim, gala, "Saved Car Config, Speed Limit & GALA+!");
+                        saveCarSettingsToCloudOrCar(sel, fp, tk, cal, fCal, lim, gala, "Saved Car Config, Nav Mix & GALA+!");
+                        applyRemoteNavMixAsync(navMix);
                     }
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
+    }
+
+    private void applyRemoteNavMixAsync(final int level) {
+        final int clamped = level < 0 ? -1 : Math.max(0, Math.min(10, level));
+        curNavMixLvl = clamped;
+        final String host = AssistantApiClient.getEffectiveHost(this);
+        runBg(new Runnable() {
+            @Override public void run() {
+                try {
+                    JSONObject p = new JSONObject();
+                    p.put("level", clamped < 0 ? "off" : String.valueOf(clamped));
+                    JSONObject res = AssistantApiClient.postJson(MainActivity.this, host, "/api/audio/nav_mix", p);
+                    if ((res == null || !res.optBoolean("ok", false)) && FirebaseCloudClient.isSignedIn(MainActivity.this)) {
+                        enqueueCloudCommandSync("SET_NAV_MIX", 0.0, 0.0, "Nav Mix " + clamped,
+                                clamped < 0 ? "off" : String.valueOf(clamped));
+                    }
+                } catch (Throwable ignored) {}
+            }
+        });
     }
 
     private void applySuggestedFuelCalibration() {
@@ -5700,11 +5882,11 @@ public class MainActivity extends Activity {
 
     private void sendSimpleCmd(final String path, final String toastMsg) {
         final String host = AssistantApiClient.getEffectiveHost(this);
-        new Thread(new Runnable() {
+        runBg(new Runnable() {
             @Override public void run() {
                 JSONObject res = AssistantApiClient.triggerCommand(MainActivity.this, host, path);
                 final boolean ok = res != null && res.optBoolean("ok", true);
-                handler.post(new Runnable() {
+                postUiSafe(new Runnable() {
                     @Override public void run() {
                         Toast.makeText(MainActivity.this,
                                 ok ? toastMsg : "Car unreachable (command not delivered)",
@@ -5713,7 +5895,7 @@ public class MainActivity extends Activity {
                     }
                 });
             }
-        }).start();
+        });
     }
 
     private boolean hasBtPerm() {
@@ -6072,11 +6254,11 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Checking GitHub for updates...", Toast.LENGTH_SHORT).show();
         }
         final String host = AssistantApiClient.getEffectiveHost(this);
-        new Thread(new Runnable() {
+        runBg(new Runnable() {
             @Override public void run() {
                 final JSONObject rel = GitHubUpdater.checkRelease(MainActivity.this);
                 final JSONObject car = AssistantApiClient.checkCarUpdate(MainActivity.this, host);
-                handler.post(new Runnable() {
+                postUiSafe(new Runnable() {
                     @Override public void run() {
                         if (!rel.optBoolean("ok", false)) {
                             if (userInitiated) {
@@ -6156,7 +6338,7 @@ public class MainActivity extends Activity {
                     }
                 });
             }
-        }).start();
+        });
     }
 
     private List<JSONObject> jsonArrayToList(JSONArray arr) {
@@ -6869,6 +7051,10 @@ public class MainActivity extends Activity {
     }
 
     private boolean enqueueCloudCommandSync(String action, double lat, double lon, String label) {
+        return enqueueCloudCommandSync(action, lat, lon, label, "");
+    }
+
+    private boolean enqueueCloudCommandSync(String action, double lat, double lon, String label, String params) {
         try {
             if (!FirebaseCloudClient.isSignedIn(this)) return false;
             long now = System.currentTimeMillis();
@@ -6880,38 +7066,87 @@ public class MainActivity extends Activity {
             c.put("source", "phone_app");
             if (lat != 0.0 || lon != 0.0) { c.put("lat", lat); c.put("lon", lon); }
             if (!TextUtils.isEmpty(label)) c.put("label", label);
+            if (!TextUtils.isEmpty(params)) c.put("params", params);
             return FirebaseCloudClient.patchUserDoc(this, "commands/cmd_" + now, c);
         } catch (Throwable ignored) { return false; }
     }
 
     private void showRemoteCommandsDialog() {
-        if (!FirebaseCloudClient.isSignedIn(this)) {
-            Toast.makeText(this, "Sign in to Firebase Cloud in Sync tab first!", Toast.LENGTH_LONG).show();
-            return;
-        }
         final String[] labels = {
-                "📸 Snap 360° & Upload", "🔍 Scan OBD2 DTCs", "👁 Sentry Watch ON (15m)",
-                "👁 Sentry Watch OFF", "🔑 Arm Valet Mode", "🔑 Disarm Valet Mode", "☁️ Backup All Headunit DB"
+                "🎛️ Toggle Silv3rDrive Bar",
+                "🔓 Unlock Headunit PIN",
+                "🔊 Lock Nav Volume Mix = 8",
+                "📸 Snap 360° & Upload",
+                "🔍 Scan OBD2 DTCs",
+                "👁 Sentry Watch ON (15m)",
+                "👁 Sentry Watch OFF",
+                "🔑 Arm Valet Mode",
+                "🔑 Disarm Valet Mode",
+                "☁️ Backup All Headunit DB"
         };
-        final String[] actions = {
+        final String[] directPaths = {
+                "/api/dock/toggle",
+                "POST:/api/unlock_pin",
+                "POST_MIX:8",
+                "/api/camera/walkaround",
+                "/api/dtc/scan",
+                "/api/camera/sentry?action=start&min=15",
+                "/api/camera/sentry?action=stop",
+                "/api/valet?active=1",
+                "/api/valet?active=0",
+                "/api/firebase/sync?full=1"
+        };
+        final String[] cloudActions = {
+                "TOGGLE_DOCK", "UNLOCK_PIN", "SET_NAV_MIX",
                 "SNAP_360", "SCAN_DTC", "SENTRY_ON", "SENTRY_OFF", "VALET_ON", "VALET_OFF", "BACKUP_ALL"
         };
         new AlertDialog.Builder(this)
-                .setTitle("Remote Two-Way Cloud Commands")
+                .setTitle("Remote Car Commands (Direct + Cloud)")
                 .setItems(labels, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, final int which) {
-                        new Thread(new Runnable() {
+                        if (which == 0) { toggleRemoteDockAsync(); return; }
+                        if (which == 1) { sendPostUnlockPin(); return; }
+                        final String host = AssistantApiClient.getEffectiveHost(MainActivity.this);
+                        runBg(new Runnable() {
                             @Override public void run() {
-                                final boolean ok = enqueueCloudCommandSync(actions[which], 0.0, 0.0, labels[which]);
-                                handler.post(new Runnable() {
+                                boolean directOk = false;
+                                try {
+                                    String dp = directPaths[which];
+                                    JSONObject r;
+                                    if ("POST_MIX:8".equals(dp)) {
+                                        JSONObject p = new JSONObject();
+                                        p.put("level", "8");
+                                        r = AssistantApiClient.postJson(MainActivity.this, host, "/api/audio/nav_mix", p);
+                                    } else if (dp.startsWith("POST:")) {
+                                        r = AssistantApiClient.postJson(MainActivity.this, host, dp.substring(5), new JSONObject());
+                                    } else {
+                                        r = AssistantApiClient.triggerCommand(MainActivity.this, host, dp);
+                                    }
+                                    directOk = r != null && (r.optBoolean("ok", false) || r.has("frames") || r.has("active"));
+                                } catch (Throwable ignored) {}
+                                final boolean fDirect = directOk;
+                                final boolean fCloud = !directOk && FirebaseCloudClient.isSignedIn(MainActivity.this)
+                                        && enqueueCloudCommandSync(cloudActions[which], 0.0, 0.0, labels[which],
+                                                "SET_NAV_MIX".equals(cloudActions[which]) ? "8" : "");
+                                postUiSafe(new Runnable() {
                                     @Override public void run() {
-                                        Toast.makeText(MainActivity.this,
-                                                ok ? ("Queued: " + labels[which] + " (Headunit runs within ~12s)") : "Cloud queue failed",
-                                                Toast.LENGTH_LONG).show();
+                                        if (fDirect) {
+                                            if (which == 2) curNavMixLvl = 8;
+                                            Toast.makeText(MainActivity.this, "Executed on car: " + labels[which], Toast.LENGTH_SHORT).show();
+                                            fetchLiveAsync();
+                                        } else if (fCloud) {
+                                            Toast.makeText(MainActivity.this,
+                                                    "Queued via Cloud: " + labels[which] + " (~12s)",
+                                                    Toast.LENGTH_LONG).show();
+                                        } else {
+                                            Toast.makeText(MainActivity.this,
+                                                    "Car offline — connect via Wi-Fi/BT/Relay or sign in to Cloud",
+                                                    Toast.LENGTH_LONG).show();
+                                        }
                                     }
                                 });
                             }
-                        }).start();
+                        });
                     }
                 })
                 .setNegativeButton("Close", null)

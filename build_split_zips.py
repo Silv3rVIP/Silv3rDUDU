@@ -275,6 +275,29 @@ if $BOOTMODE; then
     dumpsys deviceidle whitelist +com.ivicar.avm </dev/null >/dev/null 2>&1
     am set-standby-bucket com.ivicar.avm active </dev/null >/dev/null 2>&1
 fi
+
+ui_print "- Navigation volume mixing: persistent level 8 (edit /data/adb/pb7_nav_mix, 'off' disables)..."
+[ -f /data/adb/pb7_nav_mix ] || echo 8 > /data/adb/pb7_nav_mix
+chmod 644 /data/adb/pb7_nav_mix 2>/dev/null
+if [ -f /data/adb/service.d/sound_mix_persister.sh ]; then
+    mv -f /data/adb/service.d/sound_mix_persister.sh /data/adb/service.d/sound_mix_persister.sh.disabled 2>/dev/null
+fi
+if $BOOTMODE; then
+    PB7_MIX=$(cat /data/adb/pb7_nav_mix 2>/dev/null | tr -dc '0-9')
+    [ -n "$PB7_MIX" ] && settings put system mcu_other_setting_volume_mix "$PB7_MIX" </dev/null 2>/dev/null
+fi
+
+if [ -d "$MODPATH/viper_presets" ]; then
+    ui_print "- Installing Passat B7 ViPER4Android presets (K4811 Direct & Direct Warm)..."
+    for sdb in /sdcard /storage/emulated/0; do
+        if [ -d "$sdb" ]; then
+            mkdir -p "$sdb/Download/ViPER4Android" "$sdb/ViPER4Android/Presets" 2>/dev/null
+            cp -f "$MODPATH/viper_presets/"*.json "$sdb/Download/ViPER4Android/" 2>/dev/null
+            cp -f "$MODPATH/viper_presets/"*.json "$sdb/ViPER4Android/Presets/" 2>/dev/null
+            chmod 664 "$sdb/Download/ViPER4Android/"*.json "$sdb/ViPER4Android/Presets/"*.json 2>/dev/null
+        fi
+    done
+fi
 """
 
 INSTALL_HELPER_SH = r"""
@@ -386,6 +409,15 @@ def sync_common_mods(dst_dir, include_avm=False):
     dsp_dir = os.path.join(dst_dir, "dsp")
     if os.path.exists(dsp_dir):
         shutil.rmtree(dsp_dir)
+
+    viper_presets_dst = os.path.join(dst_dir, "viper_presets")
+    if os.path.exists(viper_presets_dst):
+        shutil.rmtree(viper_presets_dst)
+    os.makedirs(viper_presets_dst, exist_ok=True)
+    onekey_dsp = os.path.join(ONEKEY, "dsp")
+    for fn in sorted(os.listdir(onekey_dsp)):
+        if fn.endswith(".json"):
+            shutil.copy2(os.path.join(onekey_dsp, fn), os.path.join(viper_presets_dst, fn))
 
     os.makedirs(os.path.join(dst_dir, "scripts"), exist_ok=True)
     shutil.copy2(
@@ -632,17 +664,6 @@ ui_print "- Installing persistent boot service script..."
 mkdir -p /data/adb/service.d
 cp -f $MODPATH/scripts/99-headunit-tweaks.sh /data/adb/service.d/99-headunit-tweaks.sh 2>/dev/null
 chmod 755 /data/adb/service.d/99-headunit-tweaks.sh 2>/dev/null
-
-ui_print "- Navigation volume mixing: persistent level 8 (edit /data/adb/pb7_nav_mix, 'off' disables)..."
-[ -f /data/adb/pb7_nav_mix ] || echo 8 > /data/adb/pb7_nav_mix
-chmod 644 /data/adb/pb7_nav_mix 2>/dev/null
-if [ -f /data/adb/service.d/sound_mix_persister.sh ]; then
-    mv -f /data/adb/service.d/sound_mix_persister.sh /data/adb/service.d/sound_mix_persister.sh.disabled 2>/dev/null
-fi
-if $BOOTMODE; then
-    PB7_MIX=$(cat /data/adb/pb7_nav_mix 2>/dev/null | tr -dc '0-9')
-    [ -n "$PB7_MIX" ] && settings put system mcu_other_setting_volume_mix "$PB7_MIX" </dev/null 2>/dev/null
-fi
 
 if $BOOTMODE; then
     ui_print "- Configuring SystemUI, landscape lock, Hotspot & standby policies..."

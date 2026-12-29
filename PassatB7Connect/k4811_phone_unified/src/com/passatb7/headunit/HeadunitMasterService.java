@@ -159,6 +159,9 @@ public class HeadunitMasterService extends Service implements LocationListener {
     private boolean prevObdConnected = false;
     private int activeGalaBoost = 0;
     private long lastOtaCheckMs = 0L;
+    private long lastNetCheckMs = 0L;
+    private java.lang.reflect.Method wifiApMethod;
+    private boolean wifiApMethodResolved = false;
     private volatile boolean otaChecking = false;
 
     private final Runnable sampleTick = new Runnable() {
@@ -328,6 +331,8 @@ public class HeadunitMasterService extends Service implements LocationListener {
             }
         });
         loadCarConfig();
+        TELEMETRY.dockEnabled = SmartDockOverlayController.isEnabled(this);
+        TELEMETRY.navMixLevel = GitHubUpdater.readNavMixLevel(this);
         hudOverlay = new HudOverlayController(this);
         TELEMETRY.hudEnabled = hudOverlay.isVisible();
         curbOverlay = new CurbCamOverlayController(this);
@@ -354,10 +359,16 @@ public class HeadunitMasterService extends Service implements LocationListener {
                 if (oemPopups != null) oemPopups.showClimateManual(t);
             }
             @Override public void onDockEnabledChanged(boolean enabled) {
+                TELEMETRY.dockEnabled = enabled;
                 notifyUiChanged();
             }
             @Override public int getUnreadNotifCount() {
                 return notifBubbles != null ? notifBubbles.getUnreadCount() : 0;
+            }
+        });
+        notifBubbles.setOnUnreadChangedListener(new Runnable() {
+            @Override public void run() {
+                if (smartDock != null) smartDock.update(TELEMETRY, isCallOverlayShowing(), isIgnitionLocked());
             }
         });
         canMonitor.setEventListener(new CanBusMonitor.EventListener() {
@@ -620,7 +631,6 @@ public class HeadunitMasterService extends Service implements LocationListener {
 
     private void sampleAndLog() {
         try {
-            updateNetworkTelemetry();
             if (TELEMETRY.canAccOn == 0 && prevCanAccOn != 0) {
                 if (ignitionLock != null) ignitionLock.onSleepStart();
             } else if (TELEMETRY.canAccOn == 1 && prevCanAccOn == 0) {
@@ -647,6 +657,11 @@ public class HeadunitMasterService extends Service implements LocationListener {
                 telemetryExec.execute(new Runnable() {
                     @Override public void run() {
                         try {
+                            long nowMs = System.currentTimeMillis();
+                            if ((nowMs - lastNetCheckMs) >= 5000L || TextUtils.isEmpty(TELEMETRY.networkType)) {
+                                lastNetCheckMs = nowMs;
+                                updateNetworkTelemetry();
+                            }
                             if (TELEMETRY.canConnected != prevCanConnected) {
                                 prevCanConnected = TELEMETRY.canConnected;
                                 if (tripDb != null) {
@@ -787,8 +802,11 @@ public class HeadunitMasterService extends Service implements LocationListener {
             }
             android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wm != null) {
-                java.lang.reflect.Method m = wm.getClass().getMethod("isWifiApEnabled");
-                boolean ap = Boolean.TRUE.equals(m.invoke(wm));
+                if (!wifiApMethodResolved) {
+                    wifiApMethodResolved = true;
+                    try { wifiApMethod = wm.getClass().getMethod("isWifiApEnabled"); } catch (Throwable ignored) {}
+                }
+                boolean ap = wifiApMethod != null && Boolean.TRUE.equals(wifiApMethod.invoke(wm));
                 TELEMETRY.hotspotStatus = ap ? "Hotspot ON" : (wm.isWifiEnabled() ? "Wi-Fi Client" : "Wi-Fi Off");
             }
             maybeAutoCheckHeadunitOta();
@@ -869,7 +887,9 @@ public class HeadunitMasterService extends Service implements LocationListener {
 
     public boolean toggleSmartDock() {
         if (smartDock == null) return false;
-        return smartDock.toggle();
+        boolean on = smartDock.toggle();
+        TELEMETRY.dockEnabled = on;
+        return on;
     }
 
     public boolean isSmartDockEnabled() {

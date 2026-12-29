@@ -110,31 +110,34 @@ public final class GarageHubView extends LinearLayout {
         if (db == null) return;
         final int tabSnap = currentSub;
 
-        bgExec.execute(new Runnable() {
-            @Override public void run() {
-                final TripDatabase.GarageSummary gSum = db.getGarageSummary(t);
-                final TripDatabase.ActiveTripSummary aSum = db.getSummary(t);
-                final JSONObject gar = db.getGarageJson(t);
-                final JSONArray trips = tabSnap == SUB_TRIPS ? db.listTripsJson(200) : null;
-                final JSONArray stations = tabSnap == SUB_REFUELS ? db.getStationRankingJson() : null;
-                final JSONObject svcList = tabSnap == SUB_SERVICE ? db.listServiceChecklistJson(t) : null;
-                final JSONObject tires = tabSnap == SUB_FOLDER ? db.getTiresJson() : null;
-                final JSONObject docs = tabSnap == SUB_FOLDER ? db.getDocsJson() : null;
-                final JSONArray zones = tabSnap == SUB_FOLDER ? db.listGeofencesJson() : null;
-                final JSONArray drivers = tabSnap == SUB_FOLDER ? db.listDriversJson() : null;
+        if (bgExec.isShutdown()) return;
+        try {
+            bgExec.execute(new Runnable() {
+                @Override public void run() {
+                    final TripDatabase.GarageSummary gSum = db.getGarageSummary(t);
+                    final TripDatabase.ActiveTripSummary aSum = db.getSummary(t);
+                    final JSONObject gar = db.getGarageJson(t);
+                    final JSONArray trips = tabSnap == SUB_TRIPS ? db.listTripsJson(200) : null;
+                    final JSONArray stations = tabSnap == SUB_REFUELS ? db.getStationRankingJson() : null;
+                    final JSONObject svcList = tabSnap == SUB_SERVICE ? db.listServiceChecklistJson(t) : null;
+                    final JSONObject tires = tabSnap == SUB_FOLDER ? db.getTiresJson() : null;
+                    final JSONObject docs = tabSnap == SUB_FOLDER ? db.getDocsJson() : null;
+                    final JSONArray zones = tabSnap == SUB_FOLDER ? db.listGeofencesJson() : null;
+                    final JSONArray drivers = tabSnap == SUB_FOLDER ? db.listDriversJson() : null;
 
-                ui.post(new Runnable() {
-                    @Override public void run() {
-                        if (tabSnap != currentSub) return;
-                        contentCol.removeAllViews();
-                        if (tabSnap == SUB_TRIPS) renderTrips(t, db, gSum, aSum, gar, trips);
-                        else if (tabSnap == SUB_REFUELS) renderRefuels(t, db, gSum, gar, stations);
-                        else if (tabSnap == SUB_SERVICE) renderService(t, db, gSum, gar, svcList);
-                        else renderFolder(t, db, gar, tires, docs, zones, drivers);
-                    }
-                });
-            }
-        });
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            if (!isAttachedToWindow() || tabSnap != currentSub) return;
+                            contentCol.removeAllViews();
+                            if (tabSnap == SUB_TRIPS) renderTrips(t, db, gSum, aSum, gar, trips);
+                            else if (tabSnap == SUB_REFUELS) renderRefuels(t, db, gSum, gar, stations);
+                            else if (tabSnap == SUB_SERVICE) renderService(t, db, gSum, gar, svcList);
+                            else renderFolder(t, db, gar, tires, docs, zones, drivers);
+                        }
+                    });
+                }
+            });
+        } catch (Throwable ignored) {}
     }
 
     private void renderTrips(final CarTelemetry t, final TripDatabase db,
@@ -923,22 +926,34 @@ public final class GarageHubView extends LinearLayout {
                 .show();
     }
 
-    private void showCsvExportDialog(TripDatabase db, CarTelemetry t) {
-        final String csv = db.buildReimburseCsv("", t);
-        new AlertDialog.Builder(getContext())
-                .setTitle("Reimburse CSV Preview")
-                .setMessage(csv.length() > 1800 ? csv.substring(0, 1800) + "\n..." : csv)
-                .setPositiveButton("Copy CSV", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) {
-                        ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-                        if (cm != null) {
-                            cm.setPrimaryClip(ClipData.newPlainText("PassatB7Trips", csv));
-                            Toast.makeText(getContext(), "CSV copied to clipboard", Toast.LENGTH_SHORT).show();
+    private void showCsvExportDialog(final TripDatabase db, final CarTelemetry t) {
+        if (bgExec.isShutdown()) return;
+        try {
+            bgExec.execute(new Runnable() {
+                @Override public void run() {
+                    final String csv = db.buildReimburseCsv("", t);
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            if (!isAttachedToWindow()) return;
+                            new AlertDialog.Builder(getContext())
+                                    .setTitle("Reimburse CSV Preview")
+                                    .setMessage(csv.length() > 1800 ? csv.substring(0, 1800) + "\n..." : csv)
+                                    .setPositiveButton("Copy CSV", new DialogInterface.OnClickListener() {
+                                        @Override public void onClick(DialogInterface d, int w) {
+                                            ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+                                            if (cm != null) {
+                                                cm.setPrimaryClip(ClipData.newPlainText("PassatB7Trips", csv));
+                                                Toast.makeText(getContext(), "CSV copied to clipboard", Toast.LENGTH_SHORT).show();
+                                            }
+                                        }
+                                    })
+                                    .setNegativeButton("Close", null)
+                                    .show();
                         }
-                    }
-                })
-                .setNegativeButton("Close", null)
-                .show();
+                    });
+                }
+            });
+        } catch (Throwable ignored) {}
     }
 
     private LinearLayout makeModalCol(Context c) {

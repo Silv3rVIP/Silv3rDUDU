@@ -170,7 +170,24 @@ public final class CompanionUi {
 
         top.addView(texts, tlp);
         tile.addView(top, new LinearLayout.LayoutParams(-1, -2));
+        tile.setTag(new TextView[] { tvIcon, tvT, tvS });
         return tile;
+    }
+
+    /** Updates a quick-action tile's subtitle and active highlight state dynamically. */
+    public static void updateQuickTile(Context ctx, LinearLayout tile, String sub, boolean active, int accentColor) {
+        if (tile == null) return;
+        tile.setBackground(rippleRect(ctx,
+                active ? 0xFF13233A : BG_TILE,
+                0x3338BDF8, 15f,
+                active ? ((accentColor & 0x00FFFFFF) | 0x88000000) : STROKE_SUBTLE, 1f));
+        if (tile.getTag() instanceof TextView[]) {
+            TextView[] refs = (TextView[]) tile.getTag();
+            if (refs.length > 2 && refs[2] != null && sub != null) {
+                refs[2].setText(sub);
+                refs[2].setTextColor(active ? accentColor : TEXT_SECONDARY);
+            }
+        }
     }
 
     /** Modern bottom navigation item (icon + label with active pill indicator). */

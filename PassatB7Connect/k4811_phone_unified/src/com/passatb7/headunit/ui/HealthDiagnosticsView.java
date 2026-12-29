@@ -100,24 +100,27 @@ public final class HealthDiagnosticsView extends LinearLayout {
         final TripDatabase db = svc != null ? svc.getTripDb() : null;
         final int tabSnap = currentSub;
 
-        bgExec.execute(new Runnable() {
-            @Override public void run() {
-                final JSONObject dpf = (tabSnap == SUB_DPF && db != null) ? db.getDpfSummaryJson(t, 0L) : null;
-                final JSONObject dtc = (tabSnap == SUB_FAULTS && db != null) ? db.getDtcSummaryJson(t, 0L) : null;
-                final JSONObject bem = (tabSnap == SUB_POWERTRAIN && db != null) ? db.getBemSohJson(t) : null;
-                final JSONObject perf = (tabSnap == SUB_PERF && db != null) ? db.getPerfSummaryJson(t) : null;
-                ui.post(new Runnable() {
-                    @Override public void run() {
-                        if (tabSnap != currentSub) return;
-                        contentCol.removeAllViews();
-                        if (tabSnap == SUB_DPF) renderDpf(t, db, dpf);
-                        else if (tabSnap == SUB_FAULTS) renderFaults(t, db, dtc);
-                        else if (tabSnap == SUB_POWERTRAIN) renderPowertrain(t, bem);
-                        else renderPerformance(t, perf);
-                    }
-                });
-            }
-        });
+        if (bgExec.isShutdown()) return;
+        try {
+            bgExec.execute(new Runnable() {
+                @Override public void run() {
+                    final JSONObject dpf = (tabSnap == SUB_DPF && db != null) ? db.getDpfSummaryJson(t, 0L) : null;
+                    final JSONObject dtc = (tabSnap == SUB_FAULTS && db != null) ? db.getDtcSummaryJson(t, 0L) : null;
+                    final JSONObject bem = (tabSnap == SUB_POWERTRAIN && db != null) ? db.getBemSohJson(t) : null;
+                    final JSONObject perf = (tabSnap == SUB_PERF && db != null) ? db.getPerfSummaryJson(t) : null;
+                    ui.post(new Runnable() {
+                        @Override public void run() {
+                            if (!isAttachedToWindow() || tabSnap != currentSub) return;
+                            contentCol.removeAllViews();
+                            if (tabSnap == SUB_DPF) renderDpf(t, db, dpf);
+                            else if (tabSnap == SUB_FAULTS) renderFaults(t, db, dtc);
+                            else if (tabSnap == SUB_POWERTRAIN) renderPowertrain(t, bem);
+                            else renderPerformance(t, perf);
+                        }
+                    });
+                }
+            });
+        } catch (Throwable ignored) {}
     }
 
     private void renderDpf(CarTelemetry t, final TripDatabase db, JSONObject dpf) {
